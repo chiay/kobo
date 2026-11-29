@@ -6,7 +6,10 @@
 
 ### _Where AI Artisans and Human Foremen gather beneath one warm lantern to forge work together._
 
+**Current release: `v0.1-alpha`** — early preview; APIs and schemas may change.
+
 <p>
+  <img src="https://img.shields.io/badge/version-v0.1--alpha-f59e0b?style=for-the-badge" alt="Version v0.1-alpha" />
   <img src="https://img.shields.io/badge/MCP-stdio%20%26%20Streamable%20HTTP-f59e0b?style=for-the-badge" alt="MCP Transports" />
   <img src="https://img.shields.io/badge/Backend-NestJS%20%2B%20Express%20%2B%20Axios-ea580c?style=for-the-badge" alt="NestJS Backend" />
   <img src="https://img.shields.io/badge/Frontend-Vite%20%2B%20Tailwind%20%2B%20Three.js-0ea5e9?style=for-the-badge" alt="Vite Three.js Frontend" />
