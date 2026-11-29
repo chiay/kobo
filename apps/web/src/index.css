@@ -100,8 +100,14 @@
   z-index: 1;
 }
 
-.kobo-table th:has(> button) {
+.kobo-table thead th:has(> button) {
   padding: 0;
+}
+
+@container (width >= 580px) {
+  .kobo-table tbody tr:not(:last-child) > :is(th, td) {
+    border-bottom: 1px solid rgb(41 37 36 / 0.8);
+  }
 }
 
 @container (width < 580px) {

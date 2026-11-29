@@ -55,12 +55,12 @@ export function TaskTable({ tasks, onSelectTask }: TaskTableProps) {
     <th
       scope="col"
       aria-sort={sortCol === col ? sortDir : undefined}
-      className="border-b border-stone-800 bg-stone-900/95 text-left text-xs font-semibold uppercase tracking-wider text-stone-400"
+      className="border-b border-stone-800 bg-stone-900/95 align-middle text-left text-xs font-semibold uppercase tracking-wider text-stone-400"
     >
       <button
         type="button"
         onClick={() => handleSort(col, label)}
-        className="flex min-h-9 w-full items-center gap-1.5 px-3 py-2 text-left hover:text-amber-200 focus-visible:outline-2 focus-visible:outline-amber-400"
+        className="flex min-h-10 w-full items-center justify-start gap-1.5 whitespace-nowrap px-4 py-2.5 text-left hover:text-amber-200 focus-visible:outline-2 focus-visible:outline-amber-400"
       >
         <span>{label}</span>
         {sortCol === col && (
@@ -87,6 +87,14 @@ export function TaskTable({ tasks, onSelectTask }: TaskTableProps) {
           <caption id={captionId} className="visually-hidden">
             Kobo Workshop Task Pool
           </caption>
+          <colgroup>
+            <col className="w-[30%]" />
+            <col className="w-[14%]" />
+            <col className="w-[11%]" />
+            <col className="w-[21%]" />
+            <col className="w-[10%]" />
+            <col className="w-[14%]" />
+          </colgroup>
           <thead>
             <tr>
               {renderSortHeader('title', 'Task')}
@@ -94,20 +102,20 @@ export function TaskTable({ tasks, onSelectTask }: TaskTableProps) {
               {renderSortHeader('priority', 'Priority')}
               <th
                 scope="col"
-                className="border-b border-stone-800 bg-stone-900/95 px-3 py-2 text-left text-xs font-semibold uppercase tracking-wider text-stone-400"
+                className="h-10 whitespace-nowrap border-b border-stone-800 bg-stone-900/95 px-4 py-2.5 align-middle text-left text-xs font-semibold uppercase tracking-wider text-stone-400"
               >
                 Capabilities &amp; Tags
               </th>
               <th
                 scope="col"
-                className="border-b border-stone-800 bg-stone-900/95 px-3 py-2 text-left text-xs font-semibold uppercase tracking-wider text-stone-400"
+                className="h-10 whitespace-nowrap border-b border-stone-800 bg-stone-900/95 px-4 py-2.5 align-middle text-left text-xs font-semibold uppercase tracking-wider text-stone-400"
               >
                 Assignee
               </th>
               {renderSortHeader('updatedAt', 'Updated')}
             </tr>
           </thead>
-          <tbody className="divide-y divide-stone-800/70">
+          <tbody>
             {sortedTasks.length === 0 ? (
               <tr>
                 <td colSpan={6} className="px-4 py-8 text-center text-stone-500">
@@ -115,60 +123,70 @@ export function TaskTable({ tasks, onSelectTask }: TaskTableProps) {
                 </td>
               </tr>
             ) : (
-              sortedTasks.map((task) => (
-                <tr
-                  key={task.id}
-                  className="transition-colors hover:bg-stone-800/40"
-                >
-                  <th scope="row" className="px-3 py-2.5 text-left font-medium text-stone-100">
-                    <button
-                      type="button"
-                      onClick={() => onSelectTask(task.id)}
-                      className="text-left hover:text-amber-300 focus-visible:outline-2 focus-visible:outline-amber-400"
+              sortedTasks.map((task) => {
+                const hasBadges = task.requiredCapabilities.length > 0 || task.tags.length > 0;
+                return (
+                  <tr
+                    key={task.id}
+                    className="transition-colors hover:bg-stone-800/40"
+                  >
+                    <th
+                      scope="row"
+                      className="px-4 py-3 align-middle text-left font-medium text-stone-100"
                     >
-                      {task.title}
-                    </button>
-                  </th>
-                  <td className="px-3 py-2.5">
-                    <span
-                      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium ${STATUS_BADGE_STYLES[task.status]}`}
-                    >
-                      {task.status.replace('_', ' ')}
-                    </span>
-                  </td>
-                  <td className="px-3 py-2.5 text-stone-300">
-                    {TASK_PRIORITY_LABELS[task.priority]}
-                  </td>
-                  <td className="px-3 py-2.5">
-                    <div className="flex flex-wrap gap-1">
-                      {task.requiredCapabilities.map((cap) => (
-                        <span
-                          key={`cap-${cap}`}
-                          className="rounded bg-amber-950/60 px-1.5 py-0.5 font-mono text-xs text-amber-300"
-                        >
-                          @{cap}
-                        </span>
-                      ))}
-                      {task.tags.map((tag) => (
-                        <span
-                          key={`tag-${tag}`}
-                          className="rounded bg-stone-800 px-1.5 py-0.5 text-xs text-stone-300"
-                        >
-                          #{tag}
-                        </span>
-                      ))}
-                    </div>
-                  </td>
-                  <td className="px-3 py-2.5 font-mono text-xs text-stone-400">
-                    {task.assigneeId ?? '—'}
-                  </td>
-                  <td className="px-3 py-2.5 text-xs text-stone-400">
-                    <time dateTime={task.updatedAt}>
-                      {new Date(task.updatedAt).toLocaleString()}
-                    </time>
-                  </td>
-                </tr>
-              ))
+                      <button
+                        type="button"
+                        onClick={() => onSelectTask(task.id)}
+                        className="inline-flex min-h-0 min-w-0 items-center text-left hover:text-amber-300 focus-visible:outline-2 focus-visible:outline-amber-400"
+                      >
+                        {task.title}
+                      </button>
+                    </th>
+                    <td className="whitespace-nowrap px-4 py-3 align-middle text-left">
+                      <span
+                        className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium ${STATUS_BADGE_STYLES[task.status]}`}
+                      >
+                        {task.status.replace('_', ' ')}
+                      </span>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 align-middle text-left text-stone-300">
+                      {TASK_PRIORITY_LABELS[task.priority]}
+                    </td>
+                    <td className="px-4 py-3 align-middle text-left">
+                      {hasBadges ? (
+                        <div className="flex flex-wrap gap-1">
+                          {task.requiredCapabilities.map((cap) => (
+                            <span
+                              key={`cap-${cap}`}
+                              className="rounded bg-amber-950/60 px-1.5 py-0.5 font-mono text-xs text-amber-300"
+                            >
+                              @{cap}
+                            </span>
+                          ))}
+                          {task.tags.map((tag) => (
+                            <span
+                              key={`tag-${tag}`}
+                              className="rounded bg-stone-800 px-1.5 py-0.5 text-xs text-stone-300"
+                            >
+                              #{tag}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-xs text-stone-500">—</span>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 align-middle text-left font-mono text-xs text-stone-400">
+                      {task.assigneeId ?? '—'}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 align-middle text-left text-xs text-stone-400">
+                      <time dateTime={task.updatedAt}>
+                        {new Date(task.updatedAt).toLocaleString()}
+                      </time>
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
