@@ -129,6 +129,121 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   );
 
   server.tool(
+    'claim_next_task',
+    'Atomically claim the highest-priority ready Task whose requiredCapabilities match this Artisan.',
+    {
+      projectId: z.string().optional(),
+      artisanId: z.string().optional(),
+    },
+    async (args) => {
+      try {
+        const res = await api.claimNextTask({
+          projectId: args.projectId,
+          artisanId: args.artisanId || options.agentHandle,
+        });
+        return okResult(res);
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.tool(
+    'claim_task',
+    'Atomically claim a specific ready Task by ID.',
+    {
+      taskId: z.string().min(1),
+      artisanId: z.string().optional(),
+    },
+    async ({ taskId, artisanId }) => {
+      try {
+        const task = await api.claimTask(taskId, artisanId || options.agentHandle);
+        return okResult(task);
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.tool(
+    'post_task_status',
+    'Append a progress status update to a Task and extend its active Claim Lease.',
+    {
+      taskId: z.string().min(1),
+      message: z.string().min(1),
+      actorId: z.string().optional(),
+    },
+    async ({ taskId, message, actorId }) => {
+      try {
+        const detail = await api.postTaskStatus(taskId, message, actorId || options.agentHandle);
+        return okResult(detail);
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.tool(
+    'complete_task',
+    'Mark an in_progress Task completed with a structured result summary (or route to awaiting_review if requireReview is set).',
+    {
+      taskId: z.string().min(1),
+      summary: z.string().min(1),
+      artifacts: z.array(z.string()).optional(),
+      metadata: z.record(z.unknown()).optional(),
+      actorId: z.string().optional(),
+    },
+    async ({ taskId, summary, artifacts, metadata, actorId }) => {
+      try {
+        const task = await api.completeTask(
+          taskId,
+          { summary, artifacts, metadata },
+          actorId || options.agentHandle,
+        );
+        return okResult(task);
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.tool(
+    'fail_task',
+    'Mark an in_progress Task as failed with an error reason.',
+    {
+      taskId: z.string().min(1),
+      reason: z.string().min(1),
+      actorId: z.string().optional(),
+    },
+    async ({ taskId, reason, actorId }) => {
+      try {
+        const task = await api.failTask(taskId, reason, actorId || options.agentHandle);
+        return okResult(task);
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.tool(
+    'release_task',
+    'Voluntarily release an in_progress Task back to ready with an optional handoff note.',
+    {
+      taskId: z.string().min(1),
+      note: z.string().optional(),
+      actorId: z.string().optional(),
+    },
+    async ({ taskId, note, actorId }) => {
+      try {
+        const task = await api.releaseTask(taskId, note ?? '', actorId || options.agentHandle);
+        return okResult(task);
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.tool(
     'upsert_artisan_profile',
     'Register or update this Artisan profile (handle, display name, capability tags, and pixel-art sprite config) in Kobo.',
     {

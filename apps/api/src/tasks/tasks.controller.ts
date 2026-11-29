@@ -2,14 +2,15 @@ import {
   Body,
   Controller,
   Get,
-  Headers,
   Inject,
   Param,
   Patch,
   Post,
   Query,
+  Req,
 } from '@nestjs/common';
 import type { CreateTaskInput, ListTasksQuery, UpdateTaskInput } from '@kobo/shared';
+import { ForemanOnly, type KoboAuthenticatedRequest } from '../artisans/kobo-auth.guard';
 import { TasksService } from './tasks.service';
 
 @Controller('tasks')
@@ -20,19 +21,20 @@ export class TasksController {
   ) {}
 
   @Post()
-  async createTask(
-    @Body() body: CreateTaskInput,
-    @Headers('x-kobo-artisan-handle') artisanHandle?: string,
-  ) {
-    const actor = artisanHandle
-      ? { actorType: 'artisan' as const, actorId: artisanHandle }
-      : { actorType: 'foreman' as const, actorId: 'foreman' };
+  async createTask(@Body() body: CreateTaskInput, @Req() req: KoboAuthenticatedRequest) {
+    const actor = req.koboActor ?? { actorType: 'foreman' as const, actorId: 'foreman' };
     return this.tasksService.createTask(body, actor);
   }
 
   @Get()
   async listTasks(@Query() query: ListTasksQuery) {
     return this.tasksService.listTasks(query);
+  }
+
+  @Post('claim-next')
+  async claimNextTask(@Body() body: unknown, @Req() req: KoboAuthenticatedRequest) {
+    const actorId = req.koboActor?.actorId || 'kobo-artisan';
+    return this.tasksService.claimNextTask(body, actorId);
   }
 
   @Get(':id')
@@ -43,5 +45,73 @@ export class TasksController {
   @Patch(':id')
   async updateTask(@Param('id') id: string, @Body() body: UpdateTaskInput) {
     return this.tasksService.updateTask(id, body);
+  }
+
+  @Post(':id/claim')
+  async claimTask(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: KoboAuthenticatedRequest,
+  ) {
+    const actorId = req.koboActor?.actorId || 'kobo-artisan';
+    return this.tasksService.claimTask(id, body, actorId);
+  }
+
+  @Post(':id/assign')
+  @ForemanOnly()
+  async assignTask(@Param('id') id: string, @Body() body: unknown) {
+    return this.tasksService.assignTask(id, body);
+  }
+
+  @Post(':id/status')
+  async postStatus(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: KoboAuthenticatedRequest,
+  ) {
+    const actor = req.koboActor ?? { actorType: 'foreman' as const, actorId: 'foreman' };
+    return this.tasksService.postStatus(id, body, actor);
+  }
+
+  @Post(':id/release')
+  async releaseTask(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: KoboAuthenticatedRequest,
+  ) {
+    const actorId = req.koboActor?.actorId || 'kobo-artisan';
+    return this.tasksService.releaseTask(id, body, actorId);
+  }
+
+  @Post(':id/complete')
+  async completeTask(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: KoboAuthenticatedRequest,
+  ) {
+    const actorId = req.koboActor?.actorId || 'kobo-artisan';
+    return this.tasksService.completeTask(id, body, actorId);
+  }
+
+  @Post(':id/fail')
+  async failTask(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: KoboAuthenticatedRequest,
+  ) {
+    const actorId = req.koboActor?.actorId || 'kobo-artisan';
+    return this.tasksService.failTask(id, body, actorId);
+  }
+
+  @Post(':id/cancel')
+  @ForemanOnly()
+  async cancelTask(@Param('id') id: string) {
+    return this.tasksService.cancelTask(id);
+  }
+
+  @Post(':id/requeue')
+  @ForemanOnly()
+  async requeueTask(@Param('id') id: string) {
+    return this.tasksService.requeueTask(id);
   }
 }

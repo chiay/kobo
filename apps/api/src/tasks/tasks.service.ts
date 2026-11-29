@@ -1,69 +1,41 @@
 import {
   BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import type { FilterQuery, Model } from 'mongoose';
 import {
+  AssignTaskSchema,
+  ClaimNextTaskSchema,
+  ClaimTaskSchema,
+  CompleteTaskSchema,
   CreateTaskSchema,
+  FailTaskSchema,
   ListTasksQuerySchema,
+  PostTaskStatusSchema,
+  ReleaseTaskSchema,
   UpdateTaskSchema,
   computeSubtaskRollup,
   isTerminalTaskStatus,
   type CreateTaskInput,
   type ListTasksQuery,
   type Task,
-  type TaskActivity,
   type TaskDetail,
   type UpdateTaskInput,
 } from '@kobo/shared';
 import { CLOCK_TOKEN, type Clock } from '../clock';
 import { ProjectsService } from '../projects/projects.service';
+import { ArtisansService } from '../artisans/artisans.service';
 import { TaskModel, type TaskDocument } from './task.schema';
 import { TaskActivityModel, type TaskActivityDocument } from './task-activity.schema';
+import { toActivityDto, toTaskDto } from './task.mapper';
+import { WorkshopSchedulerService } from './workshop-scheduler.service';
 
-export function toTaskDto(doc: TaskDocument): Task {
-  return {
-    id: doc._id.toString(),
-    projectId: doc.projectId,
-    parentTaskId: doc.parentTaskId ?? null,
-    title: doc.title,
-    description: doc.description ?? '',
-    status: doc.status,
-    priority: doc.priority,
-    tags: doc.tags ?? [],
-    requiredCapabilities: doc.requiredCapabilities ?? [],
-    blockedBy: doc.blockedBy ?? [],
-    scheduledAt: doc.scheduledAt ? doc.scheduledAt.toISOString() : null,
-    requireReview: Boolean(doc.requireReview),
-    assigneeId: doc.assigneeId ?? null,
-    leaseDurationSeconds: doc.leaseDurationSeconds ?? 900,
-    leaseExpiresAt: doc.leaseExpiresAt ? doc.leaseExpiresAt.toISOString() : null,
-    retryCount: doc.retryCount ?? 0,
-    maxRetries: doc.maxRetries ?? 3,
-    result: doc.result ?? null,
-    failureReason: doc.failureReason ?? null,
-    createdAt: doc.createdAt.toISOString(),
-    updatedAt: doc.updatedAt.toISOString(),
-  };
-}
-
-export function toActivityDto(doc: TaskActivityDocument): TaskActivity {
-  return {
-    id: doc._id.toString(),
-    taskId: doc.taskId,
-    actorType: doc.actorType,
-    actorId: doc.actorId,
-    kind: doc.kind,
-    message: doc.message,
-    fromStatus: doc.fromStatus ?? null,
-    toStatus: doc.toStatus ?? null,
-    metadata: doc.metadata,
-    createdAt: doc.createdAt.toISOString(),
-  };
-}
+export { toActivityDto, toTaskDto };
 
 @Injectable()
 export class TasksService {
@@ -74,8 +46,14 @@ export class TasksService {
     private readonly activityModel: Model<TaskActivityDocument>,
     @Inject(ProjectsService)
     private readonly projectsService: ProjectsService,
+    @Inject(ArtisansService)
+    private readonly artisansService: ArtisansService,
+    @Inject(WorkshopSchedulerService)
+    private readonly schedulerService: WorkshopSchedulerService,
     @Inject(CLOCK_TOKEN)
     private readonly clock: Clock,
+    @Inject(EventEmitter2)
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   async assertNoDependencyCycle(taskId: string | null, blockedBy: string[]): Promise<void> {
@@ -103,14 +81,6 @@ export class TasksService {
     }
   }
 
-  async areDependenciesSatisfied(blockedBy: string[]): Promise<boolean> {
-    if (!blockedBy.length) return true;
-    const completedCount = await this.taskModel
-      .countDocuments({ _id: { $in: blockedBy }, status: 'completed' })
-      .exec();
-    return completedCount === blockedBy.length;
-  }
-
   async createTask(
     raw: CreateTaskInput,
     actor: { actorType: 'artisan' | 'foreman' | 'system'; actorId: string } = {
@@ -126,7 +96,7 @@ export class TasksService {
     const projectId = await this.projectsService.resolveProjectId(data.projectId);
     const scheduledAt = data.scheduledAt ? new Date(data.scheduledAt) : null;
     const isScheduledFuture = scheduledAt !== null && scheduledAt.getTime() > this.clock.now().getTime();
-    const depsSatisfied = await this.areDependenciesSatisfied(data.blockedBy);
+    const depsSatisfied = await this.schedulerService.areDependenciesSatisfied(data.blockedBy);
     const status = isScheduledFuture || !depsSatisfied ? 'pending' : 'ready';
 
     const doc = await this.taskModel.create({
@@ -160,7 +130,13 @@ export class TasksService {
       toStatus: status,
     });
 
-    return toTaskDto(doc);
+    const dto = toTaskDto(doc);
+    this.eventEmitter.emit('workshop.event', {
+      type: 'task.created',
+      projectId: dto.projectId,
+      payload: { task: dto },
+    });
+    return dto;
   }
 
   async listTasks(rawQuery: ListTasksQuery = {}): Promise<Task[]> {
@@ -247,11 +223,371 @@ export class TasksService {
 
     if (doc.status === 'pending' || doc.status === 'ready') {
       const isFuture = doc.scheduledAt !== null && doc.scheduledAt.getTime() > this.clock.now().getTime();
-      const depsOk = await this.areDependenciesSatisfied(doc.blockedBy);
+      const depsOk = await this.schedulerService.areDependenciesSatisfied(doc.blockedBy);
       doc.status = isFuture || !depsOk ? 'pending' : 'ready';
     }
 
     await doc.save();
-    return toTaskDto(doc);
+    const dto = toTaskDto(doc);
+    this.eventEmitter.emit('workshop.event', {
+      type: 'task.updated',
+      projectId: dto.projectId,
+      payload: { task: dto },
+    });
+    return dto;
+  }
+
+  private async atomicClaimById(
+    taskId: string,
+    assigneeId: string,
+    actorType: 'artisan' | 'foreman',
+  ): Promise<Task | null> {
+    const existing = await this.taskModel.findById(taskId).select('leaseDurationSeconds').catch(() => null);
+    if (!existing) return null;
+
+    const leaseSeconds = existing.leaseDurationSeconds ?? 900;
+    const leaseExpiresAt = new Date(this.clock.now().getTime() + leaseSeconds * 1000);
+
+    const claimed = await this.taskModel.findOneAndUpdate(
+      { _id: taskId, status: 'ready' },
+      {
+        $set: {
+          status: 'in_progress',
+          assigneeId,
+          leaseExpiresAt,
+        },
+      },
+      { returnDocument: 'after' },
+    );
+    if (!claimed) return null;
+
+    await this.artisansService.setWorkingTask(assigneeId, claimed._id.toString());
+    await this.activityModel.create({
+      taskId: claimed._id.toString(),
+      actorType,
+      actorId: assigneeId,
+      kind: 'state_change',
+      message: `Task claimed by ${assigneeId}`,
+      fromStatus: 'ready',
+      toStatus: 'in_progress',
+    });
+
+    const dto = toTaskDto(claimed);
+    this.eventEmitter.emit('workshop.event', {
+      type: 'task.claimed',
+      projectId: dto.projectId,
+      payload: { task: dto },
+    });
+    return dto;
+  }
+
+  async claimTask(taskId: string, raw: unknown, fallbackActorId: string): Promise<Task> {
+    const parsed = ClaimTaskSchema.safeParse(raw ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+    const assigneeId = parsed.data.artisanId || fallbackActorId;
+    const exists = await this.taskModel.findById(taskId).select('_id status').catch(() => null);
+    if (!exists) {
+      throw new NotFoundException(`Task "${taskId}" not found`);
+    }
+    const claimed = await this.atomicClaimById(taskId, assigneeId, 'artisan');
+    if (!claimed) {
+      throw new ConflictException(`Task "${taskId}" is not available to claim`);
+    }
+    return claimed;
+  }
+
+  async claimNextTask(raw: unknown, fallbackActorId: string): Promise<{ task: Task | null }> {
+    const parsed = ClaimNextTaskSchema.safeParse(raw ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+    const assigneeId = parsed.data.artisanId || fallbackActorId;
+    const artisanDoc = await this.artisansService.findByIdOrHandle(assigneeId);
+    const capabilities = artisanDoc?.capabilities ?? [];
+    const resolvedAssignee = artisanDoc?.handle ?? assigneeId;
+
+    const filter: FilterQuery<TaskDocument> = {
+      status: 'ready',
+      requiredCapabilities: { $not: { $elemMatch: { $nin: capabilities } } },
+    };
+    if (parsed.data.projectId) {
+      filter.projectId = await this.projectsService.resolveProjectId(parsed.data.projectId);
+    }
+
+    const candidates = await this.taskModel
+      .find(filter)
+      .sort({ priority: -1, createdAt: 1 })
+      .limit(20)
+      .exec();
+
+    for (const candidate of candidates) {
+      const claimed = await this.atomicClaimById(
+        candidate._id.toString(),
+        resolvedAssignee,
+        'artisan',
+      );
+      if (claimed) {
+        return { task: claimed };
+      }
+    }
+    return { task: null };
+  }
+
+  async assignTask(taskId: string, raw: unknown): Promise<Task> {
+    const parsed = AssignTaskSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+    const claimed = await this.atomicClaimById(taskId, parsed.data.assigneeId, 'foreman');
+    if (!claimed) {
+      throw new ConflictException(`Task "${taskId}" must be ready to assign`);
+    }
+    return claimed;
+  }
+
+  async postStatus(
+    taskId: string,
+    raw: unknown,
+    fallbackActor: { actorType: 'artisan' | 'foreman'; actorId: string },
+  ): Promise<TaskDetail> {
+    const parsed = PostTaskStatusSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+    const doc = await this.taskModel.findById(taskId).catch(() => null);
+    if (!doc) {
+      throw new NotFoundException(`Task "${taskId}" not found`);
+    }
+
+    const actorId = parsed.data.actorId || fallbackActor.actorId;
+    const actorType = parsed.data.actorType || fallbackActor.actorType;
+
+    if (doc.status === 'in_progress') {
+      const leaseSeconds = doc.leaseDurationSeconds ?? 900;
+      doc.leaseExpiresAt = new Date(this.clock.now().getTime() + leaseSeconds * 1000);
+      await doc.save();
+    }
+
+    const activity = await this.activityModel.create({
+      taskId: doc._id.toString(),
+      actorType,
+      actorId,
+      kind: 'status_post',
+      message: parsed.data.message,
+      fromStatus: doc.status,
+      toStatus: doc.status,
+    });
+
+    if (actorType === 'artisan') {
+      await this.artisansService.heartbeat(actorId).catch(() => {});
+    }
+
+    const dto = toTaskDto(doc);
+    this.eventEmitter.emit('workshop.event', {
+      type: 'task.status_posted',
+      projectId: dto.projectId,
+      payload: {
+        task: dto,
+        activity: toActivityDto(activity),
+      },
+    });
+
+    return this.getTask(taskId);
+  }
+
+  async releaseTask(taskId: string, raw: unknown, fallbackActorId: string): Promise<Task> {
+    const parsed = ReleaseTaskSchema.safeParse(raw ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+    const doc = await this.taskModel.findById(taskId).catch(() => null);
+    if (!doc) {
+      throw new NotFoundException(`Task "${taskId}" not found`);
+    }
+    if (doc.status !== 'in_progress') {
+      throw new BadRequestException(`Only in_progress tasks can be released (current: ${doc.status})`);
+    }
+    const prevAssignee = doc.assigneeId;
+    doc.status = 'ready';
+    doc.assigneeId = null;
+    doc.leaseExpiresAt = null;
+    await doc.save();
+    await this.artisansService.setWorkingTask(prevAssignee, null);
+
+    await this.activityModel.create({
+      taskId: doc._id.toString(),
+      actorType: 'artisan',
+      actorId: parsed.data.actorId || fallbackActorId,
+      kind: 'state_change',
+      message: parsed.data.note || 'Task voluntarily released back to ready',
+      fromStatus: 'in_progress',
+      toStatus: 'ready',
+    });
+
+    const dto = toTaskDto(doc);
+    this.eventEmitter.emit('workshop.event', {
+      type: 'task.ready',
+      projectId: dto.projectId,
+      payload: { task: dto },
+    });
+    return dto;
+  }
+
+  async completeTask(taskId: string, raw: unknown, fallbackActorId: string): Promise<Task> {
+    const parsed = CompleteTaskSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+    const doc = await this.taskModel.findById(taskId).catch(() => null);
+    if (!doc) {
+      throw new NotFoundException(`Task "${taskId}" not found`);
+    }
+    if (doc.status !== 'in_progress') {
+      throw new BadRequestException(`Only in_progress tasks can be completed (current: ${doc.status})`);
+    }
+
+    const prevAssignee = doc.assigneeId;
+    doc.result = parsed.data.result;
+    doc.leaseExpiresAt = null;
+    doc.status = 'completed';
+    await doc.save();
+    await this.artisansService.setWorkingTask(prevAssignee, null);
+
+    await this.activityModel.create({
+      taskId: doc._id.toString(),
+      actorType: 'artisan',
+      actorId: parsed.data.actorId || fallbackActorId,
+      kind: 'state_change',
+      message: `Task completed: ${parsed.data.result.summary}`,
+      fromStatus: 'in_progress',
+      toStatus: 'completed',
+    });
+
+    const dto = toTaskDto(doc);
+    this.eventEmitter.emit('workshop.event', {
+      type: 'task.completed',
+      projectId: dto.projectId,
+      payload: { task: dto },
+    });
+
+    // Immediately unblock any downstream pending tasks referencing this task
+    const dependents = await this.taskModel
+      .find({ status: 'pending', blockedBy: doc._id.toString() })
+      .select('_id')
+      .exec();
+    if (dependents.length > 0) {
+      await this.schedulerService.promoteReadyTasks(dependents.map((d) => d._id.toString()));
+    }
+
+    return dto;
+  }
+
+  async failTask(taskId: string, raw: unknown, fallbackActorId: string): Promise<Task> {
+    const parsed = FailTaskSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+    const doc = await this.taskModel.findById(taskId).catch(() => null);
+    if (!doc) {
+      throw new NotFoundException(`Task "${taskId}" not found`);
+    }
+    if (doc.status !== 'in_progress') {
+      throw new BadRequestException(`Only in_progress tasks can be marked failed (current: ${doc.status})`);
+    }
+    const prevAssignee = doc.assigneeId;
+    doc.status = 'failed';
+    doc.failureReason = parsed.data.reason;
+    doc.leaseExpiresAt = null;
+    await doc.save();
+    await this.artisansService.setWorkingTask(prevAssignee, null);
+
+    await this.activityModel.create({
+      taskId: doc._id.toString(),
+      actorType: 'artisan',
+      actorId: parsed.data.actorId || fallbackActorId,
+      kind: 'state_change',
+      message: `Task failed: ${parsed.data.reason}`,
+      fromStatus: 'in_progress',
+      toStatus: 'failed',
+    });
+
+    const dto = toTaskDto(doc);
+    this.eventEmitter.emit('workshop.event', {
+      type: 'task.failed',
+      projectId: dto.projectId,
+      payload: { task: dto },
+    });
+    return dto;
+  }
+
+  async cancelTask(taskId: string): Promise<Task> {
+    const doc = await this.taskModel.findById(taskId).catch(() => null);
+    if (!doc) {
+      throw new NotFoundException(`Task "${taskId}" not found`);
+    }
+    if (doc.status === 'completed') {
+      throw new BadRequestException('Completed tasks cannot be cancelled');
+    }
+    const prevStatus = doc.status;
+    const prevAssignee = doc.assigneeId;
+    doc.status = 'cancelled';
+    doc.leaseExpiresAt = null;
+    await doc.save();
+    await this.artisansService.setWorkingTask(prevAssignee, null);
+
+    await this.activityModel.create({
+      taskId: doc._id.toString(),
+      actorType: 'foreman',
+      actorId: 'foreman',
+      kind: 'state_change',
+      message: 'Task cancelled by Foreman',
+      fromStatus: prevStatus,
+      toStatus: 'cancelled',
+    });
+
+    const dto = toTaskDto(doc);
+    this.eventEmitter.emit('workshop.event', {
+      type: 'task.cancelled',
+      projectId: dto.projectId,
+      payload: { task: dto },
+    });
+    return dto;
+  }
+
+  async requeueTask(taskId: string): Promise<Task> {
+    const doc = await this.taskModel.findById(taskId).catch(() => null);
+    if (!doc) {
+      throw new NotFoundException(`Task "${taskId}" not found`);
+    }
+    if (doc.status !== 'failed' && doc.status !== 'cancelled') {
+      throw new BadRequestException(`Only failed or cancelled tasks can be re-queued (current: ${doc.status})`);
+    }
+    const prevStatus = doc.status;
+    doc.status = 'ready';
+    doc.assigneeId = null;
+    doc.leaseExpiresAt = null;
+    doc.retryCount = 0;
+    doc.failureReason = null;
+    await doc.save();
+
+    await this.activityModel.create({
+      taskId: doc._id.toString(),
+      actorType: 'foreman',
+      actorId: 'foreman',
+      kind: 'state_change',
+      message: 'Task re-queued to ready by Foreman',
+      fromStatus: prevStatus,
+      toStatus: 'ready',
+    });
+
+    const dto = toTaskDto(doc);
+    this.eventEmitter.emit('workshop.event', {
+      type: 'task.ready',
+      projectId: dto.projectId,
+      payload: { task: dto },
+    });
+    return dto;
   }
 }

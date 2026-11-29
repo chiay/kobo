@@ -62,6 +62,7 @@ export function App({ transport = defaultTransport }: AppProps) {
   const [editDescription, setEditDescription] = useState('');
   const [editPriority, setEditPriority] = useState<TaskPriority>(1);
   const [subtaskTitle, setSubtaskTitle] = useState('');
+  const [assignTarget, setAssignTarget] = useState('');
 
   const loadWorkspace = useCallback(
     async (projectId?: string) => {
@@ -508,6 +509,104 @@ export function App({ transport = defaultTransport }: AppProps) {
       >
         {selectedTask && (
           <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-800 bg-stone-950/70 px-3 py-2 text-xs">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-mono uppercase text-amber-300">
+                  {selectedTask.status.replace('_', ' ')}
+                </span>
+                <span className="text-stone-400">
+                  Assignee: <strong className="text-stone-200">{selectedTask.assigneeId ?? 'Unassigned'}</strong>
+                </span>
+                {selectedTask.leaseExpiresAt && (
+                  <span className="text-stone-400">
+                    Lease until: <time dateTime={selectedTask.leaseExpiresAt}>{new Date(selectedTask.leaseExpiresAt).toLocaleTimeString()}</time>
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedTask.status === 'ready' && transport.assignTask && (
+                  <div className="flex items-center gap-1">
+                    <label htmlFor="assign-artisan-select" className="visually-hidden">
+                      Assign to Artisan
+                    </label>
+                    <select
+                      id="assign-artisan-select"
+                      value={assignTarget}
+                      onChange={(e) => setAssignTarget(e.target.value)}
+                      className="rounded border border-stone-700 bg-stone-900 px-2 py-1 text-xs text-stone-200"
+                    >
+                      <option value="">Assign...</option>
+                      <option value="foreman">foreman</option>
+                      {artisans.map((a) => (
+                        <option key={a.id} value={a.handle}>
+                          @{a.handle}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!assignTarget}
+                      onClick={async () => {
+                        if (!assignTarget || !transport.assignTask) return;
+                        const updated = await transport.assignTask(selectedTask.id, assignTarget);
+                        setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+                        setSelectedTask(await transport.getTask(selectedTask.id));
+                        setAssignTarget('');
+                      }}
+                      className="rounded bg-sky-700 px-2 py-1 text-xs text-white hover:bg-sky-600 disabled:opacity-40"
+                    >
+                      Assign
+                    </button>
+                  </div>
+                )}
+                {(selectedTask.status === 'failed' || selectedTask.status === 'cancelled') &&
+                  transport.requeueTask && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!transport.requeueTask) return;
+                        const updated = await transport.requeueTask(selectedTask.id);
+                        setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+                        setSelectedTask(await transport.getTask(selectedTask.id));
+                      }}
+                      className="rounded bg-emerald-700 px-2.5 py-1 text-xs text-white hover:bg-emerald-600"
+                    >
+                      Re-queue
+                    </button>
+                  )}
+                {selectedTask.status !== 'completed' &&
+                  selectedTask.status !== 'cancelled' &&
+                  transport.cancelTask && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!transport.cancelTask) return;
+                        const updated = await transport.cancelTask(selectedTask.id);
+                        setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+                        setSelectedTask(await transport.getTask(selectedTask.id));
+                      }}
+                      className="rounded border border-rose-800 px-2.5 py-1 text-xs text-rose-300 hover:bg-rose-950/50"
+                    >
+                      Cancel Task
+                    </button>
+                  )}
+              </div>
+            </div>
+
+            {selectedTask.result && (
+              <div className="rounded-lg border border-teal-800/70 bg-teal-950/30 p-3 text-xs">
+                <p className="font-semibold text-teal-300">Completion Result</p>
+                <p className="mt-1 text-stone-200">{selectedTask.result.summary}</p>
+              </div>
+            )}
+
+            {selectedTask.failureReason && (
+              <div className="rounded-lg border border-rose-800/70 bg-rose-950/30 p-3 text-xs">
+                <p className="font-semibold text-rose-300">Failure Reason</p>
+                <p className="mt-1 text-stone-200">{selectedTask.failureReason}</p>
+              </div>
+            )}
+
             <form onSubmit={handleSaveTask} className="space-y-3">
               <div className="flex flex-col gap-1">
                 <label htmlFor="edit-title" className="text-xs font-medium text-stone-400">

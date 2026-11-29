@@ -3,9 +3,10 @@ import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { CLOCK_TOKEN, type Clock } from '../clock';
+import { ArtisansService } from '../artisans/artisans.service';
 import { TaskModel, type TaskDocument } from './task.schema';
 import { TaskActivityModel, type TaskActivityDocument } from './task-activity.schema';
-import { toTaskDto } from './tasks.service';
+import { toTaskDto } from './task.mapper';
 
 @Injectable()
 export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
@@ -16,6 +17,8 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
     private readonly taskModel: Model<TaskDocument>,
     @InjectModel(TaskActivityModel.name)
     private readonly activityModel: Model<TaskActivityDocument>,
+    @Inject(ArtisansService)
+    private readonly artisansService: ArtisansService,
     @Inject(CLOCK_TOKEN)
     private readonly clock: Clock,
     @Inject(EventEmitter2)
@@ -91,8 +94,70 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
     return promoted;
   }
 
+  async sweepExpiredLeases(): Promise<number> {
+    const now = this.clock.now();
+    const expiredTasks = await this.taskModel
+      .find({
+        status: 'in_progress',
+        leaseExpiresAt: { $ne: null, $lte: now },
+      })
+      .exec();
+
+    let expiredCount = 0;
+    for (const task of expiredTasks) {
+      const nextRetryCount = (task.retryCount ?? 0) + 1;
+      const exhausted = nextRetryCount > (task.maxRetries ?? 3);
+      const nextStatus = exhausted ? 'failed' : 'ready';
+      const previousAssignee = task.assigneeId;
+
+      const updated = await this.taskModel.findOneAndUpdate(
+        {
+          _id: task._id,
+          status: 'in_progress',
+          leaseExpiresAt: task.leaseExpiresAt,
+        },
+        {
+          $set: {
+            status: nextStatus,
+            assigneeId: null,
+            leaseExpiresAt: null,
+            retryCount: nextRetryCount,
+            ...(exhausted ? { failureReason: 'Max claim lease retries exceeded' } : {}),
+          },
+        },
+        { returnDocument: 'after' },
+      );
+      if (!updated) continue;
+
+      expiredCount++;
+      await this.artisansService.setWorkingTask(previousAssignee, null);
+
+      await this.activityModel.create({
+        taskId: updated._id.toString(),
+        actorType: 'system',
+        actorId: 'scheduler',
+        kind: 'lease_expired',
+        message: exhausted
+          ? `Claim lease expired (retry ${nextRetryCount}/${updated.maxRetries}); task failed`
+          : `Claim lease expired (retry ${nextRetryCount}/${updated.maxRetries}); returned to ready`,
+        fromStatus: 'in_progress',
+        toStatus: nextStatus,
+      });
+
+      this.eventEmitter.emit('workshop.event', {
+        type: exhausted ? 'task.failed' : 'task.ready',
+        projectId: updated.projectId,
+        payload: { task: toTaskDto(updated) },
+      });
+    }
+    return expiredCount;
+  }
+
   async tick(): Promise<{ promoted: number; expired: number }> {
-    const promoted = await this.promoteReadyTasks();
-    return { promoted, expired: 0 };
+    const [promoted, expired] = await Promise.all([
+      this.promoteReadyTasks(),
+      this.sweepExpiredLeases(),
+    ]);
+    return { promoted, expired };
   }
 }

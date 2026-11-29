@@ -366,4 +366,138 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       }
     });
   });
+
+  describe('Ticket 04: Atomic Claiming, Status Logs & Rolling Claim Leases', () => {
+    it('enforces atomic concurrent claims, capability matching, status lease renewal, lease expiry recovery, and blockedBy unblocking', async () => {
+      // Register two Artisans with distinct capabilities
+      await mcpClient.callTool({
+        name: 'upsert_artisan_profile',
+        arguments: { handle: 'artisan-fe', name: 'FE Smith', capabilities: ['frontend', 'threejs'] },
+      });
+      await mcpClient.callTool({
+        name: 'upsert_artisan_profile',
+        arguments: { handle: 'artisan-be', name: 'BE Smith', capabilities: ['backend', 'mongo'] },
+      });
+
+      const proj = await axios.post(`${apiUrl}/projects`, {
+        slug: 'claim-race-proj',
+        name: 'Claim Race Project',
+      });
+      const projectId = proj.data.id as string;
+
+      const t1 = parseToolJson<{ id: string }>(
+        (await mcpClient.callTool({
+          name: 'create_task',
+          arguments: {
+            projectId,
+            title: 'High priority backend task',
+            priority: 3,
+            requiredCapabilities: ['backend'],
+            leaseDurationSeconds: 60,
+            maxRetries: 1,
+          },
+        })) as never,
+      );
+      const t2 = parseToolJson<{ id: string }>(
+        (await mcpClient.callTool({
+          name: 'create_task',
+          arguments: {
+            projectId,
+            title: 'Dependent downstream task',
+            blockedBy: [t1.id],
+          },
+        })) as never,
+      );
+
+      // FE artisan should NOT claim the backend-only task
+      const feClaim = parseToolJson<{ task: { id: string } | null }>(
+        (await mcpClient.callTool({
+          name: 'claim_next_task',
+          arguments: { projectId, artisanId: 'artisan-fe' },
+        })) as never,
+      );
+      expect(feClaim.task).toBeNull();
+
+      // Concurrent claim race on t1: exactly one succeeds, one fails with conflict
+      const raceResults = await Promise.all([
+        mcpClient.callTool({
+          name: 'claim_task',
+          arguments: { taskId: t1.id, artisanId: 'artisan-be' },
+        }),
+        mcpClient.callTool({
+          name: 'claim_task',
+          arguments: { taskId: t1.id, artisanId: 'artisan-fe' },
+        }),
+      ]);
+      const successes = raceResults.filter((r) => !r.isError);
+      const failures = raceResults.filter((r) => r.isError);
+      expect(successes).toHaveLength(1);
+      expect(failures).toHaveLength(1);
+
+      // Post status extends rolling claim lease
+      clock.advanceMs(45_000);
+      const postRes = await mcpClient.callTool({
+        name: 'post_task_status',
+        arguments: { taskId: t1.id, message: 'Halfway through schema design', actorId: 'artisan-be' },
+      });
+      expect(postRes.isError).toBeFalsy();
+
+      // Advancing 30s (75s total, only 30s since status post) should NOT expire the 60s lease
+      const scheduler = app.get(WorkshopSchedulerService);
+      clock.advanceMs(30_000);
+      await scheduler.tick();
+      const stillInProgress = parseToolJson<{ status: string }>(
+        (await mcpClient.callTool({ name: 'get_task', arguments: { taskId: t1.id } })) as never,
+      );
+      expect(stillInProgress.status).toBe('in_progress');
+
+      // Advancing another 35s expires the lease -> retryCount=1 <= maxRetries(1) -> back to ready
+      clock.advanceMs(35_000);
+      await scheduler.tick();
+      const recovered = parseToolJson<{ status: string; retryCount: number; activities: Array<{ kind: string }> }>(
+        (await mcpClient.callTool({ name: 'get_task', arguments: { taskId: t1.id } })) as never,
+      );
+      expect(recovered.status).toBe('ready');
+      expect(recovered.retryCount).toBe(1);
+      expect(recovered.activities.some((a) => a.kind === 'lease_expired')).toBe(true);
+
+      // Re-claim via claim_next_task, then let lease expire a 2nd time -> exceeds maxRetries(1) -> failed
+      const reclaimed = parseToolJson<{ task: { id: string } | null }>(
+        (await mcpClient.callTool({
+          name: 'claim_next_task',
+          arguments: { projectId, artisanId: 'artisan-be' },
+        })) as never,
+      );
+      expect(reclaimed.task?.id).toBe(t1.id);
+      clock.advanceMs(65_000);
+      await scheduler.tick();
+      const failed = parseToolJson<{ status: string; failureReason: string }>(
+        (await mcpClient.callTool({ name: 'get_task', arguments: { taskId: t1.id } })) as never,
+      );
+      expect(failed.status).toBe('failed');
+      expect(failed.failureReason).toMatch(/Max claim lease retries/i);
+
+      // Foreman re-queues t1, artisan claims and completes it -> downstream t2 unblocks to ready
+      await axios.post(`${apiUrl}/tasks/${t1.id}/requeue`);
+      await mcpClient.callTool({
+        name: 'claim_task',
+        arguments: { taskId: t1.id, artisanId: 'artisan-be' },
+      });
+      const completedRes = await mcpClient.callTool({
+        name: 'complete_task',
+        arguments: {
+          taskId: t1.id,
+          summary: 'Backend schema implemented and verified',
+          artifacts: ['schema.ts'],
+          actorId: 'artisan-be',
+        },
+      });
+      expect(completedRes.isError).toBeFalsy();
+
+      const unblockedT2 = parseToolJson<{ status: string }>(
+        (await mcpClient.callTool({ name: 'get_task', arguments: { taskId: t2.id } })) as never,
+      );
+      expect(unblockedT2.status).toBe('ready');
+    });
+  });
 });

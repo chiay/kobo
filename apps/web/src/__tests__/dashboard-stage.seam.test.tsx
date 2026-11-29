@@ -176,6 +176,30 @@ class FakeWorkshopTransport implements WorkshopTransport {
     return { ...art };
   }
 
+  async assignTask(taskId: string, assigneeId: string): Promise<Task> {
+    const t = this.tasks.find((item) => item.id === taskId);
+    if (!t) throw new Error('Not found');
+    t.status = 'in_progress';
+    t.assigneeId = assigneeId;
+    return { ...t };
+  }
+
+  async cancelTask(taskId: string): Promise<Task> {
+    const t = this.tasks.find((item) => item.id === taskId);
+    if (!t) throw new Error('Not found');
+    t.status = 'cancelled';
+    return { ...t };
+  }
+
+  async requeueTask(taskId: string): Promise<Task> {
+    const t = this.tasks.find((item) => item.id === taskId);
+    if (!t) throw new Error('Not found');
+    t.status = 'ready';
+    t.assigneeId = null;
+    t.failureReason = null;
+    return { ...t };
+  }
+
   subscribeEvents(
     _projectId: string | null,
     onEvent: (event: WorkshopEventEnvelope) => void,
@@ -259,5 +283,18 @@ describe('Dashboard & Workshop Stage Seam', () => {
     expect(await screen.findByText('Scribe One')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /Issue Key/i }));
     expect(await screen.findByText(/kobo_test_key_123456/i)).toBeInTheDocument();
+  });
+
+  it('lets a Foreman cancel and re-queue a Task from the Task detail drawer', async () => {
+    const user = userEvent.setup();
+    const transport = new FakeWorkshopTransport();
+    await transport.createTask({ title: 'Flaky anvil calibration' });
+    render(<App transport={transport} />);
+
+    await user.click(await screen.findByText('Flaky anvil calibration'));
+    await user.click(await screen.findByRole('button', { name: /Cancel Task/i }));
+    expect(await screen.findByRole('button', { name: /Re-queue/i })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Re-queue/i }));
+    expect(await screen.findByRole('button', { name: /Cancel Task/i })).toBeInTheDocument();
   });
 });
