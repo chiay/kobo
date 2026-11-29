@@ -635,4 +635,67 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       }
     });
   });
+
+  describe('Ticket 06: Live SSE Workshop Event Stream', () => {
+    it('streams task.created and task.claimed envelopes live over /api/events when MCP tools execute', async () => {
+      const controller = new AbortController();
+      const receivedTypes: string[] = [];
+
+      const sseRes = await fetch(`${apiUrl}/events`, {
+        headers: { Accept: 'text/event-stream' },
+        signal: controller.signal,
+      });
+      expect(sseRes.status).toBe(200);
+      const reader = sseRes.body!.getReader();
+      const decoder = new TextDecoder();
+
+      const readLoop = (async () => {
+        let buffer = '';
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n');
+            buffer = lines.pop() ?? '';
+            for (const line of lines) {
+              if (line.startsWith('data:')) {
+                const raw = line.slice(5).trim();
+                if (!raw) continue;
+                try {
+                  const parsed = JSON.parse(raw) as { type?: string };
+                  if (parsed.type) receivedTypes.push(parsed.type);
+                } catch {
+                  // ignore
+                }
+              }
+            }
+          }
+        } catch {
+          // aborted on cleanup
+        }
+      })();
+
+      // Give SSE subscription a moment to attach
+      await new Promise((r) => setTimeout(r, 100));
+
+      const created = parseToolJson<{ id: string }>(
+        (await mcpClient.callTool({
+          name: 'create_task',
+          arguments: { title: 'Live SSE streamed task' },
+        })) as never,
+      );
+      await mcpClient.callTool({
+        name: 'claim_task',
+        arguments: { taskId: created.id, artisanId: 'artisan-be' },
+      });
+
+      await new Promise((r) => setTimeout(r, 200));
+      controller.abort();
+      await readLoop;
+
+      expect(receivedTypes).toContain('task.created');
+      expect(receivedTypes).toContain('task.claimed');
+    });
+  });
 });

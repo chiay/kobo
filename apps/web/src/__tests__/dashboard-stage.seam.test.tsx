@@ -20,6 +20,7 @@ class FakeWorkshopTransport implements WorkshopTransport {
   tasks: Task[];
   artisans: Artisan[];
   private listeners = new Set<(event: WorkshopEventEnvelope) => void>();
+  private statusListeners = new Set<(status: 'connected' | 'reconnecting') => void>();
 
   constructor(seed?: { projects?: Project[]; tasks?: Task[]; artisans?: Artisan[] }) {
     const now = '2026-11-29T12:00:00.000Z';
@@ -216,14 +217,22 @@ class FakeWorkshopTransport implements WorkshopTransport {
     onStatus?: (status: 'connected' | 'reconnecting') => void,
   ): () => void {
     this.listeners.add(onEvent);
-    onStatus?.('connected');
+    if (onStatus) {
+      this.statusListeners.add(onStatus);
+      onStatus('connected');
+    }
     return () => {
       this.listeners.delete(onEvent);
+      if (onStatus) this.statusListeners.delete(onStatus);
     };
   }
 
   emit(event: WorkshopEventEnvelope) {
     for (const listener of this.listeners) listener(event);
+  }
+
+  emitStatus(status: 'connected' | 'reconnecting') {
+    for (const listener of this.statusListeners) listener(status);
   }
 }
 
@@ -321,5 +330,50 @@ describe('Dashboard & Workshop Stage Seam', () => {
     await user.click(screen.getByRole('button', { name: /Approve & Complete/i }));
 
     expect(screen.queryByText(/Awaiting Foreman Review/i)).not.toBeInTheDocument();
+  });
+
+  it('updates the Kanban Board live when Workshop Event Stream envelopes arrive', async () => {
+    const user = userEvent.setup();
+    const transport = new FakeWorkshopTransport();
+    render(<App transport={transport} />);
+
+    await user.click(await screen.findByRole('button', { name: /Kanban/i }));
+    expect(screen.getByLabelText(/Workshop Kanban Board/i)).toBeInTheDocument();
+
+    const now = new Date().toISOString();
+    const liveTask: Task = {
+      id: 'task-live-1',
+      projectId: 'proj-default',
+      parentTaskId: null,
+      title: 'Live MCP forged sword',
+      description: '',
+      status: 'in_progress',
+      priority: 2,
+      tags: [],
+      requiredCapabilities: [],
+      blockedBy: [],
+      scheduledAt: null,
+      requireReview: false,
+      assigneeId: 'smith-alpha',
+      leaseDurationSeconds: 900,
+      leaseExpiresAt: null,
+      retryCount: 0,
+      maxRetries: 3,
+      result: null,
+      failureReason: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    transport.emit({
+      eventId: 'evt-live-1',
+      type: 'task.claimed',
+      projectId: 'proj-default',
+      timestamp: now,
+      payload: { task: liveTask },
+    });
+
+    const workbenchesCol = screen.getByLabelText(/Workbenches column/i);
+    expect(await within(workbenchesCol).findByText('Live MCP forged sword')).toBeInTheDocument();
   });
 });

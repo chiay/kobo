@@ -17,6 +17,8 @@ import { TasksService } from './tasks/tasks.service';
 import { TasksController } from './tasks/tasks.controller';
 import { WorkshopSchedulerService } from './tasks/workshop-scheduler.service';
 import { WebhooksService } from './webhooks/webhooks.service';
+import { EventsService } from './events/events.service';
+import { EventsController } from './events/events.controller';
 
 export { CLOCK_TOKEN, SystemClock };
 export type { Clock };
@@ -48,7 +50,7 @@ function buildMongooseOptions() {
       { name: TaskActivityModel.name, schema: TaskActivitySchema },
     ]),
   ],
-  controllers: [ProjectsController, ArtisansController, TasksController],
+  controllers: [ProjectsController, ArtisansController, TasksController, EventsController],
   providers: [
     { provide: CLOCK_TOKEN, useClass: SystemClock },
     { provide: APP_GUARD, useClass: KoboAuthGuard },
@@ -57,6 +59,7 @@ function buildMongooseOptions() {
     TasksService,
     WorkshopSchedulerService,
     WebhooksService,
+    EventsService,
   ],
   exports: [ProjectsService, ArtisansService, TasksService, WorkshopSchedulerService],
 })

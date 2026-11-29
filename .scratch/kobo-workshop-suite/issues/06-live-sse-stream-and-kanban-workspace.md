@@ -4,10 +4,10 @@
 
 **Blocked by:** 04 — Atomic Task Claiming, Status Activity Logs & Self-Healing Claim Leases
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Connecting to the backend SSE stream delivers typed `Workshop Event Stream` envelopes (`task.created`, `task.updated`, `task.ready`, `task.claimed`, `task.status_posted`, `task.awaiting_review`, `task.completed`, `task.failed`, `task.cancelled`, and `artisan.presence`) with optional Project filtering and periodic keep-alive heartbeats.
-- [ ] Every Task or Artisan mutation triggered via MCP or HTTP immediately emits the corresponding live SSE event to connected dashboard clients.
-- [ ] The dashboard `EventSource` client updates visible Task cards, counts, activity timelines, and Artisan presence badges in real time without full-page reloads, displays a live connection indicator, and automatically reconciles state upon reconnecting after a dropped stream.
-- [ ] Foremen can switch seamlessly between the **Kanban Board** (columns mapped to `pending`, `ready`, `in_progress`, `awaiting_review`, `completed`, and `failed`/`cancelled`, with quick-action controls and review badges) and the filterable **Table View**.
-- [ ] Workshop System Seam tests assert live SSE event delivery in response to MCP actions, and Dashboard Seam tests verify real-time Kanban/Table updates and reconnection reconciliation.
+- [x] Connecting to the backend SSE stream delivers typed `Workshop Event Stream` envelopes (`task.created`, `task.updated`, `task.ready`, `task.claimed`, `task.status_posted`, `task.awaiting_review`, `task.completed`, `task.failed`, `task.cancelled`, and `artisan.presence`) with optional Project filtering and periodic keep-alive heartbeats.
+- [x] Every Task or Artisan mutation triggered via MCP or HTTP immediately emits the corresponding live SSE event to connected dashboard clients.
+- [x] The dashboard `EventSource` client updates visible Task cards, counts, activity timelines, and Artisan presence badges in real time without full-page reloads, displays a live connection indicator, and automatically reconciles state upon reconnecting after a dropped stream.
+- [x] Foremen can switch seamlessly between the **Kanban Board** (columns mapped to `pending`, `ready`, `in_progress`, `awaiting_review`, `completed`, and `failed`/`cancelled`, with quick-action controls and review badges) and the filterable **Table View**.
+- [x] Workshop System Seam tests assert live SSE event delivery in response to MCP actions, and Dashboard Seam tests verify real-time Kanban/Table updates and reconnection reconciliation.

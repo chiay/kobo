@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   TASK_PRIORITIES,
   TASK_PRIORITY_LABELS,
@@ -6,13 +6,25 @@ import {
   type Artisan,
   type Project,
   type Task,
+  type TaskActivity,
   type TaskDetail,
   type TaskPriority,
   type TaskStatus,
 } from '@kobo/shared';
-import { CheckCircle2, Hammer, Plus, Search, Users, Webhook } from 'lucide-react';
+import {
+  CheckCircle2,
+  Hammer,
+  LayoutGrid,
+  Plus,
+  Radio,
+  Search,
+  Table2,
+  Users,
+  Webhook,
+} from 'lucide-react';
 import { AxiosSseWorkshopTransport, type WorkshopTransport } from './api/transport';
 import { ArtisansModal } from './components/ArtisansModal';
+import { KanbanBoard } from './components/KanbanBoard';
 import { ModalDialog } from './components/ModalDialog';
 import { TaskTable } from './components/TaskTable';
 import { WebhooksModal } from './components/WebhooksModal';
@@ -26,15 +38,21 @@ function parseCsvList(value: string): string[] {
     .filter(Boolean);
 }
 
+export type WorkspaceView = 'kanban' | 'table';
+
 interface AppProps {
   transport?: WorkshopTransport;
+  initialView?: WorkspaceView;
 }
 
-export function App({ transport = defaultTransport }: AppProps) {
+export function App({ transport = defaultTransport, initialView = 'table' }: AppProps) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
   const [tasks, setTasks] = useState<Task[]>([]);
   const [artisans, setArtisans] = useState<Artisan[]>([]);
+  const [viewMode, setViewMode] = useState<WorkspaceView>(initialView);
+  const [streamStatus, setStreamStatus] = useState<'connected' | 'reconnecting'>('connected');
+  const prevStreamStatusRef = useRef<'connected' | 'reconnecting'>('connected');
   const [artisansModalOpen, setArtisansModalOpen] = useState(false);
   const [webhooksModalOpen, setWebhooksModalOpen] = useState(false);
   const [reviewMessage, setReviewMessage] = useState('');
@@ -92,6 +110,62 @@ export function App({ transport = defaultTransport }: AppProps) {
   useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
+
+  // Live SSE Workshop Event Stream subscription & reconnect reconciliation
+  useEffect(() => {
+    if (!activeProjectId) return;
+    return transport.subscribeEvents(
+      activeProjectId,
+      (envelope) => {
+        const payload = envelope.payload as {
+          task?: Task;
+          artisan?: Artisan;
+          activity?: TaskActivity;
+        };
+        if (payload.task) {
+          const incomingTask = payload.task;
+          if (incomingTask.projectId === activeProjectId) {
+            setTasks((prev) => {
+              const idx = prev.findIndex((t) => t.id === incomingTask.id);
+              if (idx >= 0) {
+                const copy = [...prev];
+                copy[idx] = incomingTask;
+                return copy;
+              }
+              return [incomingTask, ...prev];
+            });
+          }
+          setSelectedTask((prev) => {
+            if (!prev || prev.id !== incomingTask.id) return prev;
+            const nextActivities = payload.activity
+              ? [...prev.activities, payload.activity]
+              : prev.activities;
+            return { ...prev, ...incomingTask, activities: nextActivities };
+          });
+        }
+        if (payload.artisan) {
+          const incomingArtisan = payload.artisan;
+          setArtisans((prev) => {
+            const idx = prev.findIndex((a) => a.id === incomingArtisan.id);
+            if (idx >= 0) {
+              const copy = [...prev];
+              copy[idx] = incomingArtisan;
+              return copy;
+            }
+            return [...prev, incomingArtisan];
+          });
+        }
+      },
+      (status) => {
+        const wasReconnecting = prevStreamStatusRef.current === 'reconnecting';
+        prevStreamStatusRef.current = status;
+        setStreamStatus(status);
+        if (wasReconnecting && status === 'connected') {
+          void loadWorkspace(activeProjectId);
+        }
+      },
+    );
+  }, [transport, activeProjectId, loadWorkspace]);
 
   const filteredTasks = useMemo(() => {
     return tasks.filter((t) => {
@@ -223,6 +297,44 @@ export function App({ transport = defaultTransport }: AppProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
+            <span
+              role="status"
+              aria-label={`Event stream ${streamStatus}`}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${
+                streamStatus === 'connected'
+                  ? 'border-emerald-700/60 bg-emerald-950/60 text-emerald-300'
+                  : 'border-amber-600/70 bg-amber-950/60 text-amber-300'
+              }`}
+            >
+              <Radio className="h-3 w-3" aria-hidden="true" />
+              {streamStatus === 'connected' ? 'Live' : 'Reconnecting'}
+            </span>
+
+            <div role="group" aria-label="Workspace view" className="inline-flex rounded-lg border border-stone-700 bg-stone-950 p-0.5 text-xs">
+              <button
+                type="button"
+                aria-pressed={viewMode === 'kanban'}
+                onClick={() => setViewMode('kanban')}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 ${
+                  viewMode === 'kanban' ? 'bg-amber-600 font-semibold text-stone-950' : 'text-stone-300 hover:text-white'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+                Kanban
+              </button>
+              <button
+                type="button"
+                aria-pressed={viewMode === 'table'}
+                onClick={() => setViewMode('table')}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 ${
+                  viewMode === 'table' ? 'bg-amber-600 font-semibold text-stone-950' : 'text-stone-300 hover:text-white'
+                }`}
+              >
+                <Table2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Table
+              </button>
+            </div>
+
             <div className="flex items-center gap-2">
               <label htmlFor="active-project-select" className="visually-hidden">
                 Active Project
@@ -350,7 +462,11 @@ export function App({ transport = defaultTransport }: AppProps) {
           </form>
         </search>
 
-        <TaskTable tasks={filteredTasks} onSelectTask={handleOpenTask} />
+        {viewMode === 'kanban' ? (
+          <KanbanBoard tasks={filteredTasks} onSelectTask={handleOpenTask} />
+        ) : (
+          <TaskTable tasks={filteredTasks} onSelectTask={handleOpenTask} />
+        )}
       </main>
 
       <ModalDialog open={createOpen} title="Create Workshop Task" onClose={() => setCreateOpen(false)}>
