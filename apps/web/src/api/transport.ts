@@ -34,6 +34,7 @@ export interface WorkshopTransport {
   resolveReview?(taskId: string, input: ResolveReviewInput): Promise<Task>;
   addWebhook?(projectId: string, input: WebhookSubscriptionInput): Promise<WebhookSubscription>;
   deleteWebhook?(projectId: string, webhookId: string): Promise<void>;
+  setAdminToken?(token: string | null): void;
   subscribeEvents(
     projectId: string | null,
     onEvent: (event: WorkshopEventEnvelope) => void,

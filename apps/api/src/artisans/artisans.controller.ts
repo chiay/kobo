@@ -25,6 +25,7 @@ export class ArtisansController {
   }
 
   @Post()
+  @ForemanOnly()
   async createArtisan(@Body() body: RegisterArtisanInput) {
     return this.artisansService.registerOrUpsert(body);
   }
@@ -35,6 +36,7 @@ export class ArtisansController {
   }
 
   @Patch(':id')
+  @ForemanOnly()
   async updateArtisan(@Param('id') id: string, @Body() body: UpdateArtisanInput) {
     return this.artisansService.updateArtisan(id, body);
   }

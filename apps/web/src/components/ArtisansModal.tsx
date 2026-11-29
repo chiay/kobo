@@ -114,6 +114,17 @@ export function ArtisansModal({
                       </div>
                       <div className="mt-1 flex flex-wrap gap-1 text-stone-400">
                         <span className="capitalize">{art.spriteConfig.archetype}</span>
+                        {art.currentTaskId && (
+                          <span className="rounded bg-sky-950/70 px-1.5 py-0.5 font-mono text-sky-300">
+                            task:{art.currentTaskId.slice(-6)}
+                          </span>
+                        )}
+                        <span>
+                          last seen{' '}
+                          <time dateTime={art.lastSeenAt}>
+                            {new Date(art.lastSeenAt).toLocaleTimeString()}
+                          </time>
+                        </span>
                         {art.capabilities.map((c) => (
                           <span key={c} className="rounded bg-stone-800 px-1.5 py-0.5 font-mono text-amber-300">
                             {c}

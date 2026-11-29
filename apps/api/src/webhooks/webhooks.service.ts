@@ -69,7 +69,9 @@ export class WebhooksService {
             );
             return;
           } catch {
-            // Bounded retry; never block task mutations
+            if (attempt < 1) {
+              await new Promise((r) => setTimeout(r, 150 * (attempt + 1)));
+            }
           }
         }
       }),

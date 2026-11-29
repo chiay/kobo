@@ -74,6 +74,7 @@ class FakeWorkshopTransport implements WorkshopTransport {
     const subtasks = this.tasks.filter((t) => t.parentTaskId === taskId);
     return {
       ...task,
+      blockedByStatuses: [],
       subtasks,
       subtaskRollup: computeSubtaskRollup(subtasks.map((s) => s.status)),
       activities: [

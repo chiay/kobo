@@ -5,10 +5,15 @@ import type { Model } from 'mongoose';
 import type {
   Project,
   CreateProjectInput,
+  UpdateProjectInput,
   WebhookSubscription,
   WebhookSubscriptionInput,
 } from '@kobo/shared';
-import { CreateProjectSchema, WebhookSubscriptionInputSchema } from '@kobo/shared';
+import {
+  CreateProjectSchema,
+  UpdateProjectSchema,
+  WebhookSubscriptionInputSchema,
+} from '@kobo/shared';
 import { ProjectModel, type ProjectDocument } from './project.schema';
 
 export function toProjectDto(doc: ProjectDocument): Project {
@@ -101,6 +106,22 @@ export class ProjectsService implements OnModuleInit {
       webhooks: [],
     });
     return toProjectDto(created);
+  }
+
+  async updateProject(idOrSlug: string, raw: UpdateProjectInput): Promise<Project> {
+    const parsed = UpdateProjectSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+    const projectId = await this.resolveProjectId(idOrSlug);
+    const doc = await this.projectModel.findById(projectId).exec();
+    if (!doc) {
+      throw new NotFoundException(`Project "${idOrSlug}" not found`);
+    }
+    if (parsed.data.name !== undefined) doc.name = parsed.data.name;
+    if (parsed.data.description !== undefined) doc.description = parsed.data.description;
+    await doc.save();
+    return toProjectDto(doc);
   }
 
   async addWebhook(projectIdOrSlug: string, raw: WebhookSubscriptionInput): Promise<WebhookSubscription> {

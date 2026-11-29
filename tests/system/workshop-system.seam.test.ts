@@ -233,11 +233,23 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
         })) as never,
       );
 
-      // Subtask B starts pending because sub1 is not completed
-      const sub2Detail = parseToolJson<{ status: string }>(
+      // Subtask B starts pending because sub1 is not completed, and get_task includes blockedByStatuses
+      const sub2Detail = parseToolJson<{
+        status: string;
+        blockedByStatuses: Array<{ id: string; status: string }>;
+      }>(
         (await mcpClient.callTool({ name: 'get_task', arguments: { taskId: sub2.id } })) as never,
       );
       expect(sub2Detail.status).toBe('pending');
+      expect(sub2Detail.blockedByStatuses).toEqual([
+        expect.objectContaining({ id: sub1.id, status: 'ready' }),
+      ]);
+
+      // Update project metadata via PATCH /api/projects/:id
+      const patchProj = await axios.patch(`${apiUrl}/projects/${projectId}`, {
+        name: 'Lantern Engine v2.1',
+      });
+      expect(patchProj.data.name).toBe('Lantern Engine v2.1');
 
       // Parent detail reports subtask rollup
       const parentDetail = parseToolJson<{

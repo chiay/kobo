@@ -158,7 +158,14 @@ export interface SubtaskRollup {
   cancelled: number;
 }
 
+export interface BlockedBySummary {
+  id: string;
+  title: string;
+  status: TaskStatus;
+}
+
 export interface TaskDetail extends Task {
+  blockedByStatuses: BlockedBySummary[];
   subtasks: Task[];
   subtaskRollup: SubtaskRollup;
   activities: TaskActivity[];

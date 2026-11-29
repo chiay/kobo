@@ -21,6 +21,7 @@ import {
   RequestReviewSchema,
   ResolveReviewSchema,
   UpdateTaskSchema,
+  canTransitionTask,
   computeSubtaskRollup,
   isTerminalTaskStatus,
   type CreateTaskInput,
@@ -171,21 +172,39 @@ export class TasksService {
   }
 
   async getTask(taskId: string): Promise<TaskDetail> {
-    const doc = await this.taskModel.findById(taskId).catch(() => null);
-    if (!doc) {
-      throw new NotFoundException(`Task "${taskId}" not found`);
-    }
-    const [subtaskDocs, activityDocs] = await Promise.all([
+    const doc = await this.findTaskOrThrow(taskId);
+    const [subtaskDocs, activityDocs, blockerDocs] = await Promise.all([
       this.taskModel.find({ parentTaskId: doc._id.toString() }).sort({ createdAt: 1 }).exec(),
       this.activityModel.find({ taskId: doc._id.toString() }).sort({ createdAt: 1 }).exec(),
+      doc.blockedBy.length > 0
+        ? this.taskModel.find({ _id: { $in: doc.blockedBy } }).select('title status').exec()
+        : Promise.resolve([]),
     ]);
     const subtasks = subtaskDocs.map(toTaskDto);
     return {
       ...toTaskDto(doc),
+      blockedByStatuses: blockerDocs.map((b) => ({
+        id: b._id.toString(),
+        title: b.title,
+        status: b.status,
+      })),
       subtasks,
       subtaskRollup: computeSubtaskRollup(subtasks.map((s) => s.status)),
       activities: activityDocs.map(toActivityDto),
     };
+  }
+
+  private async findTaskOrThrow(taskId: string): Promise<TaskDocument> {
+    const doc = await this.taskModel.findById(taskId).catch(() => null);
+    if (!doc) {
+      throw new NotFoundException(`Task "${taskId}" not found`);
+    }
+    return doc;
+  }
+
+  private computeLeaseExpiry(leaseDurationSeconds?: number): Date {
+    const seconds = leaseDurationSeconds ?? 900;
+    return new Date(this.clock.now().getTime() + seconds * 1000);
   }
 
   async updateTask(taskId: string, raw: UpdateTaskInput): Promise<Task> {
@@ -663,12 +682,9 @@ export class TasksService {
   }
 
   async cancelTask(taskId: string): Promise<Task> {
-    const doc = await this.taskModel.findById(taskId).catch(() => null);
-    if (!doc) {
-      throw new NotFoundException(`Task "${taskId}" not found`);
-    }
-    if (doc.status === 'completed') {
-      throw new BadRequestException('Completed tasks cannot be cancelled');
+    const doc = await this.findTaskOrThrow(taskId);
+    if (!canTransitionTask(doc.status, 'cancelled')) {
+      throw new BadRequestException(`Cannot cancel task from status "${doc.status}"`);
     }
     const prevStatus = doc.status;
     const prevAssignee = doc.assigneeId;

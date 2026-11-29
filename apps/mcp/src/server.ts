@@ -1,6 +1,11 @@
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { SPRITE_ARCHETYPES, TASK_STATUSES } from '@kobo/shared';
+import {
+  CreateTaskSchema,
+  ListTasksQuerySchema,
+  SpriteConfigSchema,
+  UpdateTaskSchema,
+} from '@kobo/shared';
 import { KoboApiClient, formatAxiosError } from './api-client.js';
 
 export interface KoboMcpServerOptions {
@@ -11,17 +16,18 @@ export interface KoboMcpServerOptions {
   apiKey?: string;
 }
 
-function okResult(payload: unknown) {
-  return {
-    content: [{ type: 'text' as const, text: JSON.stringify(payload, null, 2) }],
-  };
-}
-
-function errResult(error: unknown) {
-  return {
-    isError: true,
-    content: [{ type: 'text' as const, text: formatAxiosError(error) }],
-  };
+async function runTool(fn: () => Promise<unknown>) {
+  try {
+    const payload = await fn();
+    return {
+      content: [{ type: 'text' as const, text: JSON.stringify(payload, null, 2) }],
+    };
+  } catch (err) {
+    return {
+      isError: true,
+      content: [{ type: 'text' as const, text: formatAxiosError(err) }],
+    };
+  }
 }
 
 export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
@@ -39,66 +45,22 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.tool(
     'create_task',
     'Create a new Task or Subtask in the Kobo Task Pool (defaults to the "default" Project).',
-    {
-      projectId: z.string().optional(),
-      parentTaskId: z.string().nullable().optional(),
-      title: z.string().min(1),
-      description: z.string().optional(),
-      priority: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]).optional(),
-      tags: z.array(z.string()).optional(),
-      requiredCapabilities: z.array(z.string()).optional(),
-      blockedBy: z.array(z.string()).optional(),
-      scheduledAt: z.string().nullable().optional(),
-      requireReview: z.boolean().optional(),
-      leaseDurationSeconds: z.number().int().optional(),
-      maxRetries: z.number().int().optional(),
-    },
-    async (args) => {
-      try {
-        const task = await api.createTask(args);
-        return okResult(task);
-      } catch (err) {
-        return errResult(err);
-      }
-    },
+    CreateTaskSchema.shape,
+    async (args) => runTool(() => api.createTask(args)),
   );
 
   server.tool(
     'get_task',
-    'Fetch full details of a Task including subtasks, subtask rollup, and chronological activity log.',
-    {
-      taskId: z.string().min(1),
-    },
-    async ({ taskId }) => {
-      try {
-        const task = await api.getTask(taskId);
-        return okResult(task);
-      } catch (err) {
-        return errResult(err);
-      }
-    },
+    'Fetch full details of a Task including blockedBy statuses, subtasks, subtask rollup, and chronological activity log.',
+    { taskId: z.string().min(1) },
+    async ({ taskId }) => runTool(() => api.getTask(taskId)),
   );
 
   server.tool(
     'list_tasks',
     'List Tasks in the Kobo Task Pool with optional project, status, assignee, tag, or capability filters.',
-    {
-      projectId: z.string().optional(),
-      status: z.enum(TASK_STATUSES).optional(),
-      assigneeId: z.string().optional(),
-      parentTaskId: z.string().optional(),
-      tag: z.string().optional(),
-      capability: z.string().optional(),
-      search: z.string().optional(),
-    },
-    async (args) => {
-      try {
-        const tasks = await api.listTasks(args);
-        return okResult(tasks);
-      } catch (err) {
-        return errResult(err);
-      }
-    },
+    ListTasksQuerySchema.shape,
+    async (args) => runTool(() => api.listTasks(args)),
   );
 
   server.tool(
@@ -106,26 +68,9 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
     'Modify non-terminal Task fields, priority, tags, capabilities, dependencies, or scheduling rules.',
     {
       taskId: z.string().min(1),
-      title: z.string().min(1).optional(),
-      description: z.string().optional(),
-      priority: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]).optional(),
-      tags: z.array(z.string()).optional(),
-      requiredCapabilities: z.array(z.string()).optional(),
-      blockedBy: z.array(z.string()).optional(),
-      parentTaskId: z.string().nullable().optional(),
-      scheduledAt: z.string().nullable().optional(),
-      requireReview: z.boolean().optional(),
-      leaseDurationSeconds: z.number().int().optional(),
-      maxRetries: z.number().int().optional(),
+      ...UpdateTaskSchema.shape,
     },
-    async ({ taskId, ...rest }) => {
-      try {
-        const updated = await api.updateTask(taskId, rest);
-        return okResult(updated);
-      } catch (err) {
-        return errResult(err);
-      }
-    },
+    async ({ taskId, ...rest }) => runTool(() => api.updateTask(taskId, rest)),
   );
 
   server.tool(
@@ -135,17 +80,13 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       projectId: z.string().optional(),
       artisanId: z.string().optional(),
     },
-    async (args) => {
-      try {
-        const res = await api.claimNextTask({
+    async (args) =>
+      runTool(() =>
+        api.claimNextTask({
           projectId: args.projectId,
           artisanId: args.artisanId || options.agentHandle,
-        });
-        return okResult(res);
-      } catch (err) {
-        return errResult(err);
-      }
-    },
+        }),
+      ),
   );
 
   server.tool(
@@ -155,14 +96,8 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       taskId: z.string().min(1),
       artisanId: z.string().optional(),
     },
-    async ({ taskId, artisanId }) => {
-      try {
-        const task = await api.claimTask(taskId, artisanId || options.agentHandle);
-        return okResult(task);
-      } catch (err) {
-        return errResult(err);
-      }
-    },
+    async ({ taskId, artisanId }) =>
+      runTool(() => api.claimTask(taskId, artisanId || options.agentHandle)),
   );
 
   server.tool(
@@ -173,14 +108,8 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       message: z.string().min(1),
       actorId: z.string().optional(),
     },
-    async ({ taskId, message, actorId }) => {
-      try {
-        const detail = await api.postTaskStatus(taskId, message, actorId || options.agentHandle);
-        return okResult(detail);
-      } catch (err) {
-        return errResult(err);
-      }
-    },
+    async ({ taskId, message, actorId }) =>
+      runTool(() => api.postTaskStatus(taskId, message, actorId || options.agentHandle)),
   );
 
   server.tool(
@@ -191,14 +120,8 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       message: z.string().min(1),
       actorId: z.string().optional(),
     },
-    async ({ taskId, message, actorId }) => {
-      try {
-        const task = await api.requestReview(taskId, message, actorId || options.agentHandle);
-        return okResult(task);
-      } catch (err) {
-        return errResult(err);
-      }
-    },
+    async ({ taskId, message, actorId }) =>
+      runTool(() => api.requestReview(taskId, message, actorId || options.agentHandle)),
   );
 
   server.tool(
@@ -211,18 +134,14 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       metadata: z.record(z.unknown()).optional(),
       actorId: z.string().optional(),
     },
-    async ({ taskId, summary, artifacts, metadata, actorId }) => {
-      try {
-        const task = await api.completeTask(
+    async ({ taskId, summary, artifacts, metadata, actorId }) =>
+      runTool(() =>
+        api.completeTask(
           taskId,
           { summary, artifacts, metadata },
           actorId || options.agentHandle,
-        );
-        return okResult(task);
-      } catch (err) {
-        return errResult(err);
-      }
-    },
+        ),
+      ),
   );
 
   server.tool(
@@ -233,14 +152,8 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       reason: z.string().min(1),
       actorId: z.string().optional(),
     },
-    async ({ taskId, reason, actorId }) => {
-      try {
-        const task = await api.failTask(taskId, reason, actorId || options.agentHandle);
-        return okResult(task);
-      } catch (err) {
-        return errResult(err);
-      }
-    },
+    async ({ taskId, reason, actorId }) =>
+      runTool(() => api.failTask(taskId, reason, actorId || options.agentHandle)),
   );
 
   server.tool(
@@ -251,14 +164,8 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       note: z.string().optional(),
       actorId: z.string().optional(),
     },
-    async ({ taskId, note, actorId }) => {
-      try {
-        const task = await api.releaseTask(taskId, note ?? '', actorId || options.agentHandle);
-        return okResult(task);
-      } catch (err) {
-        return errResult(err);
-      }
-    },
+    async ({ taskId, note, actorId }) =>
+      runTool(() => api.releaseTask(taskId, note ?? '', actorId || options.agentHandle)),
   );
 
   server.tool(
@@ -268,27 +175,17 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       handle: z.string().min(1).optional(),
       name: z.string().min(1).optional(),
       capabilities: z.array(z.string()).optional(),
-      spriteConfig: z
-        .object({
-          archetype: z.enum(SPRITE_ARCHETYPES),
-          primaryColor: z.string(),
-          accentColor: z.string(),
-        })
-        .optional(),
+      spriteConfig: SpriteConfigSchema.optional(),
     },
-    async (args) => {
-      try {
-        const artisan = await api.registerArtisan({
+    async (args) =>
+      runTool(() =>
+        api.registerArtisan({
           handle: args.handle || options.agentHandle || 'kobo-artisan',
           name: args.name || options.agentName || args.handle || options.agentHandle || 'Kobo Artisan',
           capabilities: args.capabilities ?? options.capabilities ?? [],
           spriteConfig: args.spriteConfig,
-        });
-        return okResult(artisan);
-      } catch (err) {
-        return errResult(err);
-      }
-    },
+        }),
+      ),
   );
 
   server.resource('kobo-projects', 'kobo://projects', async (uri) => {

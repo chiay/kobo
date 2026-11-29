@@ -17,6 +17,7 @@ import {
   type UpdateArtisanInput,
 } from '@kobo/shared';
 import { CLOCK_TOKEN, type Clock } from '../clock';
+import { TaskModel, type TaskDocument } from '../tasks/task.schema';
 import { ArtisanModel, type ArtisanDocument } from './artisan.schema';
 
 const PRESENCE_STALE_MS = 60_000;
@@ -61,6 +62,8 @@ export class ArtisansService {
   constructor(
     @InjectModel(ArtisanModel.name)
     private readonly artisanModel: Model<ArtisanDocument>,
+    @InjectModel(TaskModel.name)
+    private readonly taskModel: Model<TaskDocument>,
     @Inject(CLOCK_TOKEN)
     private readonly clock: Clock,
     @Inject(EventEmitter2)
@@ -165,6 +168,17 @@ export class ArtisansService {
     const now = this.clock.now();
     doc.lastSeenAt = now;
     await doc.save();
+
+    // Extend rolling Claim Lease on any active in_progress task owned by this Artisan
+    if (doc.currentTaskId) {
+      const activeTask = await this.taskModel.findById(doc.currentTaskId).catch(() => null);
+      if (activeTask && activeTask.status === 'in_progress') {
+        const leaseSeconds = activeTask.leaseDurationSeconds ?? 900;
+        activeTask.leaseExpiresAt = new Date(now.getTime() + leaseSeconds * 1000);
+        await activeTask.save();
+      }
+    }
+
     const dto = toArtisanDto(doc, now);
     this.eventEmitter.emit('workshop.event', {
       type: 'artisan.presence',
