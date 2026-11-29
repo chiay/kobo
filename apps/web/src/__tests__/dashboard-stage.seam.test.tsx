@@ -157,7 +157,7 @@ describe('Dashboard & Workshop Stage Seam', () => {
     const transport = new FakeWorkshopTransport();
     render(<App transport={transport} />);
 
-    expect(await screen.findByText(/Default Workshop/i)).toBeInTheDocument();
+    expect((await screen.findAllByText(/Default Workshop/i)).length).toBeGreaterThan(0);
 
     // Create task via native <dialog>
     await user.click(screen.getByRole('button', { name: /New Task/i }));
@@ -172,11 +172,34 @@ describe('Dashboard & Workshop Stage Seam', () => {
 
     // Open inspection drawer and edit title
     await user.click(within(table).getByText('Build scroll board renderer'));
-    const editTitle = await screen.findByLabelText(/Task Title/i);
+    const editTitle = await screen.findByLabelText(/^Task Title$/i);
     await user.clear(editTitle);
     await user.type(editTitle, 'Build pixel scroll board');
     await user.click(screen.getByRole('button', { name: /Save Changes/i }));
 
     expect(await within(table).findByText('Build pixel scroll board')).toBeInTheDocument();
+  });
+
+  it('lets a Foreman switch Projects and add Subtasks with rollup visibility', async () => {
+    const user = userEvent.setup();
+    const transport = new FakeWorkshopTransport();
+    await transport.createProject({ slug: 'guild-2', name: 'Guild Hall', description: '' });
+    const parent = await transport.createTask({ title: 'Parent Quest' });
+    await transport.createTask({ title: 'Child Step 1', parentTaskId: parent.id });
+
+    render(<App transport={transport} />);
+    expect(await screen.findByText('Parent Quest')).toBeInTheDocument();
+
+    // Open parent task to see subtask rollup
+    await user.click(screen.getByText('Parent Quest'));
+    const subtasksHeading = await screen.findByText(/Subtasks \(0\/1 done\)/i);
+    expect(subtasksHeading).toBeInTheDocument();
+    expect(screen.getAllByText('Child Step 1').length).toBeGreaterThanOrEqual(2);
+    await user.click(screen.getByRole('button', { name: /Close Task:/i }));
+
+    // Switch project
+    const projectSelect = screen.getByLabelText(/Active Project/i);
+    await user.selectOptions(projectSelect, 'proj-2');
+    expect(await screen.findByText(/No tasks match/i)).toBeInTheDocument();
   });
 });

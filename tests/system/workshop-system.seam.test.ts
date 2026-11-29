@@ -13,6 +13,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createKoboMcpServer, createKoboMcpHttpApp } from '@kobo/mcp';
 import { AppModule, CLOCK_TOKEN, type Clock } from '../../apps/api/src/app.module';
+import { WorkshopSchedulerService } from '../../apps/api/src/tasks/workshop-scheduler.service';
 
 dotenv.config();
 
@@ -191,6 +192,99 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       } finally {
         await httpClient.close();
       }
+    });
+  });
+
+  describe('Ticket 02: Projects, Subtasks & Readiness Scheduling', () => {
+    it('supports multiple Projects, Subtask rollups, cycle rejection, and Clock-driven scheduledAt promotion', async () => {
+      const projRes = await axios.post(`${apiUrl}/projects`, {
+        slug: 'lantern-v2',
+        name: 'Lantern Engine v2',
+        description: 'Next-gen workshop lighting',
+      });
+      expect(projRes.status).toBe(201);
+      const projectId = projRes.data.id as string;
+
+      // Parent task + 2 subtasks
+      const parentRes = await mcpClient.callTool({
+        name: 'create_task',
+        arguments: { projectId, title: 'Build lighting pipeline' },
+      });
+      const parent = parseToolJson<{ id: string }>(parentRes as never);
+
+      const sub1 = parseToolJson<{ id: string }>(
+        (await mcpClient.callTool({
+          name: 'create_task',
+          arguments: { projectId, parentTaskId: parent.id, title: 'Subtask A' },
+        })) as never,
+      );
+      const sub2 = parseToolJson<{ id: string }>(
+        (await mcpClient.callTool({
+          name: 'create_task',
+          arguments: {
+            projectId,
+            parentTaskId: parent.id,
+            title: 'Subtask B',
+            blockedBy: [sub1.id],
+          },
+        })) as never,
+      );
+
+      // Subtask B starts pending because sub1 is not completed
+      const sub2Detail = parseToolJson<{ status: string }>(
+        (await mcpClient.callTool({ name: 'get_task', arguments: { taskId: sub2.id } })) as never,
+      );
+      expect(sub2Detail.status).toBe('pending');
+
+      // Parent detail reports subtask rollup
+      const parentDetail = parseToolJson<{
+        subtasks: Array<{ id: string }>;
+        subtaskRollup: { total: number; ready: number; pending: number };
+      }>(
+        (await mcpClient.callTool({ name: 'get_task', arguments: { taskId: parent.id } })) as never,
+      );
+      expect(parentDetail.subtasks).toHaveLength(2);
+      expect(parentDetail.subtaskRollup.total).toBe(2);
+      expect(parentDetail.subtaskRollup.ready).toBe(1);
+      expect(parentDetail.subtaskRollup.pending).toBe(1);
+
+      // Reject circular dependency: sub1 blockedBy sub2 (since sub2 is blockedBy sub1)
+      const cycleRes = await mcpClient.callTool({
+        name: 'update_task',
+        arguments: { taskId: sub1.id, blockedBy: [sub2.id] },
+      });
+      expect(cycleRes.isError).toBe(true);
+
+      // Reject self-dependency
+      const selfCycleRes = await mcpClient.callTool({
+        name: 'update_task',
+        arguments: { taskId: sub1.id, blockedBy: [sub1.id] },
+      });
+      expect(selfCycleRes.isError).toBe(true);
+
+      // Future scheduledAt task stays pending until Clock advances and scheduler ticks
+      const futureIso = new Date(clock.now().getTime() + 10 * 60_000).toISOString();
+      const scheduled = parseToolJson<{ id: string; status: string }>(
+        (await mcpClient.callTool({
+          name: 'create_task',
+          arguments: { projectId, title: 'Scheduled forge run', scheduledAt: futureIso },
+        })) as never,
+      );
+      expect(scheduled.status).toBe('pending');
+
+      const scheduler = app.get(WorkshopSchedulerService);
+      await scheduler.tick();
+      const stillPending = parseToolJson<{ status: string }>(
+        (await mcpClient.callTool({ name: 'get_task', arguments: { taskId: scheduled.id } })) as never,
+      );
+      expect(stillPending.status).toBe('pending');
+
+      clock.advanceMs(11 * 60_000);
+      await scheduler.tick();
+      const promoted = parseToolJson<{ status: string }>(
+        (await mcpClient.callTool({ name: 'get_task', arguments: { taskId: scheduled.id } })) as never,
+      );
+      expect(promoted.status).toBe('ready');
     });
   });
 });

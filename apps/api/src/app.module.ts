@@ -10,6 +10,7 @@ import { TaskModel, TaskSchema } from './tasks/task.schema';
 import { TaskActivityModel, TaskActivitySchema } from './tasks/task-activity.schema';
 import { TasksService } from './tasks/tasks.service';
 import { TasksController } from './tasks/tasks.controller';
+import { WorkshopSchedulerService } from './tasks/workshop-scheduler.service';
 
 export { CLOCK_TOKEN, SystemClock };
 export type { Clock };
@@ -45,7 +46,8 @@ function buildMongooseOptions() {
     { provide: CLOCK_TOKEN, useClass: SystemClock },
     ProjectsService,
     TasksService,
+    WorkshopSchedulerService,
   ],
-  exports: [ProjectsService, TasksService],
+  exports: [ProjectsService, TasksService, WorkshopSchedulerService],
 })
 export class AppModule {}

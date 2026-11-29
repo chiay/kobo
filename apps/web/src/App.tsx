@@ -42,12 +42,22 @@ export function App({ transport = defaultTransport }: AppProps) {
   const [newPriority, setNewPriority] = useState<TaskPriority>(1);
   const [newTags, setNewTags] = useState('');
   const [newCapabilities, setNewCapabilities] = useState('');
+  const [newScheduledAt, setNewScheduledAt] = useState('');
+  const [newBlockedBy, setNewBlockedBy] = useState<string[]>([]);
+  const [newRequireReview, setNewRequireReview] = useState(false);
+
+  // Create project modal state
+  const [projectModalOpen, setProjectModalOpen] = useState(false);
+  const [newProjectSlug, setNewProjectSlug] = useState('');
+  const [newProjectName, setNewProjectName] = useState('');
+  const [newProjectDesc, setNewProjectDesc] = useState('');
 
   // Inspect & edit drawer state
   const [selectedTask, setSelectedTask] = useState<TaskDetail | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editDescription, setEditDescription] = useState('');
   const [editPriority, setEditPriority] = useState<TaskPriority>(1);
+  const [subtaskTitle, setSubtaskTitle] = useState('');
 
   const loadWorkspace = useCallback(
     async (projectId?: string) => {
@@ -94,6 +104,9 @@ export function App({ transport = defaultTransport }: AppProps) {
         priority: newPriority,
         tags: parseCsvList(newTags),
         requiredCapabilities: parseCsvList(newCapabilities),
+        scheduledAt: newScheduledAt ? new Date(newScheduledAt).toISOString() : null,
+        blockedBy: newBlockedBy,
+        requireReview: newRequireReview,
       });
       setTasks((prev) => [created, ...prev]);
       setNewTitle('');
@@ -101,9 +114,51 @@ export function App({ transport = defaultTransport }: AppProps) {
       setNewPriority(1);
       setNewTags('');
       setNewCapabilities('');
+      setNewScheduledAt('');
+      setNewBlockedBy([]);
+      setNewRequireReview(false);
       setCreateOpen(false);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to create task');
+    }
+  };
+
+  const handleCreateProject = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newProjectSlug.trim() || !newProjectName.trim()) return;
+    try {
+      const created = await transport.createProject({
+        slug: newProjectSlug.trim().toLowerCase(),
+        name: newProjectName.trim(),
+        description: newProjectDesc.trim(),
+      });
+      setProjects((prev) => [...prev, created]);
+      setActiveProjectId(created.id);
+      setNewProjectSlug('');
+      setNewProjectName('');
+      setNewProjectDesc('');
+      setProjectModalOpen(false);
+      await loadWorkspace(created.id);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to create project');
+    }
+  };
+
+  const handleAddSubtask = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!selectedTask || !subtaskTitle.trim()) return;
+    try {
+      const created = await transport.createTask({
+        projectId: selectedTask.projectId,
+        parentTaskId: selectedTask.id,
+        title: subtaskTitle.trim(),
+      });
+      setTasks((prev) => [created, ...prev]);
+      setSubtaskTitle('');
+      const refreshed = await transport.getTask(selectedTask.id);
+      setSelectedTask(refreshed);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to add subtask');
     }
   };
 
@@ -155,14 +210,45 @@ export function App({ transport = defaultTransport }: AppProps) {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setCreateOpen(true)}
-            className="inline-flex items-center gap-2 rounded-lg bg-amber-600 px-3.5 py-2 text-sm font-medium text-stone-950 hover:bg-amber-500 focus-visible:outline-2 focus-visible:outline-amber-300"
-          >
-            <Plus className="h-4 w-4" aria-hidden="true" />
-            New Task
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <label htmlFor="active-project-select" className="visually-hidden">
+                Active Project
+              </label>
+              <select
+                id="active-project-select"
+                value={activeProjectId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setActiveProjectId(nextId);
+                  void loadWorkspace(nextId);
+                }}
+                className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-sm text-stone-100 focus-visible:outline-2 focus-visible:outline-amber-400"
+              >
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setProjectModalOpen(true)}
+                className="rounded-lg border border-stone-700 px-2.5 py-1.5 text-xs text-stone-300 hover:bg-stone-800"
+              >
+                + Project
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setCreateOpen(true)}
+              className="inline-flex items-center gap-2 rounded-lg bg-amber-600 px-3.5 py-2 text-sm font-medium text-stone-950 hover:bg-amber-500 focus-visible:outline-2 focus-visible:outline-amber-300"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              New Task
+            </button>
+          </div>
         </div>
       </header>
 
@@ -325,6 +411,60 @@ export function App({ transport = defaultTransport }: AppProps) {
             />
           </div>
 
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="flex flex-col gap-1">
+              <label htmlFor="create-scheduled-at" className="text-sm font-medium text-stone-300">
+                Scheduled At (optional)
+              </label>
+              <input
+                id="create-scheduled-at"
+                name="scheduledAt"
+                type="datetime-local"
+                value={newScheduledAt}
+                onChange={(e) => setNewScheduledAt(e.target.value)}
+                className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
+              />
+            </div>
+
+            <div className="flex items-center gap-2 pt-6">
+              <input
+                id="create-require-review"
+                name="requireReview"
+                type="checkbox"
+                checked={newRequireReview}
+                onChange={(e) => setNewRequireReview(e.target.checked)}
+                className="h-4 w-4 accent-amber-500"
+              />
+              <label htmlFor="create-require-review" className="text-sm text-stone-300">
+                Require Foreman review before completion
+              </label>
+            </div>
+          </div>
+
+          {tasks.length > 0 && (
+            <div className="flex flex-col gap-1">
+              <label htmlFor="create-blocked-by" className="text-sm font-medium text-stone-300">
+                Blocked By (optional)
+              </label>
+              <select
+                id="create-blocked-by"
+                name="blockedBy"
+                multiple
+                value={newBlockedBy}
+                onChange={(e) =>
+                  setNewBlockedBy(Array.from(e.target.selectedOptions, (opt) => opt.value))
+                }
+                className="min-h-20 rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-sm text-stone-100"
+              >
+                {tasks.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.title} ({t.status})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
@@ -412,6 +552,50 @@ export function App({ transport = defaultTransport }: AppProps) {
 
             <section className="border-t border-stone-800 pt-4">
               <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-stone-400">
+                Subtasks ({selectedTask.subtaskRollup.completed}/{selectedTask.subtaskRollup.total} done)
+              </h2>
+              {selectedTask.subtasks.length > 0 && (
+                <ul className="mb-3 space-y-1.5 text-xs">
+                  {selectedTask.subtasks.map((sub) => (
+                    <li
+                      key={sub.id}
+                      className="flex items-center justify-between rounded-lg border border-stone-800 bg-stone-950/60 px-3 py-2"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenTask(sub.id)}
+                        className="text-left text-stone-200 hover:text-amber-300"
+                      >
+                        {sub.title}
+                      </button>
+                      <span className="font-mono text-stone-400">{sub.status}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <form onSubmit={handleAddSubtask} className="flex gap-2">
+                <label htmlFor="new-subtask-title" className="visually-hidden">
+                  New Subtask Title
+                </label>
+                <input
+                  id="new-subtask-title"
+                  type="text"
+                  placeholder="Add subtask title..."
+                  value={subtaskTitle}
+                  onChange={(e) => setSubtaskTitle(e.target.value)}
+                  className="flex-1 rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-xs text-stone-100"
+                />
+                <button
+                  type="submit"
+                  className="rounded-lg border border-amber-600/60 bg-amber-950/50 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-900/50"
+                >
+                  Add Subtask
+                </button>
+              </form>
+            </section>
+
+            <section className="border-t border-stone-800 pt-4">
+              <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-stone-400">
                 Activity Log
               </h2>
               <ul className="space-y-2 text-xs">
@@ -435,6 +619,72 @@ export function App({ transport = defaultTransport }: AppProps) {
             </section>
           </div>
         )}
+      </ModalDialog>
+      <ModalDialog
+        open={projectModalOpen}
+        title="Create Workshop Project"
+        onClose={() => setProjectModalOpen(false)}
+      >
+        <form onSubmit={handleCreateProject} className="space-y-3">
+          <div className="flex flex-col gap-1">
+            <label htmlFor="proj-slug" className="text-sm font-medium text-stone-300">
+              Slug <span aria-hidden="true">*</span>
+            </label>
+            <input
+              id="proj-slug"
+              type="text"
+              required
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder="lantern-v2"
+              value={newProjectSlug}
+              onChange={(e) => setNewProjectSlug(e.target.value)}
+              className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label htmlFor="proj-name" className="text-sm font-medium text-stone-300">
+              Name <span aria-hidden="true">*</span>
+            </label>
+            <input
+              id="proj-name"
+              type="text"
+              required
+              placeholder="Lantern Engine v2"
+              value={newProjectName}
+              onChange={(e) => setNewProjectName(e.target.value)}
+              className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label htmlFor="proj-desc" className="text-sm font-medium text-stone-300">
+              Description
+            </label>
+            <textarea
+              id="proj-desc"
+              rows={2}
+              value={newProjectDesc}
+              onChange={(e) => setNewProjectDesc(e.target.value)}
+              className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setProjectModalOpen(false)}
+              className="rounded-lg border border-stone-700 px-3.5 py-2 text-sm text-stone-300"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-stone-950 hover:bg-amber-500"
+            >
+              Create Project
+            </button>
+          </div>
+        </form>
       </ModalDialog>
     </div>
   );

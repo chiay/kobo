@@ -78,6 +78,39 @@ export class TasksService {
     private readonly clock: Clock,
   ) {}
 
+  async assertNoDependencyCycle(taskId: string | null, blockedBy: string[]): Promise<void> {
+    if (blockedBy.length === 0) return;
+    if (taskId && blockedBy.includes(taskId)) {
+      throw new BadRequestException('Task cannot depend on itself in blockedBy');
+    }
+    if (!taskId) return;
+
+    const visited = new Set<string>();
+    const queue = [...blockedBy];
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      if (current === taskId) {
+        throw new BadRequestException('Circular blockedBy dependency detected');
+      }
+      if (visited.has(current)) continue;
+      visited.add(current);
+      const doc = await this.taskModel.findById(current).select('blockedBy').catch(() => null);
+      if (doc?.blockedBy?.length) {
+        for (const dep of doc.blockedBy) {
+          queue.push(dep);
+        }
+      }
+    }
+  }
+
+  async areDependenciesSatisfied(blockedBy: string[]): Promise<boolean> {
+    if (!blockedBy.length) return true;
+    const completedCount = await this.taskModel
+      .countDocuments({ _id: { $in: blockedBy }, status: 'completed' })
+      .exec();
+    return completedCount === blockedBy.length;
+  }
+
   async createTask(
     raw: CreateTaskInput,
     actor: { actorType: 'artisan' | 'foreman' | 'system'; actorId: string } = {
@@ -93,7 +126,8 @@ export class TasksService {
     const projectId = await this.projectsService.resolveProjectId(data.projectId);
     const scheduledAt = data.scheduledAt ? new Date(data.scheduledAt) : null;
     const isScheduledFuture = scheduledAt !== null && scheduledAt.getTime() > this.clock.now().getTime();
-    const status = isScheduledFuture || data.blockedBy.length > 0 ? 'pending' : 'ready';
+    const depsSatisfied = await this.areDependenciesSatisfied(data.blockedBy);
+    const status = isScheduledFuture || !depsSatisfied ? 'pending' : 'ready';
 
     const doc = await this.taskModel.create({
       projectId,
@@ -194,14 +228,28 @@ export class TasksService {
     if (data.priority !== undefined) doc.priority = data.priority;
     if (data.tags !== undefined) doc.tags = data.tags;
     if (data.requiredCapabilities !== undefined) doc.requiredCapabilities = data.requiredCapabilities;
-    if (data.blockedBy !== undefined) doc.blockedBy = data.blockedBy;
-    if (data.parentTaskId !== undefined) doc.parentTaskId = data.parentTaskId;
+    if (data.blockedBy !== undefined) {
+      await this.assertNoDependencyCycle(doc._id.toString(), data.blockedBy);
+      doc.blockedBy = data.blockedBy;
+    }
+    if (data.parentTaskId !== undefined) {
+      if (data.parentTaskId === doc._id.toString()) {
+        throw new BadRequestException('Task cannot be its own parent');
+      }
+      doc.parentTaskId = data.parentTaskId;
+    }
     if (data.scheduledAt !== undefined) {
       doc.scheduledAt = data.scheduledAt ? new Date(data.scheduledAt) : null;
     }
     if (data.requireReview !== undefined) doc.requireReview = data.requireReview;
     if (data.leaseDurationSeconds !== undefined) doc.leaseDurationSeconds = data.leaseDurationSeconds;
     if (data.maxRetries !== undefined) doc.maxRetries = data.maxRetries;
+
+    if (doc.status === 'pending' || doc.status === 'ready') {
+      const isFuture = doc.scheduledAt !== null && doc.scheduledAt.getTime() > this.clock.now().getTime();
+      const depsOk = await this.areDependenciesSatisfied(doc.blockedBy);
+      doc.status = isFuture || !depsOk ? 'pending' : 'ready';
+    }
 
     await doc.save();
     return toTaskDto(doc);
