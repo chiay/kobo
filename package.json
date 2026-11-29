@@ -2,6 +2,7 @@
   "name": "kobo-monorepo",
   "private": true,
   "version": "0.1.0",
+  "license": "MIT",
   "description": "Kobo (工房) — Human & AI Artisan Task Workshop Suite",
   "scripts": {
     "build": "pnpm --filter @kobo/shared build && pnpm --filter @kobo/api build && pnpm --filter @kobo/mcp build && pnpm --filter @kobo/web build",

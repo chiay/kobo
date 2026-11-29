@@ -256,3 +256,9 @@ docker run -i --rm -e KOBO_API_URL=http://host.docker.internal:3000/api kobo:mcp
 - [Domain Glossary (`工房` Ubiquitous Language)](./docs/glossary.md)
 - [Specification (`SPEC-0001`)](./docs/specs/0001-kobo-workshop-suite.md)
 - [Architectural Decision Records (`ADR 0001`–`0014`)](./docs/adr/0001-pull-based-readiness-scheduling.md)
+
+---
+
+## License
+
+Released under the [MIT License](./LICENSE).
