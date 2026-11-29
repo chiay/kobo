@@ -190,7 +190,7 @@ pnpm dev
   "mcpServers": {
     "kobo": {
       "command": "node",
-      "args": ["apps/mcp/dist/cli.js"],
+      "args": ["/absolute/path/to/kobo/apps/mcp/dist/cli.js"],
       "env": {
         "KOBO_API_URL": "http://127.0.0.1:3000/api",
         "KOBO_AGENT_NAME": "Smith Alpha",
@@ -200,6 +200,8 @@ pnpm dev
   }
 }
 ```
+
+*(MCP hosts typically spawn `stdio` servers from outside the repository root, so an absolute path to `apps/mcp/dist/cli.js` is required.)*
 
 ### Remote `Streamable HTTP` Endpoint
 

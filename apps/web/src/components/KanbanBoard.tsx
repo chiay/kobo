@@ -1,8 +1,8 @@
-import { TASK_PRIORITY_LABELS, type Task, type TaskStatus } from '@kobo/shared';
+import { useTranslation } from 'react-i18next';
+import type { Task, TaskStatus } from '@kobo/shared';
 
 interface KanbanColumnDef {
-  id: string;
-  label: string;
+  id: 'pending' | 'ready' | 'in_progress' | 'awaiting_review' | 'completed' | 'closed';
   statuses: TaskStatus[];
   accentClass: string;
 }
@@ -10,37 +10,31 @@ interface KanbanColumnDef {
 const KANBAN_COLUMNS: KanbanColumnDef[] = [
   {
     id: 'pending',
-    label: 'Pending',
     statuses: ['pending'],
     accentClass: 'border-stone-700',
   },
   {
     id: 'ready',
-    label: 'Ready Pool',
     statuses: ['ready'],
     accentClass: 'border-emerald-700/60',
   },
   {
     id: 'in_progress',
-    label: 'Workbenches',
     statuses: ['in_progress'],
     accentClass: 'border-sky-700/60',
   },
   {
     id: 'awaiting_review',
-    label: 'Review Counter',
     statuses: ['awaiting_review'],
     accentClass: 'border-amber-500/80 bg-amber-950/20',
   },
   {
     id: 'completed',
-    label: 'Completed',
     statuses: ['completed'],
     accentClass: 'border-teal-700/60',
   },
   {
     id: 'closed',
-    label: 'Failed / Cancelled',
     statuses: ['failed', 'cancelled'],
     accentClass: 'border-rose-800/50',
   },
@@ -52,22 +46,25 @@ interface KanbanBoardProps {
 }
 
 export function KanbanBoard({ tasks, onSelectTask }: KanbanBoardProps) {
+  const { t } = useTranslation();
+
   return (
     <div
-      aria-label="Workshop Kanban Board"
+      aria-label={t('kanban.ariaLabel')}
       className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-6"
     >
       {KANBAN_COLUMNS.map((col) => {
         const colTasks = tasks.filter((t) => col.statuses.includes(t.status));
+        const label = t(`kanban.columns.${col.id}`);
         return (
           <section
             key={col.id}
-            aria-label={`${col.label} column`}
+            aria-label={t('kanban.columnAria', { label })}
             className={`flex min-h-64 flex-col rounded-xl border bg-stone-900/60 p-3 ${col.accentClass}`}
           >
             <header className="mb-3 flex items-center justify-between">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-stone-300">
-                {col.label}
+                {label}
               </h2>
               <span className="rounded-full bg-stone-800 px-2 py-0.5 font-mono text-xs text-stone-300">
                 {colTasks.length}
@@ -76,7 +73,7 @@ export function KanbanBoard({ tasks, onSelectTask }: KanbanBoardProps) {
 
             <div className="flex flex-1 flex-col gap-2">
               {colTasks.length === 0 ? (
-                <p className="py-6 text-center text-xs text-stone-600">Empty</p>
+                <p className="py-6 text-center text-xs text-stone-600">{t('kanban.empty')}</p>
               ) : (
                 colTasks.map((task) => (
                   <button
@@ -88,7 +85,7 @@ export function KanbanBoard({ tasks, onSelectTask }: KanbanBoardProps) {
                     <div className="flex items-start justify-between gap-2">
                       <span className="text-sm font-medium text-stone-100">{task.title}</span>
                       <span className="shrink-0 rounded bg-stone-800 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
-                        {TASK_PRIORITY_LABELS[task.priority]}
+                        {t(`priority.${task.priority}`)}
                       </span>
                     </div>
                     <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-stone-400">
@@ -99,7 +96,7 @@ export function KanbanBoard({ tasks, onSelectTask }: KanbanBoardProps) {
                       )}
                       {task.requireReview && (
                         <span className="rounded bg-amber-950/80 px-1.5 py-0.5 text-amber-300">
-                          review
+                          {t('kanban.reviewBadge')}
                         </span>
                       )}
                       {task.requiredCapabilities.map((c) => (

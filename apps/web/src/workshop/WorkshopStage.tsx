@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Minus, Plus, RotateCcw } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import type { WorkshopStation } from '@kobo/shared';
 import type { WorkshopSceneProjection } from './sceneProjection';
 import {
@@ -33,6 +34,8 @@ export function WorkshopStage({
   onSelectStation,
   onSelectArtisan,
 }: WorkshopStageProps) {
+  const { t, i18n } = useTranslation();
+  const isJa = (i18n.resolvedLanguage || 'en') === 'ja';
   const mountRef = useRef<HTMLDivElement>(null);
   const projectionRef = useRef(projection);
   projectionRef.current = projection;
@@ -400,17 +403,17 @@ export function WorkshopStage({
 
   return (
     <section
-      aria-label="Kobo Pixel-Art Workshop Stage"
+      aria-label={t('stage.ariaLabel')}
       className="overflow-hidden rounded-xl border border-stone-800 bg-stone-900/70 shadow-lg"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800 px-3 py-2.5 sm:px-4">
         <div className="flex items-center gap-2">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-amber-200">
-            Workshop Floor (工房)
+            {t('stage.heading')}
           </h2>
           {projection.reviewLanternLit && (
             <span className="rounded-full border border-amber-500/70 bg-amber-950/80 px-2 py-0.5 text-[11px] font-medium text-amber-300">
-              Review Lantern Lit ({projection.stations.review_counter.count})
+              {t('stage.reviewLanternLit', { count: projection.stations.review_counter.count })}
             </span>
           )}
         </div>
@@ -427,8 +430,14 @@ export function WorkshopStage({
                   : 'border-stone-700 bg-stone-950/80 text-stone-300 hover:border-amber-500/60'
               }`}
             >
-              {st.label} <span className="hidden sm:inline">({st.japaneseLabel})</span>:{' '}
-              <strong className="font-mono">{st.count}</strong>
+              {t(`station.${st.id}`)}
+              {!isJa && (
+                <span className="hidden sm:inline">
+                  {' '}
+                  (<span lang="ja">{st.japaneseLabel}</span>)
+                </span>
+              )}
+              : <strong className="font-mono">{st.count}</strong>
             </button>
           ))}
         </div>
@@ -443,13 +452,13 @@ export function WorkshopStage({
         {/* Camera Zoom / Reset Controls for Touch & Narrow Viewports */}
         <div
           role="group"
-          aria-label="Workshop camera controls"
+          aria-label={t('stage.cameraControlsAria')}
           className="absolute right-2 top-2 flex items-center gap-1 rounded-lg border border-stone-700/80 bg-stone-950/85 p-1 backdrop-blur"
         >
           <button
             type="button"
             onClick={handleZoomIn}
-            aria-label="Zoom in workshop"
+            aria-label={t('stage.zoomInAria')}
             className="inline-flex items-center justify-center rounded p-1.5 text-stone-300 hover:bg-stone-800 hover:text-amber-200"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -457,7 +466,7 @@ export function WorkshopStage({
           <button
             type="button"
             onClick={handleZoomOut}
-            aria-label="Zoom out workshop"
+            aria-label={t('stage.zoomOutAria')}
             className="inline-flex items-center justify-center rounded p-1.5 text-stone-300 hover:bg-stone-800 hover:text-amber-200"
           >
             <Minus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -465,7 +474,7 @@ export function WorkshopStage({
           <button
             type="button"
             onClick={handleResetCamera}
-            aria-label="Reset workshop camera"
+            aria-label={t('stage.resetCameraAria')}
             className="inline-flex items-center justify-center rounded p-1.5 text-stone-300 hover:bg-stone-800 hover:text-amber-200"
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -475,7 +484,7 @@ export function WorkshopStage({
         {/* Interactive Artisan Floor Overlay & Live Status Speech Bubbles */}
         {projection.artisans.length > 0 && (
           <div
-            aria-label="Active Workshop Artisans"
+            aria-label={t('stage.activeArtisansAria')}
             className="flex flex-wrap gap-2 border-t border-stone-800/80 bg-stone-950/90 px-3 py-2.5 sm:px-4"
           >
             {projection.artisans.map((art) => (
@@ -495,7 +504,7 @@ export function WorkshopStage({
                 />
                 <span className="font-medium text-stone-100">{art.name}</span>
                 <span className="font-mono text-[11px] text-stone-400">
-                  [{art.animationState}]
+                  [{t(`animState.${art.animationState}`)}]
                 </span>
                 {art.speechBubble && (
                   <span className="max-w-44 truncate rounded bg-amber-950/80 px-1.5 py-0.5 text-[11px] text-amber-200 sm:max-w-52">

@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import i18n from '../i18n';
 import type {
   Artisan,
   CreateProjectInput,
@@ -239,6 +240,10 @@ class FakeWorkshopTransport implements WorkshopTransport {
 }
 
 describe('Dashboard & Workshop Stage Seam', () => {
+  afterEach(async () => {
+    await i18n.changeLanguage('en');
+  });
+
   it('lets a Foreman create, filter, inspect, and edit a Task in the default Project', async () => {
     const user = userEvent.setup();
     const transport = new FakeWorkshopTransport();
@@ -543,5 +548,37 @@ describe('Dashboard & Workshop Stage Seam', () => {
 
     const table = await screen.findByRole('table');
     expect(await within(table).findAllByText('Unique single forge task')).toHaveLength(1);
+  });
+
+  it('defaults to English and switches dynamically between zh-CN, zh-TW, ja, and en', async () => {
+    const user = userEvent.setup();
+    const transport = new FakeWorkshopTransport();
+    render(<App transport={transport} />);
+
+    // Default language is always English
+    expect(document.documentElement.lang).toBe('en');
+    expect(await screen.findByRole('button', { name: /New Task/i })).toBeInTheDocument();
+
+    const langSelect = screen.getByLabelText(/^Language$/i);
+
+    // Simplified Chinese (zh-CN)
+    await user.selectOptions(langSelect, 'zh-CN');
+    expect(document.documentElement.lang).toBe('zh-CN');
+    expect(await screen.findByRole('button', { name: /新建任务/ })).toBeInTheDocument();
+
+    // Traditional Chinese (zh-TW)
+    await user.selectOptions(langSelect, 'zh-TW');
+    expect(document.documentElement.lang).toBe('zh-TW');
+    expect(await screen.findByRole('button', { name: /新增任務/ })).toBeInTheDocument();
+
+    // Japanese (ja)
+    await user.selectOptions(langSelect, 'ja');
+    expect(document.documentElement.lang).toBe('ja');
+    expect(await screen.findByRole('button', { name: /新規タスク/ })).toBeInTheDocument();
+
+    // Switch back to English (en)
+    await user.selectOptions(langSelect, 'en');
+    expect(document.documentElement.lang).toBe('en');
+    expect(await screen.findByRole('button', { name: /New Task/i })).toBeInTheDocument();
   });
 });

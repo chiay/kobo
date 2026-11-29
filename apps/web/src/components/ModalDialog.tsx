@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { X } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 
 interface ModalDialogProps {
   open: boolean;
@@ -10,6 +11,7 @@ interface ModalDialogProps {
 }
 
 export function ModalDialog({ open, title, onClose, children, wide = false }: ModalDialogProps) {
+  const { t } = useTranslation();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const headingId = useId();
 
@@ -75,7 +77,7 @@ export function ModalDialog({ open, title, onClose, children, wide = false }: Mo
         <button
           type="button"
           onClick={() => dialogRef.current?.close()}
-          aria-label={`Close ${title}`}
+          aria-label={t('modal.closeTitle', { title })}
           className="rounded-md p-1.5 text-stone-400 hover:bg-stone-800 hover:text-stone-100 focus-visible:outline-2 focus-visible:outline-amber-400"
         >
           <X className="h-4 w-4" aria-hidden="true" />

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import './i18n';
+import { useTranslation } from 'react-i18next';
 import {
   TASK_PRIORITIES,
-  TASK_PRIORITY_LABELS,
   TASK_STATUSES,
   type Artisan,
   type Project,
@@ -15,6 +16,7 @@ import {
 import {
   CheckCircle2,
   Columns2,
+  Languages,
   LayoutGrid,
   Plus,
   Radio,
@@ -24,6 +26,7 @@ import {
   Users,
   Webhook,
 } from 'lucide-react';
+import { SUPPORTED_LANGUAGES } from './i18n';
 import { AxiosSseWorkshopTransport, type WorkshopTransport } from './api/transport';
 import { ArtisansModal } from './components/ArtisansModal';
 import { KanbanBoard } from './components/KanbanBoard';
@@ -64,6 +67,8 @@ interface AppProps {
 }
 
 export function App({ transport = defaultTransport, initialView = 'split' }: AppProps) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage || 'en';
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -122,10 +127,10 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
         setTasks(taskList);
         setArtisans(artisanList);
       } catch (err) {
-        setErrorMessage(err instanceof Error ? err.message : 'Failed to load workshop');
+        setErrorMessage(err instanceof Error ? err.message : t('errors.loadWorkshop'));
       }
     },
-    [transport, activeProjectId],
+    [transport, activeProjectId, t],
   );
 
   useEffect(() => {
@@ -243,7 +248,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
       setNewRequireReview(false);
       setCreateOpen(false);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to create task');
+      setErrorMessage(err instanceof Error ? err.message : t('errors.createTask'));
     } finally {
       setIsSubmittingTask(false);
     }
@@ -266,7 +271,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
       setProjectModalOpen(false);
       await loadWorkspace(created.id);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to create project');
+      setErrorMessage(err instanceof Error ? err.message : t('errors.createProject'));
     }
   };
 
@@ -284,7 +289,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
       const refreshed = await transport.getTask(selectedTask.id);
       setSelectedTask(refreshed);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to add subtask');
+      setErrorMessage(err instanceof Error ? err.message : t('errors.addSubtask'));
     }
   };
 
@@ -296,7 +301,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
       setEditDescription(detail.description);
       setEditPriority(detail.priority);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to load task details');
+      setErrorMessage(err instanceof Error ? err.message : t('errors.loadTaskDetail'));
     }
   };
 
@@ -312,7 +317,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
       setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
       setSelectedTask((prev) => (prev ? { ...prev, ...updated } : null));
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to save task');
+      setErrorMessage(err instanceof Error ? err.message : t('errors.saveTask'));
     }
   };
 
@@ -369,10 +374,13 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
               />
               <div className="min-w-0">
                 <h1 className="text-base font-bold tracking-tight text-amber-100 sm:text-lg">
-                  Kobo <span className="font-normal text-amber-400/80">工房</span>
+                  {t('header.brand')}{' '}
+                  <span lang="ja" className="font-normal text-amber-400/80">
+                    {t('header.brandKanji')}
+                  </span>
                 </h1>
                 <p className="truncate text-xs text-stone-400">
-                  {activeProject ? activeProject.name : 'Loading workshop...'}
+                  {activeProject ? activeProject.name : t('header.loadingWorkshop')}
                 </p>
               </div>
             </div>
@@ -380,7 +388,12 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
             <div className="flex items-center gap-2">
               <span
                 role="status"
-                aria-label={`Event stream ${streamStatus}`}
+                aria-label={t('header.streamStatusAria', {
+                  status:
+                    streamStatus === 'connected'
+                      ? t('header.streamConnected')
+                      : t('header.streamReconnecting'),
+                })}
                 className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[11px] font-medium sm:px-2.5 sm:text-xs ${
                   streamStatus === 'connected'
                     ? 'border-emerald-700/60 bg-emerald-950/60 text-emerald-300'
@@ -388,7 +401,9 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                 }`}
               >
                 <Radio className="h-3 w-3" aria-hidden="true" />
-                {streamStatus === 'connected' ? 'Live' : 'Reconnecting'}
+                {streamStatus === 'connected'
+                  ? t('header.streamConnected')
+                  : t('header.streamReconnecting')}
               </span>
               <button
                 type="button"
@@ -396,7 +411,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                 className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-stone-950 hover:bg-amber-500 focus-visible:outline-2 focus-visible:outline-amber-300 sm:px-3.5 sm:py-2 sm:text-sm"
               >
                 <Plus className="h-4 w-4" aria-hidden="true" />
-                New Task
+                {t('header.newTask')}
               </button>
             </div>
           </div>
@@ -405,7 +420,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
             {/* Single-DOM responsive view switcher: fixed bottom thumb dock on mobile, segmented control on md+ */}
             <div
               role="group"
-              aria-label="Workspace view"
+              aria-label={t('header.workspaceViewAria')}
               className="mobile-bottom-dock fixed inset-x-0 bottom-0 z-30 flex justify-around border-t border-stone-800 bg-stone-950/95 pt-1.5 text-xs backdrop-blur md:static md:z-auto md:inline-flex md:justify-start md:rounded-lg md:border md:border-stone-700 md:bg-stone-950 md:p-0.5 md:backdrop-blur-none"
             >
               <button
@@ -417,7 +432,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                 }`}
               >
                 <Columns2 className="h-4 w-4 md:h-3.5 md:w-3.5" aria-hidden="true" />
-                <span>Split</span>
+                <span>{t('header.views.split')}</span>
               </button>
               <button
                 type="button"
@@ -428,7 +443,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                 }`}
               >
                 <Sparkles className="h-4 w-4 md:h-3.5 md:w-3.5" aria-hidden="true" />
-                <span>Stage</span>
+                <span>{t('header.views.stage')}</span>
               </button>
               <button
                 type="button"
@@ -439,7 +454,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                 }`}
               >
                 <LayoutGrid className="h-4 w-4 md:h-3.5 md:w-3.5" aria-hidden="true" />
-                <span>Kanban</span>
+                <span>{t('header.views.kanban')}</span>
               </button>
               <button
                 type="button"
@@ -450,13 +465,13 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                 }`}
               >
                 <Table2 className="h-4 w-4 md:h-3.5 md:w-3.5" aria-hidden="true" />
-                <span>Table</span>
+                <span>{t('header.views.table')}</span>
               </button>
             </div>
 
             <div className="flex w-full min-w-0 items-center gap-1.5 sm:w-auto md:flex-none md:gap-2">
               <label htmlFor="active-project-select" className="visually-hidden">
-                Active Project
+                {t('header.activeProjectLabel')}
               </label>
               <select
                 id="active-project-select"
@@ -479,8 +494,27 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                 onClick={() => setProjectModalOpen(true)}
                 className="shrink-0 rounded-lg border border-stone-700 px-2.5 py-1.5 text-xs text-stone-300 hover:bg-stone-800"
               >
-                + Project
+                {t('header.addProject')}
               </button>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <Languages className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+              <label htmlFor="language-select" className="visually-hidden">
+                {t('header.languageLabel')}
+              </label>
+              <select
+                id="language-select"
+                value={locale}
+                onChange={(e) => void i18n.changeLanguage(e.target.value)}
+                className="rounded-lg border border-stone-700 bg-stone-950 px-2 py-1.5 text-xs text-stone-100 focus-visible:outline-2 focus-visible:outline-amber-400 sm:px-2.5 sm:text-sm"
+              >
+                {SUPPORTED_LANGUAGES.map((langOpt) => (
+                  <option key={langOpt.code} value={langOpt.code} lang={langOpt.code}>
+                    {langOpt.label}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <button
@@ -489,7 +523,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
               className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 px-2.5 py-1.5 text-xs text-stone-200 hover:bg-stone-800 sm:px-3 sm:py-2 sm:text-sm"
             >
               <Webhook className="h-4 w-4 text-amber-400" aria-hidden="true" />
-              <span>Webhooks</span>
+              <span>{t('header.webhooks')}</span>
             </button>
 
             <button
@@ -498,7 +532,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
               className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 px-2.5 py-1.5 text-xs text-stone-200 hover:bg-stone-800 sm:px-3 sm:py-2 sm:text-sm"
             >
               <Users className="h-4 w-4 text-amber-400" aria-hidden="true" />
-              <span>Artisans ({artisans.length})</span>
+              <span>{t('header.artisans', { count: artisans.length })}</span>
             </button>
           </div>
         </div>
@@ -516,7 +550,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
               onClick={() => setErrorMessage(null)}
               className="text-xs underline hover:text-white"
             >
-              Dismiss
+              {t('common.dismiss')}
             </button>
           </div>
         )}
@@ -532,14 +566,14 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
 
         {viewMode !== 'stage' && (
           <>
-            <search aria-label="Filter workshop tasks">
+            <search aria-label={t('filter.ariaLabel')}>
               <form
                 onSubmit={(e) => e.preventDefault()}
                 className="flex flex-wrap items-end gap-3 rounded-xl border border-stone-800 bg-stone-900/50 p-3.5"
               >
                 <div className="flex min-w-56 flex-1 flex-col gap-1">
                   <label htmlFor="task-search" className="text-xs font-medium text-stone-400">
-                    Search tasks
+                    {t('filter.searchLabel')}
                   </label>
                   <div className="relative">
                     <Search
@@ -555,7 +589,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                       autoCorrect="off"
                       autoCapitalize="none"
                       spellCheck={false}
-                      placeholder="Title, tag, or capability..."
+                      placeholder={t('filter.searchPlaceholder')}
                       className="w-full rounded-lg border border-stone-700 bg-stone-950 py-1.5 pl-8 pr-3 text-sm text-stone-100 placeholder:text-stone-500 focus-visible:outline-2 focus-visible:outline-amber-400"
                     />
                   </div>
@@ -563,7 +597,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
 
                 <div className="flex flex-col gap-1">
                   <label htmlFor="status-filter" className="text-xs font-medium text-stone-400">
-                    Status
+                    {t('filter.statusLabel')}
                   </label>
                   <select
                     id="status-filter"
@@ -572,10 +606,10 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                     onChange={(e) => setStatusFilter(e.target.value as TaskStatus | '')}
                     className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-sm text-stone-100 focus-visible:outline-2 focus-visible:outline-amber-400"
                   >
-                    <option value="">All statuses</option>
+                    <option value="">{t('filter.allStatuses')}</option>
                     {TASK_STATUSES.map((s) => (
                       <option key={s} value={s}>
-                        {s.replace('_', ' ')}
+                        {t(`status.${s}`)}
                       </option>
                     ))}
                   </select>
@@ -592,11 +626,11 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
         )}
       </main>
 
-      <ModalDialog open={createOpen} title="Create Workshop Task" onClose={() => setCreateOpen(false)}>
+      <ModalDialog open={createOpen} title={t('createTaskModal.title')} onClose={() => setCreateOpen(false)}>
         <form onSubmit={handleCreateTask} className="space-y-4">
           <div className="flex flex-col gap-1">
             <label htmlFor="create-title" className="text-sm font-medium text-stone-300">
-              Title <span aria-hidden="true">*</span>
+              {t('createTaskModal.taskTitle')} <span aria-hidden="true">*</span>
             </label>
             <input
               id="create-title"
@@ -611,7 +645,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
 
           <div className="flex flex-col gap-1">
             <label htmlFor="create-desc" className="text-sm font-medium text-stone-300">
-              Description
+              {t('createTaskModal.description')}
             </label>
             <textarea
               id="create-desc"
@@ -626,7 +660,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1">
               <label htmlFor="create-priority" className="text-sm font-medium text-stone-300">
-                Priority
+                {t('createTaskModal.priority')}
               </label>
               <select
                 id="create-priority"
@@ -637,7 +671,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
               >
                 {TASK_PRIORITIES.map((p) => (
                   <option key={p} value={p}>
-                    {TASK_PRIORITY_LABELS[p]}
+                    {t(`priority.${p}`)}
                   </option>
                 ))}
               </select>
@@ -645,7 +679,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
 
             <div className="flex flex-col gap-1">
               <label htmlFor="create-capabilities" className="text-sm font-medium text-stone-300">
-                Required Capabilities
+                {t('createTaskModal.requiredCapabilities')}
               </label>
               <input
                 id="create-capabilities"
@@ -654,7 +688,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                 autoCorrect="off"
                 autoCapitalize="none"
                 spellCheck={false}
-                placeholder="frontend, threejs"
+                placeholder={t('createTaskModal.capabilitiesPlaceholder')}
                 value={newCapabilities}
                 onChange={(e) => setNewCapabilities(e.target.value)}
                 className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
@@ -664,7 +698,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
 
           <div className="flex flex-col gap-1">
             <label htmlFor="create-tags" className="text-sm font-medium text-stone-300">
-              Tags (comma separated)
+              {t('createTaskModal.tags')}
             </label>
             <input
               id="create-tags"
@@ -673,7 +707,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
-              placeholder="ui, sprint-1"
+              placeholder={t('createTaskModal.tagsPlaceholder')}
               value={newTags}
               onChange={(e) => setNewTags(e.target.value)}
               className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
@@ -683,7 +717,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1">
               <label htmlFor="create-scheduled-at" className="text-sm font-medium text-stone-300">
-                Scheduled At (optional)
+                {t('createTaskModal.scheduledAt')}
               </label>
               <input
                 id="create-scheduled-at"
@@ -705,7 +739,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                 className="h-4 w-4 accent-amber-500"
               />
               <label htmlFor="create-require-review" className="text-sm text-stone-300">
-                Require Foreman review before completion
+                {t('createTaskModal.requireReview')}
               </label>
             </div>
           </div>
@@ -713,7 +747,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
           {tasks.length > 0 && (
             <div className="flex flex-col gap-1">
               <label htmlFor="create-blocked-by" className="text-sm font-medium text-stone-300">
-                Blocked By (optional)
+                {t('createTaskModal.blockedBy')}
               </label>
               <select
                 id="create-blocked-by"
@@ -725,9 +759,9 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                 }
                 className="min-h-20 rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-sm text-stone-100"
               >
-                {tasks.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.title} ({t.status})
+                {tasks.map((taskItem) => (
+                  <option key={taskItem.id} value={taskItem.id}>
+                    {taskItem.title} ({t(`status.${taskItem.status}`)})
                   </option>
                 ))}
               </select>
@@ -740,14 +774,14 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
               onClick={() => setCreateOpen(false)}
               className="rounded-lg border border-stone-700 px-3.5 py-2 text-sm text-stone-300 hover:bg-stone-800"
             >
-              Cancel
+              {t('common.cancel')}
             </button>
             <button
               type="submit"
               disabled={isSubmittingTask}
               className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-stone-950 hover:bg-amber-500 disabled:opacity-50"
             >
-              {isSubmittingTask ? 'Creating...' : 'Create Task'}
+              {isSubmittingTask ? t('createTaskModal.creating') : t('createTaskModal.submit')}
             </button>
           </div>
         </form>
@@ -755,7 +789,11 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
 
       <ModalDialog
         open={selectedTask !== null}
-        title={selectedTask ? `Task: ${selectedTask.title}` : 'Task Detail'}
+        title={
+          selectedTask
+            ? t('taskDetail.modalTitle', { title: selectedTask.title })
+            : t('taskDetail.fallbackTitle')
+        }
         onClose={() => setSelectedTask(null)}
         wide
       >
@@ -764,14 +802,20 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-800 bg-stone-950/70 px-3 py-2 text-xs">
               <div className="flex flex-wrap items-center gap-3">
                 <span className="font-mono uppercase text-amber-300">
-                  {selectedTask.status.replace('_', ' ')}
+                  {t(`status.${selectedTask.status}`)}
                 </span>
                 <span className="text-stone-400">
-                  Assignee: <strong className="text-stone-200">{selectedTask.assigneeId ?? 'Unassigned'}</strong>
+                  {t('taskDetail.assignee')}{' '}
+                  <strong className="text-stone-200">
+                    {selectedTask.assigneeId ?? t('common.unassigned')}
+                  </strong>
                 </span>
                 {selectedTask.leaseExpiresAt && (
                   <span className="text-stone-400">
-                    Lease until: <time dateTime={selectedTask.leaseExpiresAt}>{new Date(selectedTask.leaseExpiresAt).toLocaleTimeString()}</time>
+                    {t('taskDetail.leaseUntil')}{' '}
+                    <time dateTime={selectedTask.leaseExpiresAt}>
+                      {new Date(selectedTask.leaseExpiresAt).toLocaleTimeString(locale)}
+                    </time>
                   </span>
                 )}
               </div>
@@ -779,7 +823,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                 {selectedTask.status === 'ready' && transport.assignTask && (
                   <div className="flex items-center gap-1">
                     <label htmlFor="assign-artisan-select" className="visually-hidden">
-                      Assign to Artisan
+                      {t('taskDetail.assignLabel')}
                     </label>
                     <select
                       id="assign-artisan-select"
@@ -787,8 +831,8 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                       onChange={(e) => setAssignTarget(e.target.value)}
                       className="rounded border border-stone-700 bg-stone-900 px-2 py-1 text-xs text-stone-200"
                     >
-                      <option value="">Assign...</option>
-                      <option value="foreman">foreman</option>
+                      <option value="">{t('taskDetail.assignPlaceholder')}</option>
+                      <option value="foreman">{t('taskDetail.foreman')}</option>
                       {artisans.map((a) => (
                         <option key={a.id} value={a.handle}>
                           @{a.handle}
@@ -807,7 +851,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                       }}
                       className="rounded bg-sky-700 px-2 py-1 text-xs text-white hover:bg-sky-600 disabled:opacity-40"
                     >
-                      Assign
+                      {t('taskDetail.assignBtn')}
                     </button>
                   </div>
                 )}
@@ -823,7 +867,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                       }}
                       className="rounded bg-emerald-700 px-2.5 py-1 text-xs text-white hover:bg-emerald-600"
                     >
-                      Re-queue
+                      {t('taskDetail.requeueBtn')}
                     </button>
                   )}
                 {selectedTask.status !== 'completed' &&
@@ -839,7 +883,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                       }}
                       className="rounded border border-rose-800 px-2.5 py-1 text-xs text-rose-300 hover:bg-rose-950/50"
                     >
-                      Cancel Task
+                      {t('taskDetail.cancelBtn')}
                     </button>
                   )}
               </div>
@@ -847,23 +891,23 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
 
             {selectedTask.status === 'awaiting_review' && transport.resolveReview && (
               <section
-                aria-label="Foreman Review Counter"
+                aria-label={t('taskDetail.reviewSectionAria')}
                 className="space-y-3 rounded-lg border border-amber-500/70 bg-amber-950/35 p-4"
               >
                 <div className="flex items-center gap-2 text-sm font-semibold text-amber-200">
                   <CheckCircle2 className="h-4 w-4 text-amber-400" aria-hidden="true" />
-                  Awaiting Foreman Review
+                  {t('taskDetail.awaitingReviewTitle')}
                 </div>
                 <div className="flex flex-col gap-1">
                   <label htmlFor="foreman-review-note" className="text-xs text-amber-100/80">
-                    Review feedback or clarification reply
+                    {t('taskDetail.reviewFeedbackLabel')}
                   </label>
                   <textarea
                     id="foreman-review-note"
                     rows={2}
                     value={reviewMessage}
                     onChange={(e) => setReviewMessage(e.target.value)}
-                    placeholder="Looks great, or clarify what needs adjustment..."
+                    placeholder={t('taskDetail.reviewFeedbackPlaceholder')}
                     className="rounded-lg border border-amber-700/60 bg-stone-950 px-3 py-1.5 text-sm text-stone-100"
                   />
                 </div>
@@ -874,7 +918,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                       if (!transport.resolveReview) return;
                       const updated = await transport.resolveReview(selectedTask.id, {
                         decision: 'request_changes',
-                        message: reviewMessage.trim() || 'Please revise and continue.',
+                        message: reviewMessage.trim() || t('taskDetail.defaultRequestChangesMsg'),
                         foremanId: 'foreman',
                       });
                       setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
@@ -883,7 +927,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                     }}
                     className="rounded-lg border border-amber-600/70 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-900/40"
                   >
-                    Reply &amp; Request Changes
+                    {t('taskDetail.requestChangesBtn')}
                   </button>
                   <button
                     type="button"
@@ -891,7 +935,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                       if (!transport.resolveReview) return;
                       const updated = await transport.resolveReview(selectedTask.id, {
                         decision: 'approve',
-                        message: reviewMessage.trim() || 'Approved by Foreman',
+                        message: reviewMessage.trim() || t('taskDetail.defaultApproveMsg'),
                         foremanId: 'foreman',
                       });
                       setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
@@ -900,7 +944,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                     }}
                     className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-stone-950 hover:bg-emerald-500"
                   >
-                    Approve &amp; Complete
+                    {t('taskDetail.approveBtn')}
                   </button>
                 </div>
               </section>
@@ -908,14 +952,14 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
 
             {selectedTask.result && (
               <div className="rounded-lg border border-teal-800/70 bg-teal-950/30 p-3 text-xs">
-                <p className="font-semibold text-teal-300">Completion Result</p>
+                <p className="font-semibold text-teal-300">{t('taskDetail.completionResult')}</p>
                 <p className="mt-1 text-stone-200">{selectedTask.result.summary}</p>
               </div>
             )}
 
             {selectedTask.failureReason && (
               <div className="rounded-lg border border-rose-800/70 bg-rose-950/30 p-3 text-xs">
-                <p className="font-semibold text-rose-300">Failure Reason</p>
+                <p className="font-semibold text-rose-300">{t('taskDetail.failureReason')}</p>
                 <p className="mt-1 text-stone-200">{selectedTask.failureReason}</p>
               </div>
             )}
@@ -923,7 +967,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
             <form onSubmit={handleSaveTask} className="space-y-3">
               <div className="flex flex-col gap-1">
                 <label htmlFor="edit-title" className="text-xs font-medium text-stone-400">
-                  Task Title
+                  {t('taskDetail.editTitleLabel')}
                 </label>
                 <input
                   id="edit-title"
@@ -938,7 +982,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
 
               <div className="flex flex-col gap-1">
                 <label htmlFor="edit-desc" className="text-xs font-medium text-stone-400">
-                  Description
+                  {t('taskDetail.editDescriptionLabel')}
                 </label>
                 <textarea
                   id="edit-desc"
@@ -953,7 +997,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
               <div className="flex items-end justify-between gap-3">
                 <div className="flex flex-col gap-1">
                   <label htmlFor="edit-priority" className="text-xs font-medium text-stone-400">
-                    Priority
+                    {t('taskDetail.editPriorityLabel')}
                   </label>
                   <select
                     id="edit-priority"
@@ -964,7 +1008,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                   >
                     {TASK_PRIORITIES.map((p) => (
                       <option key={p} value={p}>
-                        {TASK_PRIORITY_LABELS[p]}
+                        {t(`priority.${p}`)}
                       </option>
                     ))}
                   </select>
@@ -974,14 +1018,17 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                   type="submit"
                   className="rounded-lg bg-amber-600 px-3.5 py-2 text-sm font-medium text-stone-950 hover:bg-amber-500"
                 >
-                  Save Changes
+                  {t('taskDetail.saveChangesBtn')}
                 </button>
               </div>
             </form>
 
             <section className="border-t border-stone-800 pt-4">
               <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-stone-400">
-                Subtasks ({selectedTask.subtaskRollup.completed}/{selectedTask.subtaskRollup.total} done)
+                {t('taskDetail.subtasksHeading', {
+                  completed: selectedTask.subtaskRollup.completed,
+                  total: selectedTask.subtaskRollup.total,
+                })}
               </h2>
               {selectedTask.subtasks.length > 0 && (
                 <ul className="mb-3 space-y-1.5 text-xs">
@@ -997,19 +1044,19 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                       >
                         {sub.title}
                       </button>
-                      <span className="font-mono text-stone-400">{sub.status}</span>
+                      <span className="font-mono text-stone-400">{t(`status.${sub.status}`)}</span>
                     </li>
                   ))}
                 </ul>
               )}
               <form onSubmit={handleAddSubtask} className="flex gap-2">
                 <label htmlFor="new-subtask-title" className="visually-hidden">
-                  New Subtask Title
+                  {t('taskDetail.newSubtaskLabel')}
                 </label>
                 <input
                   id="new-subtask-title"
                   type="text"
-                  placeholder="Add subtask title..."
+                  placeholder={t('taskDetail.newSubtaskPlaceholder')}
                   value={subtaskTitle}
                   onChange={(e) => setSubtaskTitle(e.target.value)}
                   className="flex-1 rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-xs text-stone-100"
@@ -1018,14 +1065,14 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                   type="submit"
                   className="rounded-lg border border-amber-600/60 bg-amber-950/50 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-900/50"
                 >
-                  Add Subtask
+                  {t('taskDetail.addSubtaskBtn')}
                 </button>
               </form>
             </section>
 
             <section className="border-t border-stone-800 pt-4">
               <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-stone-400">
-                Activity Log
+                {t('taskDetail.activityLogHeading')}
               </h2>
               <ul className="space-y-2 text-xs">
                 {selectedTask.activities.map((act) => (
@@ -1035,10 +1082,10 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                   >
                     <div className="flex items-center justify-between text-stone-400">
                       <span className="font-mono text-amber-300">
-                        {act.actorId} ({act.kind})
+                        {act.actorId} ({t(`activityKind.${act.kind}`)})
                       </span>
                       <time dateTime={act.createdAt}>
-                        {new Date(act.createdAt).toLocaleTimeString()}
+                        {new Date(act.createdAt).toLocaleTimeString(locale)}
                       </time>
                     </div>
                     <p className="mt-1 text-stone-200">{act.message}</p>
@@ -1100,13 +1147,13 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
 
       <ModalDialog
         open={projectModalOpen}
-        title="Create Workshop Project"
+        title={t('projectModal.title')}
         onClose={() => setProjectModalOpen(false)}
       >
         <form onSubmit={handleCreateProject} className="space-y-3">
           <div className="flex flex-col gap-1">
             <label htmlFor="proj-slug" className="text-sm font-medium text-stone-300">
-              Slug <span aria-hidden="true">*</span>
+              {t('projectModal.slug')} <span aria-hidden="true">*</span>
             </label>
             <input
               id="proj-slug"
@@ -1115,7 +1162,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
-              placeholder="lantern-v2"
+              placeholder={t('projectModal.slugPlaceholder')}
               value={newProjectSlug}
               onChange={(e) => setNewProjectSlug(e.target.value)}
               className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
@@ -1123,13 +1170,13 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
           </div>
           <div className="flex flex-col gap-1">
             <label htmlFor="proj-name" className="text-sm font-medium text-stone-300">
-              Name <span aria-hidden="true">*</span>
+              {t('projectModal.name')} <span aria-hidden="true">*</span>
             </label>
             <input
               id="proj-name"
               type="text"
               required
-              placeholder="Lantern Engine v2"
+              placeholder={t('projectModal.namePlaceholder')}
               value={newProjectName}
               onChange={(e) => setNewProjectName(e.target.value)}
               className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
@@ -1137,7 +1184,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
           </div>
           <div className="flex flex-col gap-1">
             <label htmlFor="proj-desc" className="text-sm font-medium text-stone-300">
-              Description
+              {t('projectModal.description')}
             </label>
             <textarea
               id="proj-desc"
@@ -1153,13 +1200,13 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
               onClick={() => setProjectModalOpen(false)}
               className="rounded-lg border border-stone-700 px-3.5 py-2 text-sm text-stone-300"
             >
-              Cancel
+              {t('common.cancel')}
             </button>
             <button
               type="submit"
               className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-stone-950 hover:bg-amber-500"
             >
-              Create Project
+              {t('projectModal.submit')}
             </button>
           </div>
         </form>

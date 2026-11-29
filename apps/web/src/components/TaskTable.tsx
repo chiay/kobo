@@ -1,9 +1,6 @@
-import { useId, useMemo, useState } from 'react';
-import {
-  TASK_PRIORITY_LABELS,
-  type Task,
-  type TaskStatus,
-} from '@kobo/shared';
+import { useId, useMemo, useState, type CSSProperties } from 'react';
+import { useTranslation } from 'react-i18next';
+import type { Task, TaskStatus } from '@kobo/shared';
 
 type SortColumn = 'title' | 'status' | 'priority' | 'updatedAt';
 type SortDirection = 'ascending' | 'descending';
@@ -26,6 +23,8 @@ interface TaskTableProps {
 }
 
 export function TaskTable({ tasks, onSelectTask }: TaskTableProps) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage || 'en';
   const captionId = useId();
   const [sortCol, setSortCol] = useState<SortColumn>('priority');
   const [sortDir, setSortDir] = useState<SortDirection>('descending');
@@ -48,7 +47,13 @@ export function TaskTable({ tasks, onSelectTask }: TaskTableProps) {
       sortCol === col && sortDir === 'ascending' ? 'descending' : 'ascending';
     setSortCol(col);
     setSortDir(nextDir);
-    setAnnouncement(`Sorted by ${label}, ${nextDir}, ${tasks.length} rows`);
+    setAnnouncement(
+      t('table.sortedAnnouncement', {
+        label,
+        direction: t(`table.sortDirection.${nextDir}`),
+        count: tasks.length,
+      }),
+    );
   };
 
   const renderSortHeader = (col: SortColumn, label: string) => (
@@ -72,6 +77,14 @@ export function TaskTable({ tasks, onSelectTask }: TaskTableProps) {
     </th>
   );
 
+  const tableLabelStyle = {
+    '--label-2': JSON.stringify(t('table.status')),
+    '--label-3': JSON.stringify(t('table.priority')),
+    '--label-4': JSON.stringify(t('table.specsShort')),
+    '--label-5': JSON.stringify(t('table.assignee')),
+    '--label-6': JSON.stringify(t('table.updated')),
+  } as CSSProperties;
+
   return (
     <div className="rounded-xl border border-stone-800 bg-stone-900/60">
       <div role="status" className="visually-hidden">
@@ -83,9 +96,9 @@ export function TaskTable({ tasks, onSelectTask }: TaskTableProps) {
         aria-labelledby={captionId}
         className="table-wrapper"
       >
-        <table className="kobo-table text-sm">
+        <table className="kobo-table text-sm" style={tableLabelStyle}>
           <caption id={captionId} className="visually-hidden">
-            Kobo Workshop Task Pool
+            {t('table.caption')}
           </caption>
           <colgroup>
             <col className="w-[30%]" />
@@ -97,29 +110,29 @@ export function TaskTable({ tasks, onSelectTask }: TaskTableProps) {
           </colgroup>
           <thead>
             <tr>
-              {renderSortHeader('title', 'Task')}
-              {renderSortHeader('status', 'Status')}
-              {renderSortHeader('priority', 'Priority')}
+              {renderSortHeader('title', t('table.task'))}
+              {renderSortHeader('status', t('table.status'))}
+              {renderSortHeader('priority', t('table.priority'))}
               <th
                 scope="col"
                 className="h-10 whitespace-nowrap border-b border-stone-800 bg-stone-900/95 px-4 py-2.5 align-middle text-left text-xs font-semibold uppercase tracking-wider text-stone-400"
               >
-                Capabilities &amp; Tags
+                {t('table.specs')}
               </th>
               <th
                 scope="col"
                 className="h-10 whitespace-nowrap border-b border-stone-800 bg-stone-900/95 px-4 py-2.5 align-middle text-left text-xs font-semibold uppercase tracking-wider text-stone-400"
               >
-                Assignee
+                {t('table.assignee')}
               </th>
-              {renderSortHeader('updatedAt', 'Updated')}
+              {renderSortHeader('updatedAt', t('table.updated'))}
             </tr>
           </thead>
           <tbody>
             {sortedTasks.length === 0 ? (
               <tr>
                 <td colSpan={6} className="px-4 py-8 text-center text-stone-500">
-                  No tasks match the current filters. Add a task to the workshop pool.
+                  {t('table.empty')}
                 </td>
               </tr>
             ) : (
@@ -146,11 +159,11 @@ export function TaskTable({ tasks, onSelectTask }: TaskTableProps) {
                       <span
                         className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium ${STATUS_BADGE_STYLES[task.status]}`}
                       >
-                        {task.status.replace('_', ' ')}
+                        {t(`status.${task.status}`)}
                       </span>
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 align-middle text-left text-stone-300">
-                      {TASK_PRIORITY_LABELS[task.priority]}
+                      {t(`priority.${task.priority}`)}
                     </td>
                     <td className="px-4 py-3 align-middle text-left">
                       {hasBadges ? (
@@ -173,15 +186,15 @@ export function TaskTable({ tasks, onSelectTask }: TaskTableProps) {
                           ))}
                         </div>
                       ) : (
-                        <span className="text-xs text-stone-500">—</span>
+                        <span className="text-xs text-stone-500">{t('common.none')}</span>
                       )}
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 align-middle text-left font-mono text-xs text-stone-400">
-                      {task.assigneeId ?? '—'}
+                      {task.assigneeId ?? t('common.none')}
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 align-middle text-left text-xs text-stone-400">
                       <time dateTime={task.updatedAt}>
-                        {new Date(task.updatedAt).toLocaleString()}
+                        {new Date(task.updatedAt).toLocaleString(locale)}
                       </time>
                     </td>
                   </tr>

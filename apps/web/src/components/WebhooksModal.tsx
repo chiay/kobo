@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   WORKSHOP_EVENT_TYPES,
   type Project,
@@ -29,6 +30,7 @@ export function WebhooksModal({
   onAddWebhook,
   onDeleteWebhook,
 }: WebhooksModalProps) {
+  const { t } = useTranslation();
   const [url, setUrl] = useState('');
   const [secret, setSecret] = useState('');
   const [selectedEvents, setSelectedEvents] = useState<WorkshopEventType[]>(DEFAULT_EVENTS);
@@ -56,7 +58,11 @@ export function WebhooksModal({
   return (
     <ModalDialog
       open={open}
-      title={project ? `Lifecycle Webhooks — ${project.name}` : 'Lifecycle Webhooks'}
+      title={
+        project
+          ? t('webhooksModal.titleWithProject', { name: project.name })
+          : t('webhooksModal.title')
+      }
       onClose={onClose}
       wide
     >
@@ -65,11 +71,11 @@ export function WebhooksModal({
           <section>
             <h2 className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-stone-400">
               <Webhook className="h-3.5 w-3.5" aria-hidden="true" />
-              Active Webhooks ({project.webhooks.length})
+              {t('webhooksModal.activeHeading', { count: project.webhooks.length })}
             </h2>
             {project.webhooks.length === 0 ? (
               <p className="rounded-lg border border-stone-800 bg-stone-950/40 p-3 text-xs text-stone-500">
-                No webhooks configured for this project.
+                {t('webhooksModal.empty')}
               </p>
             ) : (
               <ul className="space-y-2 text-xs">
@@ -94,7 +100,7 @@ export function WebhooksModal({
                     <button
                       type="button"
                       onClick={() => void onDeleteWebhook(project.id, wh.id)}
-                      aria-label={`Delete webhook ${wh.url}`}
+                      aria-label={t('webhooksModal.deleteAria', { url: wh.url })}
                       className="rounded border border-rose-800/70 p-1.5 text-rose-300 hover:bg-rose-950/50"
                     >
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -107,12 +113,12 @@ export function WebhooksModal({
 
           <form onSubmit={handleSubmit} className="space-y-3 border-t border-stone-800 pt-4">
             <h2 className="text-xs font-semibold uppercase tracking-wider text-stone-400">
-              Add Signed Webhook
+              {t('webhooksModal.addHeading')}
             </h2>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1">
                 <label htmlFor="webhook-url" className="text-xs font-medium text-stone-300">
-                  Target URL <span aria-hidden="true">*</span>
+                  {t('webhooksModal.targetUrl')} <span aria-hidden="true">*</span>
                 </label>
                 <input
                   id="webhook-url"
@@ -129,7 +135,7 @@ export function WebhooksModal({
               </div>
               <div className="flex flex-col gap-1">
                 <label htmlFor="webhook-secret" className="text-xs font-medium text-stone-300">
-                  HMAC Secret (min 4 chars) <span aria-hidden="true">*</span>
+                  {t('webhooksModal.hmacSecret')} <span aria-hidden="true">*</span>
                 </label>
                 <input
                   id="webhook-secret"
@@ -148,7 +154,9 @@ export function WebhooksModal({
             </div>
 
             <fieldset className="space-y-1.5">
-              <legend className="text-xs font-medium text-stone-300">Subscribed Events</legend>
+              <legend className="text-xs font-medium text-stone-300">
+                {t('webhooksModal.subscribedEvents')}
+              </legend>
               <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
                 {WORKSHOP_EVENT_TYPES.map((ev) => (
                   <label key={ev} className="flex items-center gap-1.5 text-xs text-stone-300">
@@ -169,7 +177,7 @@ export function WebhooksModal({
                 type="submit"
                 className="rounded-lg bg-amber-600 px-3.5 py-2 text-sm font-medium text-stone-950 hover:bg-amber-500"
               >
-                Add Webhook
+                {t('webhooksModal.submit')}
               </button>
             </div>
           </form>

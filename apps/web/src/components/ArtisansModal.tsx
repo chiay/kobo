@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   SPRITE_ARCHETYPES,
   type Artisan,
@@ -35,6 +36,8 @@ export function ArtisansModal({
   onRotateKey,
   onRevokeKey,
 }: ArtisansModalProps) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage || 'en';
   const [handle, setHandle] = useState('');
   const [name, setName] = useState('');
   const [capabilities, setCapabilities] = useState('');
@@ -61,7 +64,7 @@ export function ArtisansModal({
   };
 
   return (
-    <ModalDialog open={open} title="Workshop Artisans" onClose={onClose} wide>
+    <ModalDialog open={open} title={t('artisansModal.title')} onClose={onClose} wide>
       <div className="space-y-5">
         {revealedKey && (
           <div
@@ -69,7 +72,9 @@ export function ArtisansModal({
             className="rounded-lg border border-amber-500/70 bg-amber-950/50 p-3 text-xs text-amber-100"
           >
             <p className="font-semibold">
-              API Key issued for <span className="font-mono">{revealedKey.handle}</span> (shown once):
+              {t('artisansModal.keyBannerPrefix')}{' '}
+              <span className="font-mono">{revealedKey.handle}</span>{' '}
+              {t('artisansModal.keyBannerSuffix')}
             </p>
             <code className="mt-1 block break-all rounded bg-stone-950 px-2 py-1 font-mono text-amber-300">
               {revealedKey.key}
@@ -80,11 +85,11 @@ export function ArtisansModal({
         <section>
           <h2 className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-stone-400">
             <Users className="h-3.5 w-3.5" aria-hidden="true" />
-            Registered Artisans ({artisans.length})
+            {t('artisansModal.registeredHeading', { count: artisans.length })}
           </h2>
           {artisans.length === 0 ? (
             <p className="rounded-lg border border-stone-800 bg-stone-950/40 p-4 text-xs text-stone-500">
-              No Artisans registered yet. Connect an MCP client or pre-register one below.
+              {t('artisansModal.empty')}
             </p>
           ) : (
             <ul className="space-y-2">
@@ -109,20 +114,20 @@ export function ArtisansModal({
                         <span
                           className={`rounded-full border px-2 py-0.5 text-[11px] ${PRESENCE_STYLES[art.presenceStatus]}`}
                         >
-                          {art.presenceStatus}
+                          {t(`presence.${art.presenceStatus}`)}
                         </span>
                       </div>
                       <div className="mt-1 flex flex-wrap gap-1 text-stone-400">
-                        <span className="capitalize">{art.spriteConfig.archetype}</span>
+                        <span className="capitalize">{t(`archetype.${art.spriteConfig.archetype}`)}</span>
                         {art.currentTaskId && (
                           <span className="rounded bg-sky-950/70 px-1.5 py-0.5 font-mono text-sky-300">
-                            task:{art.currentTaskId.slice(-6)}
+                            {t('artisansModal.taskPrefix', { shortId: art.currentTaskId.slice(-6) })}
                           </span>
                         )}
                         <span>
-                          last seen{' '}
+                          {t('artisansModal.lastSeen')}{' '}
                           <time dateTime={art.lastSeenAt}>
-                            {new Date(art.lastSeenAt).toLocaleTimeString()}
+                            {new Date(art.lastSeenAt).toLocaleTimeString(locale)}
                           </time>
                         </span>
                         {art.capabilities.map((c) => (
@@ -143,7 +148,7 @@ export function ArtisansModal({
                       className="inline-flex items-center gap-1 rounded border border-stone-700 px-2.5 py-1 text-stone-200 hover:bg-stone-800"
                     >
                       <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                      {art.hasApiKey ? 'Rotate Key' : 'Issue Key'}
+                      {art.hasApiKey ? t('artisansModal.rotateKey') : t('artisansModal.issueKey')}
                     </button>
                     {art.hasApiKey && (
                       <button
@@ -152,7 +157,7 @@ export function ArtisansModal({
                         className="inline-flex items-center gap-1 rounded border border-rose-800/70 px-2.5 py-1 text-rose-300 hover:bg-rose-950/50"
                       >
                         <ShieldOff className="h-3.5 w-3.5" aria-hidden="true" />
-                        Revoke
+                        {t('artisansModal.revoke')}
                       </button>
                     )}
                   </div>
@@ -164,12 +169,12 @@ export function ArtisansModal({
 
         <form onSubmit={handleSubmit} className="space-y-3 border-t border-stone-800 pt-4">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-stone-400">
-            Register / Update Artisan
+            {t('artisansModal.formHeading')}
           </h2>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1">
               <label htmlFor="artisan-handle" className="text-xs font-medium text-stone-300">
-                Handle <span aria-hidden="true">*</span>
+                {t('artisansModal.handle')} <span aria-hidden="true">*</span>
               </label>
               <input
                 id="artisan-handle"
@@ -178,7 +183,7 @@ export function ArtisansModal({
                 autoCorrect="off"
                 autoCapitalize="none"
                 spellCheck={false}
-                placeholder="claude-smith"
+                placeholder={t('artisansModal.handlePlaceholder')}
                 value={handle}
                 onChange={(e) => setHandle(e.target.value)}
                 className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-sm text-stone-100"
@@ -186,13 +191,13 @@ export function ArtisansModal({
             </div>
             <div className="flex flex-col gap-1">
               <label htmlFor="artisan-name" className="text-xs font-medium text-stone-300">
-                Display Name <span aria-hidden="true">*</span>
+                {t('artisansModal.displayName')} <span aria-hidden="true">*</span>
               </label>
               <input
                 id="artisan-name"
                 type="text"
                 required
-                placeholder="Claude Smith"
+                placeholder={t('artisansModal.displayNamePlaceholder')}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-sm text-stone-100"
@@ -203,7 +208,7 @@ export function ArtisansModal({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="flex flex-col gap-1">
               <label htmlFor="artisan-caps" className="text-xs font-medium text-stone-300">
-                Capabilities (CSV)
+                {t('artisansModal.capabilitiesCsv')}
               </label>
               <input
                 id="artisan-caps"
@@ -211,7 +216,7 @@ export function ArtisansModal({
                 autoCorrect="off"
                 autoCapitalize="none"
                 spellCheck={false}
-                placeholder="typescript, backend"
+                placeholder={t('artisansModal.capabilitiesPlaceholder')}
                 value={capabilities}
                 onChange={(e) => setCapabilities(e.target.value)}
                 className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-sm text-stone-100"
@@ -219,7 +224,7 @@ export function ArtisansModal({
             </div>
             <div className="flex flex-col gap-1">
               <label htmlFor="artisan-archetype" className="text-xs font-medium text-stone-300">
-                Sprite Archetype
+                {t('artisansModal.archetype')}
               </label>
               <select
                 id="artisan-archetype"
@@ -229,7 +234,7 @@ export function ArtisansModal({
               >
                 {SPRITE_ARCHETYPES.map((a) => (
                   <option key={a} value={a}>
-                    {a}
+                    {t(`archetype.${a}`)}
                   </option>
                 ))}
               </select>
@@ -237,7 +242,7 @@ export function ArtisansModal({
             <div className="flex items-end gap-2">
               <div className="flex flex-col gap-1">
                 <label htmlFor="artisan-primary" className="text-xs font-medium text-stone-300">
-                  Primary
+                  {t('artisansModal.primary')}
                 </label>
                 <input
                   id="artisan-primary"
@@ -249,7 +254,7 @@ export function ArtisansModal({
               </div>
               <div className="flex flex-col gap-1">
                 <label htmlFor="artisan-accent" className="text-xs font-medium text-stone-300">
-                  Accent
+                  {t('artisansModal.accent')}
                 </label>
                 <input
                   id="artisan-accent"
@@ -267,7 +272,7 @@ export function ArtisansModal({
               type="submit"
               className="rounded-lg bg-amber-600 px-3.5 py-2 text-sm font-medium text-stone-950 hover:bg-amber-500"
             >
-              Save Artisan
+              {t('artisansModal.submit')}
             </button>
           </div>
         </form>

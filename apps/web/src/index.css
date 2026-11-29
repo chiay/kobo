@@ -113,11 +113,6 @@
 @container (width < 580px) {
   .kobo-table {
     min-inline-size: 0;
-    --label-2: "Status";
-    --label-3: "Priority";
-    --label-4: "Specs";
-    --label-5: "Assignee";
-    --label-6: "Updated";
   }
 
   .kobo-table,
@@ -166,23 +161,23 @@
   }
 
   .kobo-table tbody td:nth-child(2)::before {
-    content: var(--label-2) ": ";
+    content: var(--label-2, "Status") ": ";
   }
 
   .kobo-table tbody td:nth-child(3)::before {
-    content: var(--label-3) ": ";
+    content: var(--label-3, "Priority") ": ";
   }
 
   .kobo-table tbody td:nth-child(4)::before {
-    content: var(--label-4) ": ";
+    content: var(--label-4, "Specs") ": ";
   }
 
   .kobo-table tbody td:nth-child(5)::before {
-    content: var(--label-5) ": ";
+    content: var(--label-5, "Assignee") ": ";
   }
 
   .kobo-table tbody td:nth-child(6)::before {
-    content: var(--label-6) ": ";
+    content: var(--label-6, "Updated") ": ";
   }
 
   .kobo-table tbody td[colspan]::before {
