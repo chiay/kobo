@@ -1,11 +1,20 @@
 #!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
 import dotenv from 'dotenv';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { KoboApiClient } from './api-client.js';
 import { createKoboMcpServer } from './server.js';
 import { createKoboMcpHttpApp } from './http.js';
 
-dotenv.config();
+for (const envPath of [
+  path.resolve(process.cwd(), '.env'),
+  path.resolve(process.cwd(), '../../.env'),
+]) {
+  if (fs.existsSync(envPath)) {
+    dotenv.config({ path: envPath });
+  }
+}
 
 async function main() {
   const args = process.argv.slice(2);

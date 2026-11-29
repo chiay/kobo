@@ -1,10 +1,19 @@
 import 'reflect-metadata';
-import dotenv from 'dotenv';
+import './load-env';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { configureUnifiedHosting } from './unified-hosting';
 
-dotenv.config();
+function sanitizeMongoTarget(): string {
+  const uri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017';
+  const dbName = process.env.MONGODB_DB_NAME || 'kobo';
+  try {
+    const parsed = new URL(uri);
+    return `${parsed.host}/${dbName}`;
+  } catch {
+    return dbName;
+  }
+}
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -18,8 +27,10 @@ async function bootstrap() {
     enableUnifiedMcp: process.env.ENABLE_UNIFIED_MCP === 'true',
   });
 
-  await app.listen(port);
-  console.log(`Kobo API listening on http://127.0.0.1:${port}/api`);
+  await app.listen(port, '0.0.0.0');
+  console.log(
+    `Connected to MongoDB (${sanitizeMongoTarget()}) — Kobo API listening on http://127.0.0.1:${port}/api`,
+  );
 }
 
 void bootstrap();
