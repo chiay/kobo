@@ -4,6 +4,7 @@ import dotenv from 'dotenv';
 import axios from 'axios';
 import crypto from 'node:crypto';
 import http from 'node:http';
+import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { Test } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
@@ -14,6 +15,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createKoboMcpServer, createKoboMcpHttpApp } from '@kobo/mcp';
 import { AppModule, CLOCK_TOKEN, type Clock } from '../../apps/api/src/app.module';
+import { configureUnifiedHosting } from '../../apps/api/src/unified-hosting';
 import { WorkshopSchedulerService } from '../../apps/api/src/tasks/workshop-scheduler.service';
 
 dotenv.config();
@@ -696,6 +698,60 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
 
       expect(receivedTypes).toContain('task.created');
       expect(receivedTypes).toContain('task.claimed');
+    });
+  });
+
+  describe('Ticket 08: Unified Single-Port Production Hosting (SPA + /api + /mcp)', () => {
+    it('serves built Vite SPA at /, REST API at /api, and Streamable HTTP MCP at /mcp on one port', async () => {
+      let unifiedPort = 0;
+      const unifiedMod = await Test.createTestingModule({
+        imports: [AppModule],
+      })
+        .overrideProvider(CLOCK_TOKEN)
+        .useValue(clock)
+        .compile();
+
+      const unifiedApp = unifiedMod.createNestApplication();
+      unifiedApp.setGlobalPrefix('api');
+      configureUnifiedHosting(unifiedApp, {
+        getPort: () => unifiedPort,
+        serveStaticDir: path.resolve(process.cwd(), 'apps/web/dist'),
+        enableUnifiedMcp: true,
+      });
+      await unifiedApp.init();
+      await unifiedApp.listen(0, '127.0.0.1');
+      unifiedPort = (unifiedApp.getHttpServer().address() as AddressInfo).port;
+      const base = `http://127.0.0.1:${unifiedPort}`;
+
+      try {
+        // 1. Built Vite SPA HTML at /
+        const htmlRes = await axios.get<string>(`${base}/`, { responseType: 'text' });
+        expect(htmlRes.status).toBe(200);
+        expect(htmlRes.data).toContain('Kobo');
+
+        // 2. REST health at /api/health
+        const healthRes = await axios.get(`${base}/api/health`);
+        expect(healthRes.status).toBe(200);
+        expect(healthRes.data.status).toBe('ok');
+
+        // 3. Streamable HTTP MCP at /mcp calling /api via axios on the same port
+        const transport = new StreamableHTTPClientTransport(new URL(`${base}/mcp`));
+        const unifiedClient = new Client({ name: 'unified-smoke-client', version: '1.0.0' });
+        await unifiedClient.connect(transport);
+        try {
+          const createRes = await unifiedClient.callTool({
+            name: 'create_task',
+            arguments: { title: 'Unified single-port task' },
+          });
+          expect(createRes.isError).toBeFalsy();
+          const created = parseToolJson<{ id: string; title: string }>(createRes as never);
+          expect(created.title).toBe('Unified single-port task');
+        } finally {
+          await unifiedClient.close();
+        }
+      } finally {
+        await unifiedApp.close();
+      }
     });
   });
 });
