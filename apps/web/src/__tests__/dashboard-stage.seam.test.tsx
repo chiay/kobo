@@ -516,4 +516,32 @@ describe('Dashboard & Workshop Stage Seam', () => {
     expect(navDock).toHaveClass('mobile-bottom-dock');
     expect(within(navDock).getByRole('button', { name: /Stage/i })).toBeInTheDocument();
   });
+
+  it('deduplicates created Task when SSE task.created arrives before createTask HTTP resolves', async () => {
+    const user = userEvent.setup();
+    const transport = new FakeWorkshopTransport();
+    const baseCreate = transport.createTask.bind(transport);
+    transport.createTask = async (input) => {
+      const task = await baseCreate(input);
+      // Mirror NestJS backend: SSE task.created arrives before HTTP response settles
+      act(() => {
+        transport.emit({
+          eventId: `evt-created-${task.id}`,
+          type: 'task.created',
+          projectId: task.projectId,
+          timestamp: task.createdAt,
+          payload: { task },
+        });
+      });
+      return task;
+    };
+
+    render(<App transport={transport} />);
+    await user.click(await screen.findByRole('button', { name: /New Task/i }));
+    await user.type(screen.getByLabelText(/Title/i), 'Unique single forge task');
+    await user.click(screen.getByRole('button', { name: /Create Task/i }));
+
+    const table = await screen.findByRole('table');
+    expect(await within(table).findAllByText('Unique single forge task')).toHaveLength(1);
+  });
 });

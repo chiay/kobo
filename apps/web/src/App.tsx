@@ -46,6 +46,16 @@ function parseCsvList(value: string): string[] {
     .filter(Boolean);
 }
 
+function upsertTask(list: Task[], incoming: Task): Task[] {
+  const idx = list.findIndex((t) => t.id === incoming.id);
+  if (idx >= 0) {
+    const copy = [...list];
+    copy[idx] = incoming;
+    return copy;
+  }
+  return [incoming, ...list];
+}
+
 export type WorkspaceView = 'split' | 'stage' | 'kanban' | 'table';
 
 interface AppProps {
@@ -72,6 +82,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
 
   // Create task modal state
   const [createOpen, setCreateOpen] = useState(false);
+  const [isSubmittingTask, setIsSubmittingTask] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newDescription, setNewDescription] = useState('');
   const [newPriority, setNewPriority] = useState<TaskPriority>(1);
@@ -135,21 +146,14 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
         if (payload.task) {
           const incomingTask = payload.task;
           if (incomingTask.projectId === activeProjectId) {
-            setTasks((prev) => {
-              const idx = prev.findIndex((t) => t.id === incomingTask.id);
-              if (idx >= 0) {
-                const copy = [...prev];
-                copy[idx] = incomingTask;
-                return copy;
-              }
-              return [incomingTask, ...prev];
-            });
+            setTasks((prev) => upsertTask(prev, incomingTask));
           }
           setSelectedTask((prev) => {
             if (!prev || prev.id !== incomingTask.id) return prev;
-            const nextActivities = payload.activity
-              ? [...prev.activities, payload.activity]
-              : prev.activities;
+            const nextActivities =
+              payload.activity && !prev.activities.some((a) => a.id === payload.activity!.id)
+                ? [...prev.activities, payload.activity]
+                : prev.activities;
             return { ...prev, ...incomingTask, activities: nextActivities };
           });
           if (envelope.type === 'task.status_posted' && payload.activity) {
@@ -214,7 +218,8 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
 
   const handleCreateTask = async (e: FormEvent) => {
     e.preventDefault();
-    if (!newTitle.trim()) return;
+    if (!newTitle.trim() || isSubmittingTask) return;
+    setIsSubmittingTask(true);
     try {
       const created = await transport.createTask({
         projectId: activeProjectId || undefined,
@@ -227,7 +232,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
         blockedBy: newBlockedBy,
         requireReview: newRequireReview,
       });
-      setTasks((prev) => [created, ...prev]);
+      setTasks((prev) => upsertTask(prev, created));
       setNewTitle('');
       setNewDescription('');
       setNewPriority(1);
@@ -239,6 +244,8 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
       setCreateOpen(false);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to create task');
+    } finally {
+      setIsSubmittingTask(false);
     }
   };
 
@@ -251,7 +258,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
         name: newProjectName.trim(),
         description: newProjectDesc.trim(),
       });
-      setProjects((prev) => [...prev, created]);
+      setProjects((prev) => (prev.some((p) => p.id === created.id) ? prev : [...prev, created]));
       setActiveProjectId(created.id);
       setNewProjectSlug('');
       setNewProjectName('');
@@ -272,7 +279,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
         parentTaskId: selectedTask.id,
         title: subtaskTitle.trim(),
       });
-      setTasks((prev) => [created, ...prev]);
+      setTasks((prev) => upsertTask(prev, created));
       setSubtaskTitle('');
       const refreshed = await transport.getTask(selectedTask.id);
       setSelectedTask(refreshed);
@@ -737,9 +744,10 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
             </button>
             <button
               type="submit"
-              className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-stone-950 hover:bg-amber-500"
+              disabled={isSubmittingTask}
+              className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-stone-950 hover:bg-amber-500 disabled:opacity-50"
             >
-              Create Task
+              {isSubmittingTask ? 'Creating...' : 'Create Task'}
             </button>
           </div>
         </form>
