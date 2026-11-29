@@ -27,8 +27,7 @@ function buildMongooseOptions() {
   const uri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017';
   const dbName = process.env.MONGODB_DB_NAME || 'kobo';
   const hasCredentials = /mongodb(?:\+srv)?:\/\/[^/]+@/.test(uri);
-  const authSource =
-    process.env.MONGODB_AUTH_SOURCE || (hasCredentials ? 'admin' : undefined);
+  const authSource = process.env.MONGODB_AUTH_SOURCE || (hasCredentials ? 'admin' : undefined);
   return {
     uri,
     dbName,

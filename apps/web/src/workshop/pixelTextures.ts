@@ -1,7 +1,10 @@
 import * as THREE from 'three';
 import type { SpriteConfig } from '@kobo/shared';
 
-function createPixelCanvas(width: number, height: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+function createPixelCanvas(
+  width: number,
+  height: number,
+): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;

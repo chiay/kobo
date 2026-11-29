@@ -33,7 +33,10 @@ class ManualClock implements Clock {
   }
 }
 
-function parseToolJson<T = unknown>(result: { content: Array<{ type: string; text?: string }>; isError?: boolean }): T {
+function parseToolJson<T = unknown>(result: {
+  content: Array<{ type: string; text?: string }>;
+  isError?: boolean;
+}): T {
   const text = result.content.find((c) => c.type === 'text')?.text ?? '';
   return JSON.parse(text) as T;
 }
@@ -128,9 +131,12 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
         },
       });
       expect(createRes.isError).toBeFalsy();
-      const created = parseToolJson<{ id: string; status: string; title: string; priority: number }>(
-        createRes as never,
-      );
+      const created = parseToolJson<{
+        id: string;
+        status: string;
+        title: string;
+        priority: number;
+      }>(createRes as never);
       expect(created.title).toBe('Forge pixel anvil sprite');
       expect(created.status).toBe('ready');
       expect(created.priority).toBe(2);
@@ -237,9 +243,7 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       const sub2Detail = parseToolJson<{
         status: string;
         blockedByStatuses: Array<{ id: string; status: string }>;
-      }>(
-        (await mcpClient.callTool({ name: 'get_task', arguments: { taskId: sub2.id } })) as never,
-      );
+      }>((await mcpClient.callTool({ name: 'get_task', arguments: { taskId: sub2.id } })) as never);
       expect(sub2Detail.status).toBe('pending');
       expect(sub2Detail.blockedByStatuses).toEqual([
         expect.objectContaining({ id: sub1.id, status: 'ready' }),
@@ -290,14 +294,20 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       const scheduler = app.get(WorkshopSchedulerService);
       await scheduler.tick();
       const stillPending = parseToolJson<{ status: string }>(
-        (await mcpClient.callTool({ name: 'get_task', arguments: { taskId: scheduled.id } })) as never,
+        (await mcpClient.callTool({
+          name: 'get_task',
+          arguments: { taskId: scheduled.id },
+        })) as never,
       );
       expect(stillPending.status).toBe('pending');
 
       clock.advanceMs(11 * 60_000);
       await scheduler.tick();
       const promoted = parseToolJson<{ status: string }>(
-        (await mcpClient.callTool({ name: 'get_task', arguments: { taskId: scheduled.id } })) as never,
+        (await mcpClient.callTool({
+          name: 'get_task',
+          arguments: { taskId: scheduled.id },
+        })) as never,
       );
       expect(promoted.status).toBe('ready');
     });
@@ -332,7 +342,9 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       // Presence becomes offline after 61s without heartbeat
       clock.advanceMs(61_000);
       const staleList = await axios.get(`${apiUrl}/artisans`);
-      const staleArtisan = staleList.data.find((a: { handle: string }) => a.handle === 'smith-alpha');
+      const staleArtisan = staleList.data.find(
+        (a: { handle: string }) => a.handle === 'smith-alpha',
+      );
       expect(staleArtisan.presenceStatus).toBe('offline');
 
       // Heartbeat brings Artisan back to idle
@@ -387,7 +399,11 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       // Register two Artisans with distinct capabilities
       await mcpClient.callTool({
         name: 'upsert_artisan_profile',
-        arguments: { handle: 'artisan-fe', name: 'FE Smith', capabilities: ['frontend', 'threejs'] },
+        arguments: {
+          handle: 'artisan-fe',
+          name: 'FE Smith',
+          capabilities: ['frontend', 'threejs'],
+        },
       });
       await mcpClient.callTool({
         name: 'upsert_artisan_profile',
@@ -453,7 +469,11 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       clock.advanceMs(45_000);
       const postRes = await mcpClient.callTool({
         name: 'post_task_status',
-        arguments: { taskId: t1.id, message: 'Halfway through schema design', actorId: 'artisan-be' },
+        arguments: {
+          taskId: t1.id,
+          message: 'Halfway through schema design',
+          actorId: 'artisan-be',
+        },
       });
       expect(postRes.isError).toBeFalsy();
 
@@ -469,9 +489,11 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       // Advancing another 35s expires the lease -> retryCount=1 <= maxRetries(1) -> back to ready
       clock.advanceMs(35_000);
       await scheduler.tick();
-      const recovered = parseToolJson<{ status: string; retryCount: number; activities: Array<{ kind: string }> }>(
-        (await mcpClient.callTool({ name: 'get_task', arguments: { taskId: t1.id } })) as never,
-      );
+      const recovered = parseToolJson<{
+        status: string;
+        retryCount: number;
+        activities: Array<{ kind: string }>;
+      }>((await mcpClient.callTool({ name: 'get_task', arguments: { taskId: t1.id } })) as never);
       expect(recovered.status).toBe('ready');
       expect(recovered.retryCount).toBe(1);
       expect(recovered.activities.some((a) => a.kind === 'lease_expired')).toBe(true);
@@ -588,7 +610,9 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
           },
         });
         expect(askRes.isError).toBeFalsy();
-        const awaiting = parseToolJson<{ status: string; leaseExpiresAt: string | null }>(askRes as never);
+        const awaiting = parseToolJson<{ status: string; leaseExpiresAt: string | null }>(
+          askRes as never,
+        );
         expect(awaiting.status).toBe('awaiting_review');
         expect(awaiting.leaseExpiresAt).toBeNull();
 
@@ -617,9 +641,14 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
             actorId: 'artisan-be',
           },
         });
-        expect(parseToolJson<{ status: string }>(submitRes as never).status).toBe('awaiting_review');
+        expect(parseToolJson<{ status: string }>(submitRes as never).status).toBe(
+          'awaiting_review',
+        );
         const depStillPending = parseToolJson<{ status: string }>(
-          (await mcpClient.callTool({ name: 'get_task', arguments: { taskId: dependent.id } })) as never,
+          (await mcpClient.callTool({
+            name: 'get_task',
+            arguments: { taskId: dependent.id },
+          })) as never,
         );
         expect(depStillPending.status).toBe('pending');
 
@@ -632,7 +661,10 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
         expect(approveRes.data.status).toBe('completed');
 
         const depReady = parseToolJson<{ status: string }>(
-          (await mcpClient.callTool({ name: 'get_task', arguments: { taskId: dependent.id } })) as never,
+          (await mcpClient.callTool({
+            name: 'get_task',
+            arguments: { taskId: dependent.id },
+          })) as never,
         );
         expect(depReady.status).toBe('ready');
 

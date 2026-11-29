@@ -1,10 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  SPRITE_ARCHETYPES,
-  type Artisan,
-  type SpriteArchetype,
-} from '@kobo/shared';
+import { SPRITE_ARCHETYPES, type Artisan, type SpriteArchetype } from '@kobo/shared';
 import { KeyRound, ShieldOff, Users } from 'lucide-react';
 import { ModalDialog } from './ModalDialog';
 
@@ -118,10 +114,14 @@ export function ArtisansModal({
                         </span>
                       </div>
                       <div className="mt-1 flex flex-wrap gap-1 text-stone-400">
-                        <span className="capitalize">{t(`archetype.${art.spriteConfig.archetype}`)}</span>
+                        <span className="capitalize">
+                          {t(`archetype.${art.spriteConfig.archetype}`)}
+                        </span>
                         {art.currentTaskId && (
                           <span className="rounded bg-sky-950/70 px-1.5 py-0.5 font-mono text-sky-300">
-                            {t('artisansModal.taskPrefix', { shortId: art.currentTaskId.slice(-6) })}
+                            {t('artisansModal.taskPrefix', {
+                              shortId: art.currentTaskId.slice(-6),
+                            })}
                           </span>
                         )}
                         <span>
@@ -131,7 +131,10 @@ export function ArtisansModal({
                           </time>
                         </span>
                         {art.capabilities.map((c) => (
-                          <span key={c} className="rounded bg-stone-800 px-1.5 py-0.5 font-mono text-amber-300">
+                          <span
+                            key={c}
+                            className="rounded bg-stone-800 px-1.5 py-0.5 font-mono text-amber-300"
+                          >
                             {c}
                           </span>
                         ))}

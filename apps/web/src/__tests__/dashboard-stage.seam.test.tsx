@@ -60,11 +60,16 @@ class FakeWorkshopTransport implements WorkshopTransport {
     return project;
   }
 
-  async listTasks(query?: { projectId?: string; status?: string; search?: string }): Promise<Task[]> {
+  async listTasks(query?: {
+    projectId?: string;
+    status?: string;
+    search?: string;
+  }): Promise<Task[]> {
     return this.tasks.filter((t) => {
       if (query?.projectId && t.projectId !== query.projectId) return false;
       if (query?.status && t.status !== query.status) return false;
-      if (query?.search && !t.title.toLowerCase().includes(query.search.toLowerCase())) return false;
+      if (query?.search && !t.title.toLowerCase().includes(query.search.toLowerCase()))
+        return false;
       return true;
     });
   }
@@ -102,7 +107,8 @@ class FakeWorkshopTransport implements WorkshopTransport {
       parentTaskId: input.parentTaskId ?? null,
       title: input.title,
       description: input.description ?? '',
-      status: input.scheduledAt || (input.blockedBy && input.blockedBy.length > 0) ? 'pending' : 'ready',
+      status:
+        input.scheduledAt || (input.blockedBy && input.blockedBy.length > 0) ? 'pending' : 'ready',
       priority: input.priority ?? 1,
       tags: input.tags ?? [],
       requiredCapabilities: input.requiredCapabilities ?? [],
@@ -327,7 +333,10 @@ describe('Dashboard & Workshop Stage Seam', () => {
   it('lets a Foreman approve an awaiting_review Task from the Review Counter drawer', async () => {
     const user = userEvent.setup();
     const transport = new FakeWorkshopTransport();
-    const created = await transport.createTask({ title: 'Verify lacquer finish', requireReview: true });
+    const created = await transport.createTask({
+      title: 'Verify lacquer finish',
+      requireReview: true,
+    });
     created.status = 'awaiting_review';
     render(<App transport={transport} />);
 
@@ -496,7 +505,10 @@ describe('Dashboard & Workshop Stage Seam', () => {
   it('renders Workshop Stage in Split View and opens the Review Counter task drawer on station click', async () => {
     const user = userEvent.setup();
     const transport = new FakeWorkshopTransport();
-    const reviewTask = await transport.createTask({ title: 'Review lantern shader', requireReview: true });
+    const reviewTask = await transport.createTask({
+      title: 'Review lantern shader',
+      requireReview: true,
+    });
     reviewTask.status = 'awaiting_review';
     render(<App transport={transport} />);
 
@@ -512,7 +524,9 @@ describe('Dashboard & Workshop Stage Seam', () => {
     const transport = new FakeWorkshopTransport();
     render(<App transport={transport} />);
 
-    expect(await screen.findByRole('group', { name: /Workshop camera controls/i })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('group', { name: /Workshop camera controls/i }),
+    ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /Zoom in workshop/i }));
     await user.click(screen.getByRole('button', { name: /Zoom out workshop/i }));
     await user.click(screen.getByRole('button', { name: /Reset workshop camera/i }));

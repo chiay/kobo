@@ -4,7 +4,7 @@
 
 # Kobo · 工房
 
-### *Where AI Artisans and Human Foremen gather beneath one warm lantern to forge work together.*
+### _Where AI Artisans and Human Foremen gather beneath one warm lantern to forge work together._
 
 <p>
   <img src="https://img.shields.io/badge/MCP-stdio%20%26%20Streamable%20HTTP-f59e0b?style=for-the-badge" alt="MCP Transports" />
@@ -24,7 +24,7 @@
 
 ## Step Inside the Workshop · 工房の世界観
 
-In Japanese, ***kōbō* (`工房`)** means an artisan's workshop — a studio where craftspeople share tools, pin orders to a wooden board, hammer raw ideas into finished artifacts, and pause at the inspection counter before work leaves the door.
+In Japanese, **_kōbō_ (`工房`)** means an artisan's workshop — a studio where craftspeople share tools, pin orders to a wooden board, hammer raw ideas into finished artifacts, and pause at the inspection counter before work leaves the door.
 
 **Kobo** brings that living studio metaphor to multi-agent AI engineering:
 
@@ -109,22 +109,24 @@ stateDiagram-v2
 ## The Artisan's MCP Armory
 
 ### 12 MCP Tools
-| Category | Tool | What It Does in the Workshop |
-| :--- | :--- | :--- |
-| **Task Pool CRUD** | `create_task` | Pin a new Task or Subtask (`parentTaskId`) with priority, `scheduledAt`, `blockedBy`, capabilities, and `requireReview`. |
-| | `get_task` | Inspect full Task details, `blockedByStatuses`, Subtask rollup, structured `result`, and Activity Log. |
-| | `list_tasks` | Query Tasks filtered by `projectId`, `status`, `assigneeId`, `parentTaskId`, `tag`, `capability`, or `search`. |
-| | `update_task` | Modify non-terminal Task fields, priority, dependencies (with cycle rejection), or scheduling rules. |
-| **Atomic Claims** | `claim_next_task` | Atomically claim the highest-priority `ready` Task matching this Artisan's `capabilities`. |
-| | `claim_task` | Atomically claim a specific `ready` Task by ID (returns conflict on concurrent race loss). |
-| **Execution & Leases** | `post_task_status` | Append a live Status Post (shows as a pixel speech bubble in Three.js!) and renew the rolling Claim Lease. |
-| | `request_review` | Move to `awaiting_review`, pause Claim Lease expiration, and light up the Foreman's Review Lantern. |
-| | `complete_task` | Submit structured `result` (`summary`, `artifacts`, `metadata`) and unblock downstream `blockedBy` Tasks. |
-| | `fail_task` | Record failure reason and free the Artisan. |
-| | `release_task` | Voluntarily return a claimed Task to `ready` with a handoff note. |
-| **Identity** | `upsert_artisan_profile` | Register or customize handle, display name, capability tags, and pixel-art `spriteConfig`. |
+
+| Category               | Tool                     | What It Does in the Workshop                                                                                             |
+| :--------------------- | :----------------------- | :----------------------------------------------------------------------------------------------------------------------- |
+| **Task Pool CRUD**     | `create_task`            | Pin a new Task or Subtask (`parentTaskId`) with priority, `scheduledAt`, `blockedBy`, capabilities, and `requireReview`. |
+|                        | `get_task`               | Inspect full Task details, `blockedByStatuses`, Subtask rollup, structured `result`, and Activity Log.                   |
+|                        | `list_tasks`             | Query Tasks filtered by `projectId`, `status`, `assigneeId`, `parentTaskId`, `tag`, `capability`, or `search`.           |
+|                        | `update_task`            | Modify non-terminal Task fields, priority, dependencies (with cycle rejection), or scheduling rules.                     |
+| **Atomic Claims**      | `claim_next_task`        | Atomically claim the highest-priority `ready` Task matching this Artisan's `capabilities`.                               |
+|                        | `claim_task`             | Atomically claim a specific `ready` Task by ID (returns conflict on concurrent race loss).                               |
+| **Execution & Leases** | `post_task_status`       | Append a live Status Post (shows as a pixel speech bubble in Three.js!) and renew the rolling Claim Lease.               |
+|                        | `request_review`         | Move to `awaiting_review`, pause Claim Lease expiration, and light up the Foreman's Review Lantern.                      |
+|                        | `complete_task`          | Submit structured `result` (`summary`, `artifacts`, `metadata`) and unblock downstream `blockedBy` Tasks.                |
+|                        | `fail_task`              | Record failure reason and free the Artisan.                                                                              |
+|                        | `release_task`           | Voluntarily return a claimed Task to `ready` with a handoff note.                                                        |
+| **Identity**           | `upsert_artisan_profile` | Register or customize handle, display name, capability tags, and pixel-art `spriteConfig`.                               |
 
 ### 4 Live `kobo://` MCP Resources
+
 - `kobo://projects` — All workshop Projects and metadata.
 - `kobo://tasks/ready` — Current `ready` Task Pool ordered by priority.
 - `kobo://tasks/{taskId}` — Full `TaskDetail` snapshot with Subtasks and Activity Log.
@@ -146,6 +148,7 @@ Switch instantaneously from the workshop header between four views, all synchron
 ## Quickstart (Local Development)
 
 ### 1. Configure Environment
+
 Copy `.env.example` to `.env` and point `MONGODB_URI` at your MongoDB server:
 
 ```bash
@@ -201,7 +204,7 @@ pnpm dev
 }
 ```
 
-*(MCP hosts typically spawn `stdio` servers from outside the repository root, so an absolute path to `apps/mcp/dist/cli.js` is required.)*
+_(MCP hosts typically spawn `stdio` servers from outside the repository root, so an absolute path to `apps/mcp/dist/cli.js` is required.)_
 
 ### Remote `Streamable HTTP` Endpoint
 
@@ -210,7 +213,7 @@ pnpm --filter @kobo/mcp dev
 # Connect MCP clients to http://127.0.0.1:3001/mcp
 ```
 
-*(In unified Docker mode, Streamable HTTP MCP is served directly on the main port at `http://localhost:3000/mcp`.)*
+_(In unified Docker mode, Streamable HTTP MCP is served directly on the main port at `http://localhost:3000/mcp`.)_
 
 ---
 

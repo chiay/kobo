@@ -214,7 +214,8 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
       if (statusFilter && t.status !== statusFilter) return false;
       if (searchText.trim()) {
         const q = searchText.trim().toLowerCase();
-        const hay = `${t.title} ${t.description} ${t.tags.join(' ')} ${t.requiredCapabilities.join(' ')}`.toLowerCase();
+        const hay =
+          `${t.title} ${t.description} ${t.tags.join(' ')} ${t.requiredCapabilities.join(' ')}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -428,7 +429,9 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                 aria-pressed={viewMode === 'split'}
                 onClick={() => setViewMode('split')}
                 className={`inline-flex flex-1 flex-col items-center justify-center gap-0.5 rounded-md px-2 py-1.5 md:flex-none md:flex-row md:gap-1 md:px-2.5 md:py-1 ${
-                  viewMode === 'split' ? 'bg-amber-600 font-semibold text-stone-950' : 'text-stone-300 hover:text-white'
+                  viewMode === 'split'
+                    ? 'bg-amber-600 font-semibold text-stone-950'
+                    : 'text-stone-300 hover:text-white'
                 }`}
               >
                 <Columns2 className="h-4 w-4 md:h-3.5 md:w-3.5" aria-hidden="true" />
@@ -439,7 +442,9 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                 aria-pressed={viewMode === 'stage'}
                 onClick={() => setViewMode('stage')}
                 className={`inline-flex flex-1 flex-col items-center justify-center gap-0.5 rounded-md px-2 py-1.5 md:flex-none md:flex-row md:gap-1 md:px-2.5 md:py-1 ${
-                  viewMode === 'stage' ? 'bg-amber-600 font-semibold text-stone-950' : 'text-stone-300 hover:text-white'
+                  viewMode === 'stage'
+                    ? 'bg-amber-600 font-semibold text-stone-950'
+                    : 'text-stone-300 hover:text-white'
                 }`}
               >
                 <Sparkles className="h-4 w-4 md:h-3.5 md:w-3.5" aria-hidden="true" />
@@ -450,7 +455,9 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                 aria-pressed={viewMode === 'kanban'}
                 onClick={() => setViewMode('kanban')}
                 className={`inline-flex flex-1 flex-col items-center justify-center gap-0.5 rounded-md px-2 py-1.5 md:flex-none md:flex-row md:gap-1 md:px-2.5 md:py-1 ${
-                  viewMode === 'kanban' ? 'bg-amber-600 font-semibold text-stone-950' : 'text-stone-300 hover:text-white'
+                  viewMode === 'kanban'
+                    ? 'bg-amber-600 font-semibold text-stone-950'
+                    : 'text-stone-300 hover:text-white'
                 }`}
               >
                 <LayoutGrid className="h-4 w-4 md:h-3.5 md:w-3.5" aria-hidden="true" />
@@ -461,7 +468,9 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                 aria-pressed={viewMode === 'table'}
                 onClick={() => setViewMode('table')}
                 className={`inline-flex flex-1 flex-col items-center justify-center gap-0.5 rounded-md px-2 py-1.5 md:flex-none md:flex-row md:gap-1 md:px-2.5 md:py-1 ${
-                  viewMode === 'table' ? 'bg-amber-600 font-semibold text-stone-950' : 'text-stone-300 hover:text-white'
+                  viewMode === 'table'
+                    ? 'bg-amber-600 font-semibold text-stone-950'
+                    : 'text-stone-300 hover:text-white'
                 }`}
               >
                 <Table2 className="h-4 w-4 md:h-3.5 md:w-3.5" aria-hidden="true" />
@@ -626,7 +635,11 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
         )}
       </main>
 
-      <ModalDialog open={createOpen} title={t('createTaskModal.title')} onClose={() => setCreateOpen(false)}>
+      <ModalDialog
+        open={createOpen}
+        title={t('createTaskModal.title')}
+        onClose={() => setCreateOpen(false)}
+      >
         <form onSubmit={handleCreateTask} className="space-y-4">
           <div className="flex flex-col gap-1">
             <label htmlFor="create-title" className="text-sm font-medium text-stone-300">

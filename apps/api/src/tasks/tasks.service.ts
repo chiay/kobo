@@ -75,7 +75,10 @@ export class TasksService {
       }
       if (visited.has(current)) continue;
       visited.add(current);
-      const doc = await this.taskModel.findById(current).select('blockedBy').catch(() => null);
+      const doc = await this.taskModel
+        .findById(current)
+        .select('blockedBy')
+        .catch(() => null);
       if (doc?.blockedBy?.length) {
         for (const dep of doc.blockedBy) {
           queue.push(dep);
@@ -98,7 +101,8 @@ export class TasksService {
     const data = parsed.data;
     const projectId = await this.projectsService.resolveProjectId(data.projectId);
     const scheduledAt = data.scheduledAt ? new Date(data.scheduledAt) : null;
-    const isScheduledFuture = scheduledAt !== null && scheduledAt.getTime() > this.clock.now().getTime();
+    const isScheduledFuture =
+      scheduledAt !== null && scheduledAt.getTime() > this.clock.now().getTime();
     const depsSatisfied = await this.schedulerService.areDependenciesSatisfied(data.blockedBy);
     const status = isScheduledFuture || !depsSatisfied ? 'pending' : 'ready';
 
@@ -164,10 +168,7 @@ export class TasksService {
       ];
     }
 
-    const docs = await this.taskModel
-      .find(filter)
-      .sort({ priority: -1, createdAt: 1 })
-      .exec();
+    const docs = await this.taskModel.find(filter).sort({ priority: -1, createdAt: 1 }).exec();
     return docs.map(toTaskDto);
   }
 
@@ -177,7 +178,10 @@ export class TasksService {
       this.taskModel.find({ parentTaskId: doc._id.toString() }).sort({ createdAt: 1 }).exec(),
       this.activityModel.find({ taskId: doc._id.toString() }).sort({ createdAt: 1 }).exec(),
       doc.blockedBy.length > 0
-        ? this.taskModel.find({ _id: { $in: doc.blockedBy } }).select('title status').exec()
+        ? this.taskModel
+            .find({ _id: { $in: doc.blockedBy } })
+            .select('title status')
+            .exec()
         : Promise.resolve([]),
     ]);
     const subtasks = subtaskDocs.map(toTaskDto);
@@ -224,7 +228,8 @@ export class TasksService {
     if (data.description !== undefined) doc.description = data.description;
     if (data.priority !== undefined) doc.priority = data.priority;
     if (data.tags !== undefined) doc.tags = data.tags;
-    if (data.requiredCapabilities !== undefined) doc.requiredCapabilities = data.requiredCapabilities;
+    if (data.requiredCapabilities !== undefined)
+      doc.requiredCapabilities = data.requiredCapabilities;
     if (data.blockedBy !== undefined) {
       await this.assertNoDependencyCycle(doc._id.toString(), data.blockedBy);
       doc.blockedBy = data.blockedBy;
@@ -239,11 +244,13 @@ export class TasksService {
       doc.scheduledAt = data.scheduledAt ? new Date(data.scheduledAt) : null;
     }
     if (data.requireReview !== undefined) doc.requireReview = data.requireReview;
-    if (data.leaseDurationSeconds !== undefined) doc.leaseDurationSeconds = data.leaseDurationSeconds;
+    if (data.leaseDurationSeconds !== undefined)
+      doc.leaseDurationSeconds = data.leaseDurationSeconds;
     if (data.maxRetries !== undefined) doc.maxRetries = data.maxRetries;
 
     if (doc.status === 'pending' || doc.status === 'ready') {
-      const isFuture = doc.scheduledAt !== null && doc.scheduledAt.getTime() > this.clock.now().getTime();
+      const isFuture =
+        doc.scheduledAt !== null && doc.scheduledAt.getTime() > this.clock.now().getTime();
       const depsOk = await this.schedulerService.areDependenciesSatisfied(doc.blockedBy);
       doc.status = isFuture || !depsOk ? 'pending' : 'ready';
     }
@@ -263,7 +270,10 @@ export class TasksService {
     assigneeId: string,
     actorType: 'artisan' | 'foreman',
   ): Promise<Task | null> {
-    const existing = await this.taskModel.findById(taskId).select('leaseDurationSeconds').catch(() => null);
+    const existing = await this.taskModel
+      .findById(taskId)
+      .select('leaseDurationSeconds')
+      .catch(() => null);
     if (!existing) return null;
 
     const leaseSeconds = existing.leaseDurationSeconds ?? 900;
@@ -308,7 +318,10 @@ export class TasksService {
       throw new BadRequestException(parsed.error.flatten());
     }
     const assigneeId = parsed.data.artisanId || fallbackActorId;
-    const exists = await this.taskModel.findById(taskId).select('_id status').catch(() => null);
+    const exists = await this.taskModel
+      .findById(taskId)
+      .select('_id status')
+      .catch(() => null);
     if (!exists) {
       throw new NotFoundException(`Task "${taskId}" not found`);
     }
@@ -428,7 +441,9 @@ export class TasksService {
       throw new NotFoundException(`Task "${taskId}" not found`);
     }
     if (doc.status !== 'in_progress') {
-      throw new BadRequestException(`Only in_progress tasks can be released (current: ${doc.status})`);
+      throw new BadRequestException(
+        `Only in_progress tasks can be released (current: ${doc.status})`,
+      );
     }
     const prevAssignee = doc.assigneeId;
     doc.status = 'ready';
@@ -466,7 +481,9 @@ export class TasksService {
       throw new NotFoundException(`Task "${taskId}" not found`);
     }
     if (doc.status !== 'in_progress') {
-      throw new BadRequestException(`Only in_progress tasks can be completed (current: ${doc.status})`);
+      throw new BadRequestException(
+        `Only in_progress tasks can be completed (current: ${doc.status})`,
+      );
     }
 
     const prevAssignee = doc.assigneeId;
@@ -653,7 +670,9 @@ export class TasksService {
       throw new NotFoundException(`Task "${taskId}" not found`);
     }
     if (doc.status !== 'in_progress') {
-      throw new BadRequestException(`Only in_progress tasks can be marked failed (current: ${doc.status})`);
+      throw new BadRequestException(
+        `Only in_progress tasks can be marked failed (current: ${doc.status})`,
+      );
     }
     const prevAssignee = doc.assigneeId;
     doc.status = 'failed';
@@ -718,7 +737,9 @@ export class TasksService {
       throw new NotFoundException(`Task "${taskId}" not found`);
     }
     if (doc.status !== 'failed' && doc.status !== 'cancelled') {
-      throw new BadRequestException(`Only failed or cancelled tasks can be re-queued (current: ${doc.status})`);
+      throw new BadRequestException(
+        `Only failed or cancelled tasks can be re-queued (current: ${doc.status})`,
+      );
     }
     const prevStatus = doc.status;
     doc.status = 'ready';

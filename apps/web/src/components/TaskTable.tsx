@@ -90,12 +90,7 @@ export function TaskTable({ tasks, onSelectTask }: TaskTableProps) {
       <div role="status" className="visually-hidden">
         {announcement}
       </div>
-      <div
-        tabIndex={0}
-        role="region"
-        aria-labelledby={captionId}
-        className="table-wrapper"
-      >
+      <div tabIndex={0} role="region" aria-labelledby={captionId} className="table-wrapper">
         <table className="kobo-table text-sm" style={tableLabelStyle}>
           <caption id={captionId} className="visually-hidden">
             {t('table.caption')}
@@ -139,10 +134,7 @@ export function TaskTable({ tasks, onSelectTask }: TaskTableProps) {
               sortedTasks.map((task) => {
                 const hasBadges = task.requiredCapabilities.length > 0 || task.tags.length > 0;
                 return (
-                  <tr
-                    key={task.id}
-                    className="transition-colors hover:bg-stone-800/40"
-                  >
+                  <tr key={task.id} className="transition-colors hover:bg-stone-800/40">
                     <th
                       scope="row"
                       className="px-4 py-3 align-middle text-left font-medium text-stone-100"

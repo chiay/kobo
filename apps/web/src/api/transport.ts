@@ -118,17 +118,14 @@ export class AxiosSseWorkshopTransport implements WorkshopTransport {
   }
 
   async revokeArtisanApiKey(id: string): Promise<Artisan> {
-    const { data } = await this.http.delete<Artisan>(
-      `/artisans/${encodeURIComponent(id)}/api-key`,
-    );
+    const { data } = await this.http.delete<Artisan>(`/artisans/${encodeURIComponent(id)}/api-key`);
     return data;
   }
 
   async assignTask(taskId: string, assigneeId: string): Promise<Task> {
-    const { data } = await this.http.post<Task>(
-      `/tasks/${encodeURIComponent(taskId)}/assign`,
-      { assigneeId },
-    );
+    const { data } = await this.http.post<Task>(`/tasks/${encodeURIComponent(taskId)}/assign`, {
+      assigneeId,
+    });
     return data;
   }
 
@@ -150,7 +147,10 @@ export class AxiosSseWorkshopTransport implements WorkshopTransport {
     return data;
   }
 
-  async addWebhook(projectId: string, input: WebhookSubscriptionInput): Promise<WebhookSubscription> {
+  async addWebhook(
+    projectId: string,
+    input: WebhookSubscriptionInput,
+  ): Promise<WebhookSubscription> {
     const { data } = await this.http.post<WebhookSubscription>(
       `/projects/${encodeURIComponent(projectId)}/webhooks`,
       input,

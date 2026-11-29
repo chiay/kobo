@@ -22,12 +22,12 @@ for (const envPath of [
 
 async function main() {
   const args = process.argv.slice(2);
-  const useHttp =
-    args.includes('--http') ||
-    process.env.MCP_TRANSPORT?.toLowerCase() === 'http';
+  const useHttp = args.includes('--http') || process.env.MCP_TRANSPORT?.toLowerCase() === 'http';
 
   const apiUrl = process.env.KOBO_API_URL || 'http://127.0.0.1:3000/api';
-  const agentHandle = process.env.KOBO_AGENT_HANDLE || process.env.KOBO_AGENT_NAME?.toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
+  const agentHandle =
+    process.env.KOBO_AGENT_HANDLE ||
+    process.env.KOBO_AGENT_NAME?.toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
   const agentName = process.env.KOBO_AGENT_NAME || agentHandle || 'kobo-artisan';
   const capabilities = (process.env.KOBO_AGENT_CAPABILITIES || '')
     .split(',')
@@ -45,7 +45,9 @@ async function main() {
       apiKey,
     });
     app.listen(port, () => {
-      console.error(`Kobo MCP Streamable HTTP server listening on http://127.0.0.1:${port}/mcp -> ${apiUrl}`);
+      console.error(
+        `Kobo MCP Streamable HTTP server listening on http://127.0.0.1:${port}/mcp -> ${apiUrl}`,
+      );
     });
     return;
   }

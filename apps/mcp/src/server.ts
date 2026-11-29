@@ -136,11 +136,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
     },
     async ({ taskId, summary, artifacts, metadata, actorId }) =>
       runTool(() =>
-        api.completeTask(
-          taskId,
-          { summary, artifacts, metadata },
-          actorId || options.agentHandle,
-        ),
+        api.completeTask(taskId, { summary, artifacts, metadata }, actorId || options.agentHandle),
       ),
   );
 
@@ -181,7 +177,8 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       runTool(() =>
         api.registerArtisan({
           handle: args.handle || options.agentHandle || 'kobo-artisan',
-          name: args.name || options.agentName || args.handle || options.agentHandle || 'Kobo Artisan',
+          name:
+            args.name || options.agentName || args.handle || options.agentHandle || 'Kobo Artisan',
           capabilities: args.capabilities ?? options.capabilities ?? [],
           spriteConfig: args.spriteConfig,
         }),

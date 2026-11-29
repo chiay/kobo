@@ -31,16 +31,11 @@ export class WebhooksService {
     void this.dispatchForProject(event.projectId, event).catch(() => {});
   }
 
-  private async dispatchForProject(
-    projectId: string,
-    event: InternalWorkshopEvent,
-  ): Promise<void> {
+  private async dispatchForProject(projectId: string, event: InternalWorkshopEvent): Promise<void> {
     const project = await this.projectsService.getProjectByIdOrSlug(projectId).catch(() => null);
     if (!project || !project.webhooks.length) return;
 
-    const matching = project.webhooks.filter(
-      (wh) => wh.enabled && wh.events.includes(event.type),
-    );
+    const matching = project.webhooks.filter((wh) => wh.enabled && wh.events.includes(event.type));
     if (!matching.length) return;
 
     const envelope: WorkshopEventEnvelope = {

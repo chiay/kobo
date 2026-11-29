@@ -83,16 +83,18 @@ export class KoboApiClient {
     return data;
   }
 
-  async claimNextTask(payload: { projectId?: string; artisanId?: string }): Promise<{ task: Task | null }> {
+  async claimNextTask(payload: {
+    projectId?: string;
+    artisanId?: string;
+  }): Promise<{ task: Task | null }> {
     const { data } = await this.http.post<{ task: Task | null }>('/tasks/claim-next', payload);
     return data;
   }
 
   async claimTask(taskId: string, artisanId?: string): Promise<Task> {
-    const { data } = await this.http.post<Task>(
-      `/tasks/${encodeURIComponent(taskId)}/claim`,
-      { artisanId },
-    );
+    const { data } = await this.http.post<Task>(`/tasks/${encodeURIComponent(taskId)}/claim`, {
+      artisanId,
+    });
     return data;
   }
 
@@ -113,26 +115,26 @@ export class KoboApiClient {
   }
 
   async completeTask(taskId: string, result: TaskResult, actorId?: string): Promise<Task> {
-    const { data } = await this.http.post<Task>(
-      `/tasks/${encodeURIComponent(taskId)}/complete`,
-      { result, actorId },
-    );
+    const { data } = await this.http.post<Task>(`/tasks/${encodeURIComponent(taskId)}/complete`, {
+      result,
+      actorId,
+    });
     return data;
   }
 
   async failTask(taskId: string, reason: string, actorId?: string): Promise<Task> {
-    const { data } = await this.http.post<Task>(
-      `/tasks/${encodeURIComponent(taskId)}/fail`,
-      { reason, actorId },
-    );
+    const { data } = await this.http.post<Task>(`/tasks/${encodeURIComponent(taskId)}/fail`, {
+      reason,
+      actorId,
+    });
     return data;
   }
 
   async releaseTask(taskId: string, note: string, actorId?: string): Promise<Task> {
-    const { data } = await this.http.post<Task>(
-      `/tasks/${encodeURIComponent(taskId)}/release`,
-      { note, actorId },
-    );
+    const { data } = await this.http.post<Task>(`/tasks/${encodeURIComponent(taskId)}/release`, {
+      note,
+      actorId,
+    });
     return data;
   }
 }

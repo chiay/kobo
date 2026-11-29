@@ -1,13 +1,4 @@
-import {
-  Body,
-  Controller,
-  Delete,
-  Get,
-  Inject,
-  Param,
-  Patch,
-  Post,
-} from '@nestjs/common';
+import { Body, Controller, Delete, Get, Inject, Param, Patch, Post } from '@nestjs/common';
 import type { RegisterArtisanInput, UpdateArtisanInput } from '@kobo/shared';
 import { ArtisansService } from './artisans.service';
 import { ForemanOnly } from './kobo-auth.guard';

@@ -1,24 +1,21 @@
 import { z } from 'zod';
-import {
-  SPRITE_ARCHETYPES,
-  TASK_STATUSES,
-  WORKSHOP_EVENT_TYPES,
-} from './domain.js';
+import { SPRITE_ARCHETYPES, TASK_STATUSES, WORKSHOP_EVENT_TYPES } from './domain.js';
 
 export const TaskStatusSchema = z.enum(TASK_STATUSES);
-export const TaskPrioritySchema = z.union([
-  z.literal(0),
-  z.literal(1),
-  z.literal(2),
-  z.literal(3),
-]);
+export const TaskPrioritySchema = z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]);
 export const SpriteArchetypeSchema = z.enum(SPRITE_ARCHETYPES);
 export const WorkshopEventTypeSchema = z.enum(WORKSHOP_EVENT_TYPES);
 
 export const SpriteConfigSchema = z.object({
   archetype: SpriteArchetypeSchema.default('blacksmith'),
-  primaryColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#c2410c'),
-  accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#fbbf24'),
+  primaryColor: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/)
+    .default('#c2410c'),
+  accentColor: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/)
+    .default('#fbbf24'),
 });
 
 export const WebhookSubscriptionInputSchema = z.object({

@@ -124,7 +124,10 @@ export class ProjectsService implements OnModuleInit {
     return toProjectDto(doc);
   }
 
-  async addWebhook(projectIdOrSlug: string, raw: WebhookSubscriptionInput): Promise<WebhookSubscription> {
+  async addWebhook(
+    projectIdOrSlug: string,
+    raw: WebhookSubscriptionInput,
+  ): Promise<WebhookSubscription> {
     const parsed = WebhookSubscriptionInputSchema.safeParse(raw);
     if (!parsed.success) {
       throw new BadRequestException(parsed.error.flatten());

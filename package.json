@@ -8,7 +8,13 @@
     "typecheck": "pnpm --filter @kobo/shared build && pnpm -r typecheck",
     "test": "pnpm --filter @kobo/shared build && pnpm test:system && pnpm --filter @kobo/web test",
     "test:system": "vitest run --config vitest.system.config.ts",
-    "dev": "pnpm --filter @kobo/shared build && pnpm --filter @kobo/mcp build && concurrently -n api,mcp,web \"pnpm --filter @kobo/api dev\" \"pnpm --filter @kobo/mcp dev\" \"pnpm --filter @kobo/web dev\""
+    "dev": "pnpm --filter @kobo/shared build && pnpm --filter @kobo/mcp build && concurrently -n api,mcp,web \"pnpm --filter @kobo/api dev\" \"pnpm --filter @kobo/mcp dev\" \"pnpm --filter @kobo/web dev\"",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "prepare": "husky"
+  },
+  "lint-staged": {
+    "*.{ts,tsx,js,mjs,cjs,json,css,html,md,yml,yaml}": "prettier --check"
   },
   "devDependencies": {
     "@kobo/mcp": "workspace:*",
@@ -22,7 +28,10 @@
     "axios": "^1.9.0",
     "concurrently": "^9.1.2",
     "dotenv": "^16.5.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.6.3",
     "mongoose": "^8.14.0",
+    "prettier": "^3.10.1",
     "reflect-metadata": "^0.2.2",
     "tsup": "^8.4.0",
     "tsx": "^4.19.3",

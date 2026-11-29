@@ -23,12 +23,7 @@ export const TASK_PRIORITY_LABELS: Record<TaskPriority, string> = {
 export const ARTISAN_PRESENCES = ['idle', 'working', 'offline'] as const;
 export type ArtisanPresence = (typeof ARTISAN_PRESENCES)[number];
 
-export const SPRITE_ARCHETYPES = [
-  'blacksmith',
-  'scribe',
-  'carpenter',
-  'alchemist',
-] as const;
+export const SPRITE_ARCHETYPES = ['blacksmith', 'scribe', 'carpenter', 'alchemist'] as const;
 export type SpriteArchetype = (typeof SPRITE_ARCHETYPES)[number];
 
 export const WORKSHOP_STATIONS = [

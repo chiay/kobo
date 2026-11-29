@@ -1,4 +1,4 @@
-@import "tailwindcss";
+@import 'tailwindcss';
 
 @layer base {
   :root {
@@ -25,13 +25,13 @@
   }
 
   :where(
-      button,
-      select,
-      textarea,
-      input:not([type="checkbox"], [type="radio"]),
-      [role="button"],
-      label:has(input[type="checkbox"], input[type="radio"])
-    ) {
+    button,
+    select,
+    textarea,
+    input:not([type='checkbox'], [type='radio']),
+    [role='button'],
+    label:has(input[type='checkbox'], input[type='radio'])
+  ) {
     min-block-size: var(--target-size);
     min-inline-size: var(--target-size);
   }
@@ -161,23 +161,23 @@
   }
 
   .kobo-table tbody td:nth-child(2)::before {
-    content: var(--label-2, "Status") ": ";
+    content: var(--label-2, 'Status') ': ';
   }
 
   .kobo-table tbody td:nth-child(3)::before {
-    content: var(--label-3, "Priority") ": ";
+    content: var(--label-3, 'Priority') ': ';
   }
 
   .kobo-table tbody td:nth-child(4)::before {
-    content: var(--label-4, "Specs") ": ";
+    content: var(--label-4, 'Specs') ': ';
   }
 
   .kobo-table tbody td:nth-child(5)::before {
-    content: var(--label-5, "Assignee") ": ";
+    content: var(--label-5, 'Assignee') ': ';
   }
 
   .kobo-table tbody td:nth-child(6)::before {
-    content: var(--label-6, "Updated") ": ";
+    content: var(--label-6, 'Updated') ': ';
   }
 
   .kobo-table tbody td[colspan]::before {

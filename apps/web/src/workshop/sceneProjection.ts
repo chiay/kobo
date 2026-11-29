@@ -1,12 +1,7 @@
 import type { Artisan, SpriteConfig, Task, WorkshopStation } from '@kobo/shared';
 
 export type ArtisanAnimationState =
-  | 'idle'
-  | 'walking'
-  | 'crafting'
-  | 'waiting_review'
-  | 'celebrating'
-  | 'offline';
+  'idle' | 'walking' | 'crafting' | 'waiting_review' | 'celebrating' | 'offline';
 
 export interface StatusBubbleRecord {
   artisanHandle: string;
@@ -51,7 +46,10 @@ export interface WorkshopSceneProjection {
   reviewLanternLit: boolean;
 }
 
-export const STATION_COORDS: Record<WorkshopStation, { x: number; z: number; label: string; jp: string }> = {
+export const STATION_COORDS: Record<
+  WorkshopStation,
+  { x: number; z: number; label: string; jp: string }
+> = {
   scroll_board: { x: -4.2, z: -1.8, label: 'Scroll Board', jp: '依頼板' },
   workbenches: { x: 0, z: -0.4, label: 'Workbenches', jp: '作業台' },
   review_counter: { x: 4.2, z: -1.6, label: 'Review Counter', jp: '検品台' },
