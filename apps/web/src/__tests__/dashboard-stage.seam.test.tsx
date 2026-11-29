@@ -134,6 +134,48 @@ class FakeWorkshopTransport implements WorkshopTransport {
     return [...this.artisans];
   }
 
+  async registerArtisan(input: {
+    handle: string;
+    name: string;
+    capabilities?: string[];
+    spriteConfig?: Artisan['spriteConfig'];
+  }): Promise<Artisan> {
+    const now = new Date().toISOString();
+    const artisan: Artisan = {
+      id: `art-${this.artisans.length + 1}`,
+      handle: input.handle,
+      name: input.name,
+      capabilities: input.capabilities ?? [],
+      spriteConfig: input.spriteConfig ?? {
+        archetype: 'blacksmith',
+        primaryColor: '#c2410c',
+        accentColor: '#fbbf24',
+      },
+      presenceStatus: 'idle',
+      currentTaskId: null,
+      hasApiKey: false,
+      lastSeenAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.artisans.push(artisan);
+    return artisan;
+  }
+
+  async rotateArtisanApiKey(id: string): Promise<{ apiKey: string; artisan: Artisan }> {
+    const art = this.artisans.find((a) => a.id === id);
+    if (!art) throw new Error('Artisan not found');
+    art.hasApiKey = true;
+    return { apiKey: 'kobo_test_key_123456', artisan: { ...art } };
+  }
+
+  async revokeArtisanApiKey(id: string): Promise<Artisan> {
+    const art = this.artisans.find((a) => a.id === id);
+    if (!art) throw new Error('Artisan not found');
+    art.hasApiKey = false;
+    return { ...art };
+  }
+
   subscribeEvents(
     _projectId: string | null,
     onEvent: (event: WorkshopEventEnvelope) => void,
@@ -201,5 +243,21 @@ describe('Dashboard & Workshop Stage Seam', () => {
     const projectSelect = screen.getByLabelText(/Active Project/i);
     await user.selectOptions(projectSelect, 'proj-2');
     expect(await screen.findByText(/No tasks match/i)).toBeInTheDocument();
+  });
+
+  it('lets a Foreman register an Artisan and issue/revoke an API key', async () => {
+    const user = userEvent.setup();
+    const transport = new FakeWorkshopTransport();
+    render(<App transport={transport} />);
+
+    await user.click(await screen.findByRole('button', { name: /Artisans \(0\)/i }));
+    await user.type(screen.getByLabelText(/Handle/i), 'scribe-1');
+    await user.type(screen.getByLabelText(/Display Name/i), 'Scribe One');
+    await user.type(screen.getByLabelText(/Capabilities \(CSV\)/i), 'docs, review');
+    await user.click(screen.getByRole('button', { name: /Save Artisan/i }));
+
+    expect(await screen.findByText('Scribe One')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Issue Key/i }));
+    expect(await screen.findByText(/kobo_test_key_123456/i)).toBeInTheDocument();
   });
 });

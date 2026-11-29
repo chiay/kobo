@@ -1,0 +1,98 @@
+import {
+  CanActivate,
+  ExecutionContext,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  SetMetadata,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import type { Request } from 'express';
+import { ArtisansService } from './artisans.service';
+
+export const FOREMAN_ONLY_KEY = 'kobo:foreman_only';
+export const ForemanOnly = () => SetMetadata(FOREMAN_ONLY_KEY, true);
+
+export interface KoboAuthenticatedRequest extends Request {
+  koboActor?: {
+    actorType: 'artisan' | 'foreman';
+    actorId: string;
+    artisanHandle?: string;
+  };
+}
+
+@Injectable()
+export class KoboAuthGuard implements CanActivate {
+  constructor(
+    @Inject(ArtisansService)
+    private readonly artisansService: ArtisansService,
+    @Inject(Reflector)
+    private readonly reflector: Reflector,
+  ) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const req = context.switchToHttp().getRequest<KoboAuthenticatedRequest>();
+    const path = req.path || '';
+    if (path.endsWith('/health') || path === '/api/health') {
+      return true;
+    }
+
+    const authHeader = req.header('authorization') || '';
+    const bearer = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : null;
+    const adminHeader = req.header('x-kobo-admin-token')?.trim() || null;
+    const handleHeader = req.header('x-kobo-artisan-handle')?.trim() || null;
+    const expectedAdminToken = process.env.KOBO_ADMIN_TOKEN || 'kobo-admin-dev';
+    const requireAuth = process.env.KOBO_REQUIRE_AUTH === 'true';
+    const foremanOnly = this.reflector.getAllAndOverride<boolean>(FOREMAN_ONLY_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+
+    // Check admin token first
+    if (
+      (adminHeader && adminHeader === expectedAdminToken) ||
+      (bearer && !bearer.startsWith('kobo_') && bearer === expectedAdminToken)
+    ) {
+      req.koboActor = { actorType: 'foreman', actorId: 'foreman' };
+      return true;
+    }
+
+    // Check Artisan API key if provided
+    if (bearer && bearer.startsWith('kobo_')) {
+      const artisan = await this.artisansService.findByApiKey(bearer);
+      if (!artisan) {
+        throw new UnauthorizedException('Invalid or revoked Artisan API key');
+      }
+      req.koboActor = {
+        actorType: 'artisan',
+        actorId: artisan.handle,
+        artisanHandle: artisan.handle,
+      };
+      if (requireAuth && foremanOnly) {
+        throw new ForbiddenException('Foreman credentials required for this operation');
+      }
+      return true;
+    }
+
+    if (requireAuth) {
+      throw new UnauthorizedException(
+        'Authentication required (provide Bearer kobo_... API key or X-Kobo-Admin-Token)',
+      );
+    }
+
+    // Open local mode
+    if (handleHeader) {
+      req.koboActor = {
+        actorType: 'artisan',
+        actorId: handleHeader,
+        artisanHandle: handleHeader,
+      };
+    } else {
+      req.koboActor = { actorType: 'foreman', actorId: 'foreman' };
+    }
+    return true;
+  }
+}

@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { MongooseModule } from '@nestjs/mongoose';
 import { HttpModule } from '@nestjs/axios';
 import { EventEmitterModule } from '@nestjs/event-emitter';
@@ -6,6 +7,10 @@ import { CLOCK_TOKEN, SystemClock, type Clock } from './clock';
 import { ProjectModel, ProjectSchema } from './projects/project.schema';
 import { ProjectsService } from './projects/projects.service';
 import { ProjectsController } from './projects/projects.controller';
+import { ArtisanModel, ArtisanSchema } from './artisans/artisan.schema';
+import { ArtisansService } from './artisans/artisans.service';
+import { ArtisansController } from './artisans/artisans.controller';
+import { KoboAuthGuard } from './artisans/kobo-auth.guard';
 import { TaskModel, TaskSchema } from './tasks/task.schema';
 import { TaskActivityModel, TaskActivitySchema } from './tasks/task-activity.schema';
 import { TasksService } from './tasks/tasks.service';
@@ -37,17 +42,20 @@ function buildMongooseOptions() {
     }),
     MongooseModule.forFeature([
       { name: ProjectModel.name, schema: ProjectSchema },
+      { name: ArtisanModel.name, schema: ArtisanSchema },
       { name: TaskModel.name, schema: TaskSchema },
       { name: TaskActivityModel.name, schema: TaskActivitySchema },
     ]),
   ],
-  controllers: [ProjectsController, TasksController],
+  controllers: [ProjectsController, ArtisansController, TasksController],
   providers: [
     { provide: CLOCK_TOKEN, useClass: SystemClock },
+    { provide: APP_GUARD, useClass: KoboAuthGuard },
     ProjectsService,
+    ArtisansService,
     TasksService,
     WorkshopSchedulerService,
   ],
-  exports: [ProjectsService, TasksService, WorkshopSchedulerService],
+  exports: [ProjectsService, ArtisansService, TasksService, WorkshopSchedulerService],
 })
 export class AppModule {}

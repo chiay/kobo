@@ -3,14 +3,16 @@ import {
   TASK_PRIORITIES,
   TASK_PRIORITY_LABELS,
   TASK_STATUSES,
+  type Artisan,
   type Project,
   type Task,
   type TaskDetail,
   type TaskPriority,
   type TaskStatus,
 } from '@kobo/shared';
-import { Hammer, Plus, Search } from 'lucide-react';
+import { Hammer, Plus, Search, Users } from 'lucide-react';
 import { AxiosSseWorkshopTransport, type WorkshopTransport } from './api/transport';
+import { ArtisansModal } from './components/ArtisansModal';
 import { ModalDialog } from './components/ModalDialog';
 import { TaskTable } from './components/TaskTable';
 
@@ -31,6 +33,8 @@ export function App({ transport = defaultTransport }: AppProps) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [artisans, setArtisans] = useState<Artisan[]>([]);
+  const [artisansModalOpen, setArtisansModalOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState<TaskStatus | ''>('');
   const [searchText, setSearchText] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -68,8 +72,12 @@ export function App({ transport = defaultTransport }: AppProps) {
         if (resolvedId && resolvedId !== activeProjectId) {
           setActiveProjectId(resolvedId);
         }
-        const taskList = await transport.listTasks(resolvedId ? { projectId: resolvedId } : {});
+        const [taskList, artisanList] = await Promise.all([
+          transport.listTasks(resolvedId ? { projectId: resolvedId } : {}),
+          transport.listArtisans(),
+        ]);
         setTasks(taskList);
+        setArtisans(artisanList);
       } catch (err) {
         setErrorMessage(err instanceof Error ? err.message : 'Failed to load workshop');
       }
@@ -239,6 +247,15 @@ export function App({ transport = defaultTransport }: AppProps) {
                 + Project
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setArtisansModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 px-3 py-2 text-sm text-stone-200 hover:bg-stone-800"
+            >
+              <Users className="h-4 w-4 text-amber-400" aria-hidden="true" />
+              Artisans ({artisans.length})
+            </button>
 
             <button
               type="button"
@@ -620,6 +637,31 @@ export function App({ transport = defaultTransport }: AppProps) {
           </div>
         )}
       </ModalDialog>
+      <ArtisansModal
+        open={artisansModalOpen}
+        artisans={artisans}
+        onClose={() => setArtisansModalOpen(false)}
+        onCreateArtisan={async (input) => {
+          if (!transport.registerArtisan) return;
+          const saved = await transport.registerArtisan(input);
+          setArtisans((prev) => {
+            const exists = prev.some((a) => a.id === saved.id);
+            return exists ? prev.map((a) => (a.id === saved.id ? saved : a)) : [...prev, saved];
+          });
+        }}
+        onRotateKey={async (id) => {
+          if (!transport.rotateArtisanApiKey) return null;
+          const res = await transport.rotateArtisanApiKey(id);
+          setArtisans((prev) => prev.map((a) => (a.id === res.artisan.id ? res.artisan : a)));
+          return res.apiKey;
+        }}
+        onRevokeKey={async (id) => {
+          if (!transport.revokeArtisanApiKey) return;
+          const updated = await transport.revokeArtisanApiKey(id);
+          setArtisans((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+        }}
+      />
+
       <ModalDialog
         open={projectModalOpen}
         title="Create Workshop Project"

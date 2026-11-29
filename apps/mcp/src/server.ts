@@ -1,6 +1,6 @@
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { TASK_STATUSES } from '@kobo/shared';
+import { SPRITE_ARCHETYPES, TASK_STATUSES } from '@kobo/shared';
 import { KoboApiClient, formatAxiosError } from './api-client.js';
 
 export interface KoboMcpServerOptions {
@@ -128,6 +128,36 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
     },
   );
 
+  server.tool(
+    'upsert_artisan_profile',
+    'Register or update this Artisan profile (handle, display name, capability tags, and pixel-art sprite config) in Kobo.',
+    {
+      handle: z.string().min(1).optional(),
+      name: z.string().min(1).optional(),
+      capabilities: z.array(z.string()).optional(),
+      spriteConfig: z
+        .object({
+          archetype: z.enum(SPRITE_ARCHETYPES),
+          primaryColor: z.string(),
+          accentColor: z.string(),
+        })
+        .optional(),
+    },
+    async (args) => {
+      try {
+        const artisan = await api.registerArtisan({
+          handle: args.handle || options.agentHandle || 'kobo-artisan',
+          name: args.name || options.agentName || args.handle || options.agentHandle || 'Kobo Artisan',
+          capabilities: args.capabilities ?? options.capabilities ?? [],
+          spriteConfig: args.spriteConfig,
+        });
+        return okResult(artisan);
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
   server.resource('kobo-projects', 'kobo://projects', async (uri) => {
     const projects = await api.listProjects();
     return {
@@ -171,6 +201,19 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       };
     },
   );
+
+  server.resource('kobo-artisans', 'kobo://artisans', async (uri) => {
+    const artisans = await api.listArtisans();
+    return {
+      contents: [
+        {
+          uri: uri.href,
+          mimeType: 'application/json',
+          text: JSON.stringify(artisans, null, 2),
+        },
+      ],
+    };
+  });
 
   return server;
 }

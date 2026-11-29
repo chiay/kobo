@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import dotenv from 'dotenv';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { KoboApiClient } from './api-client.js';
 import { createKoboMcpServer } from './server.js';
 import { createKoboMcpHttpApp } from './http.js';
 
@@ -46,6 +47,23 @@ async function main() {
   const transport = new StdioServerTransport();
   await server.connect(transport);
   console.error(`Kobo MCP stdio server connected -> ${apiUrl}`);
+
+  // Auto-register Artisan in local/open mode and maintain presence heartbeat
+  const resolvedHandle = agentHandle || 'kobo-artisan';
+  const apiClient = new KoboApiClient({ apiUrl, apiKey, agentHandle: resolvedHandle });
+  try {
+    const artisan = await apiClient.registerArtisan({
+      handle: resolvedHandle,
+      name: agentName,
+      capabilities,
+    });
+    const timer = setInterval(() => {
+      void apiClient.heartbeatArtisan(artisan.id).catch(() => {});
+    }, 25_000);
+    timer.unref();
+  } catch (err) {
+    console.error('Kobo MCP auto-registration skipped:', err instanceof Error ? err.message : err);
+  }
 }
 
 main().catch((err) => {

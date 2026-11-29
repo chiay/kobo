@@ -287,4 +287,83 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       expect(promoted.status).toBe('ready');
     });
   });
+
+  describe('Ticket 03: Artisan Registry, Presence & Optional API-Key Auth', () => {
+    it('upserts Artisan via MCP, reads kobo://artisans, tracks Clock staleness, and enforces API keys when enabled', async () => {
+      const regRes = await mcpClient.callTool({
+        name: 'upsert_artisan_profile',
+        arguments: {
+          handle: 'smith-alpha',
+          name: 'Smith Alpha',
+          capabilities: ['typescript', 'nestjs'],
+          spriteConfig: {
+            archetype: 'blacksmith',
+            primaryColor: '#b45309',
+            accentColor: '#fde68a',
+          },
+        },
+      });
+      expect(regRes.isError).toBeFalsy();
+      const registered = parseToolJson<{ id: string; handle: string; presenceStatus: string }>(
+        regRes as never,
+      );
+      expect(registered.handle).toBe('smith-alpha');
+      expect(registered.presenceStatus).toBe('idle');
+
+      // kobo://artisans resource reflects the registered Artisan
+      const artisansRes = await mcpClient.readResource({ uri: 'kobo://artisans' });
+      expect(artisansRes.contents[0]?.text).toContain('smith-alpha');
+
+      // Presence becomes offline after 61s without heartbeat
+      clock.advanceMs(61_000);
+      const staleList = await axios.get(`${apiUrl}/artisans`);
+      const staleArtisan = staleList.data.find((a: { handle: string }) => a.handle === 'smith-alpha');
+      expect(staleArtisan.presenceStatus).toBe('offline');
+
+      // Heartbeat brings Artisan back to idle
+      const hb = await axios.post(`${apiUrl}/artisans/${registered.id}/heartbeat`);
+      expect(hb.data.presenceStatus).toBe('idle');
+
+      // Rotate API key & test KOBO_REQUIRE_AUTH enforcement
+      const keyRes = await axios.post(`${apiUrl}/artisans/${registered.id}/api-key`);
+      const apiKey = keyRes.data.apiKey as string;
+      expect(apiKey).toMatch(/^kobo_/);
+
+      process.env.KOBO_REQUIRE_AUTH = 'true';
+      process.env.KOBO_ADMIN_TOKEN = 'secret-foreman-token';
+      try {
+        // Unauthenticated request rejected with 401
+        await expect(axios.get(`${apiUrl}/tasks`)).rejects.toMatchObject({
+          response: { status: 401 },
+        });
+
+        // Valid Artisan API key succeeds on task reads
+        const authedTasks = await axios.get(`${apiUrl}/tasks`, {
+          headers: { Authorization: `Bearer ${apiKey}` },
+        });
+        expect(authedTasks.status).toBe(200);
+
+        // Artisan API key rejected with 403 on Foreman-only mutation
+        await expect(
+          axios.delete(`${apiUrl}/artisans/${registered.id}/api-key`, {
+            headers: { Authorization: `Bearer ${apiKey}` },
+          }),
+        ).rejects.toMatchObject({ response: { status: 403 } });
+
+        // Revoke key using Foreman admin token
+        await axios.delete(`${apiUrl}/artisans/${registered.id}/api-key`, {
+          headers: { 'X-Kobo-Admin-Token': 'secret-foreman-token' },
+        });
+
+        // Revoked key is now rejected
+        await expect(
+          axios.get(`${apiUrl}/tasks`, {
+            headers: { Authorization: `Bearer ${apiKey}` },
+          }),
+        ).rejects.toMatchObject({ response: { status: 401 } });
+      } finally {
+        process.env.KOBO_REQUIRE_AUTH = 'false';
+      }
+    });
+  });
 });
