@@ -15,7 +15,6 @@ import {
 import {
   CheckCircle2,
   Columns2,
-  Hammer,
   LayoutGrid,
   Plus,
   Radio,
@@ -354,9 +353,12 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
       <header className="border-b border-stone-800 bg-stone-900/80 px-6 py-4 backdrop-blur">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-amber-500/40 bg-amber-950/60 text-amber-300">
-              <Hammer className="h-5 w-5" aria-hidden="true" />
-            </div>
+            <img
+              src="/kobo-logo.svg"
+              alt=""
+              aria-hidden="true"
+              className="h-10 w-10 rounded-lg border border-amber-500/40 shadow-md"
+            />
             <div>
               <h1 className="text-lg font-bold tracking-tight text-amber-100">
                 Kobo <span className="font-normal text-amber-400/80">工房</span>
