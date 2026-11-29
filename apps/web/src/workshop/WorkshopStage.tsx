@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { Minus, Plus, RotateCcw } from 'lucide-react';
 import type { WorkshopStation } from '@kobo/shared';
 import type { WorkshopSceneProjection } from './sceneProjection';
 import {
@@ -23,6 +24,9 @@ interface ArtisanMeshEntry {
   animState: string;
 }
 
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 2.2;
+
 export function WorkshopStage({
   projection,
   expanded = false,
@@ -36,6 +40,31 @@ export function WorkshopStage({
   const callbacksRef = useRef({ onSelectStation, onSelectArtisan });
   callbacksRef.current = { onSelectStation, onSelectArtisan };
 
+  const [zoom, setZoom] = useState(1);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+
+  const panRef = useRef({ x: 0, z: 0 });
+  const cameraSyncRef = useRef<(() => void) | null>(null);
+
+  const handleZoomIn = () => {
+    setZoom((prev) => Math.min(MAX_ZOOM, Number((prev + 0.3).toFixed(2))));
+  };
+
+  const handleZoomOut = () => {
+    setZoom((prev) => Math.max(MIN_ZOOM, Number((prev - 0.3).toFixed(2))));
+  };
+
+  const handleResetCamera = () => {
+    panRef.current = { x: 0, z: 0 };
+    setZoom(1);
+    cameraSyncRef.current?.();
+  };
+
+  useEffect(() => {
+    cameraSyncRef.current?.();
+  }, [zoom]);
+
   useEffect(() => {
     const container = mountRef.current;
     if (!container || typeof WebGLRenderingContext === 'undefined') return;
@@ -44,32 +73,50 @@ export function WorkshopStage({
     try {
       renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true });
     } catch {
-      // Headless jsdom or WebGL-less browsers gracefully use the interactive station/artisan overlay below
       return;
     }
 
-    const width = Math.max(container.clientWidth || 720, 320);
-    const height = Math.max(container.clientHeight || (expanded ? 460 : 280), 220);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(width, height);
+    renderer.domElement.style.display = 'block';
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    renderer.domElement.style.touchAction = 'none';
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color('#171310');
 
-    const aspect = width / height;
-    const frustum = 4.6;
-    const camera = new THREE.OrthographicCamera(
-      -frustum * aspect,
-      frustum * aspect,
-      frustum,
-      -frustum,
-      0.1,
-      50,
-    );
-    camera.position.set(0, 9.5, 9.5);
-    camera.lookAt(0, 0, 0);
+    const camera = new THREE.OrthographicCamera(-6.2, 6.2, 4.5, -4.5, 0.1, 50);
+
+    const syncCameraAndSize = () => {
+      if (!renderer || !container) return;
+      const width = Math.max(container.clientWidth || 320, 260);
+      const height = Math.max(container.clientHeight || (expanded ? 380 : 230), 180);
+      const aspect = width / height;
+      const minHalfWidth = 6.2;
+      const baseHalfHeight = 4.5;
+      const currentZoom = zoomRef.current;
+      const halfWidth = Math.max(baseHalfHeight * aspect, minHalfWidth) / currentZoom;
+      const halfHeight = halfWidth / aspect;
+
+      camera.left = -halfWidth;
+      camera.right = halfWidth;
+      camera.top = halfHeight;
+      camera.bottom = -halfHeight;
+      camera.position.set(panRef.current.x, 9.5, 9.5 + panRef.current.z);
+      camera.lookAt(panRef.current.x, 0, panRef.current.z);
+      camera.updateProjectionMatrix();
+      renderer.setSize(width, height, false);
+    };
+
+    cameraSyncRef.current = syncCameraAndSize;
+    syncCameraAndSize();
+
+    const resizeObserver = new ResizeObserver(() => {
+      syncCameraAndSize();
+    });
+    resizeObserver.observe(container);
 
     // Warm Japanese workshop lighting
     const ambient = new THREE.AmbientLight('#f5e6d3', 1.1);
@@ -109,7 +156,7 @@ export function WorkshopStage({
     disposableGeos.push(boardGeo);
     disposableMats.push(boardMat);
 
-    // 2. Workbenches (2 timber benches)
+    // 2. Workbenches
     const benchGeo = new THREE.BoxGeometry(1.5, 0.7, 0.9);
     const benchMat = new THREE.MeshStandardMaterial({ color: '#78350f', roughness: 0.85 });
     disposableGeos.push(benchGeo);
@@ -156,7 +203,7 @@ export function WorkshopStage({
     disposableGeos.push(shelfGeo);
     disposableMats.push(shelfMat);
 
-    // Forge spark particles above workbenches
+    // Forge spark particles
     const sparkCount = 16;
     const sparkPositions = new Float32Array(sparkCount * 3);
     for (let i = 0; i < sparkCount; i++) {
@@ -173,11 +220,50 @@ export function WorkshopStage({
     disposableMats.push(sparkMat);
 
     const artisanMeshes = new Map<string, ArtisanMeshEntry>();
-
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
+
+    // Drag-to-pan vs tap-to-inspect
+    let dragging = false;
+    let startX = 0;
+    let startY = 0;
+    let lastX = 0;
+    let lastY = 0;
+    let movedDist = 0;
+
     const handlePointerDown = (event: PointerEvent) => {
-      if (!renderer) return;
+      dragging = true;
+      startX = event.clientX;
+      startY = event.clientY;
+      lastX = event.clientX;
+      lastY = event.clientY;
+      movedDist = 0;
+    };
+
+    const handlePointerMove = (event: PointerEvent) => {
+      if (!dragging || !renderer) return;
+      const dx = event.clientX - lastX;
+      const dy = event.clientY - lastY;
+      lastX = event.clientX;
+      lastY = event.clientY;
+      movedDist = Math.hypot(event.clientX - startX, event.clientY - startY);
+
+      if (movedDist > 4) {
+        const rect = renderer.domElement.getBoundingClientRect();
+        const worldPerPxX = (camera.right - camera.left) / Math.max(rect.width, 1);
+        const worldPerPxZ = (camera.top - camera.bottom) / Math.max(rect.height, 1);
+        panRef.current.x = Math.max(-3.5, Math.min(3.5, panRef.current.x - dx * worldPerPxX));
+        panRef.current.z = Math.max(-2.5, Math.min(2.5, panRef.current.z - dy * worldPerPxZ));
+        camera.position.set(panRef.current.x, 9.5, 9.5 + panRef.current.z);
+        camera.lookAt(panRef.current.x, 0, panRef.current.z);
+      }
+    };
+
+    const handlePointerUp = (event: PointerEvent) => {
+      if (!dragging || !renderer) return;
+      dragging = false;
+      if (movedDist >= 8) return;
+
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
@@ -200,7 +286,10 @@ export function WorkshopStage({
         callbacksRef.current.onSelectStation(station);
       }
     };
+
     renderer.domElement.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
 
     let rafId = 0;
     const clock = new THREE.Clock();
@@ -210,7 +299,6 @@ export function WorkshopStage({
       const elapsed = clock.getElapsedTime();
       const proj = projectionRef.current;
 
-      // Sync Artisan sprites
       const activeIds = new Set<string>();
       for (const art of proj.artisans) {
         activeIds.add(art.id);
@@ -237,7 +325,6 @@ export function WorkshopStage({
         entry.animState = art.animationState;
         entry.sprite.userData = { artisanId: art.id, activeTaskId: art.activeTaskId };
 
-        // Smooth walk interpolation
         entry.sprite.position.x += (entry.targetX - entry.sprite.position.x) * 0.08;
         entry.sprite.position.z += (entry.targetZ - entry.sprite.position.z) * 0.08;
         const moving =
@@ -265,7 +352,6 @@ export function WorkshopStage({
         }
       }
 
-      // Pulse Review Counter lantern when tasks await Foreman review
       if (proj.reviewLanternLit) {
         const pulse = 1.6 + Math.sin(elapsed * 5) * 0.7;
         reviewLanternLight.intensity = pulse;
@@ -275,7 +361,6 @@ export function WorkshopStage({
         lanternMat.emissiveIntensity = 0.15;
       }
 
-      // Animate crafting sparks when workbenches are active
       const hasCrafting = proj.stations.workbenches.count > 0;
       sparks.visible = hasCrafting;
       if (hasCrafting) {
@@ -294,7 +379,11 @@ export function WorkshopStage({
 
     return () => {
       cancelAnimationFrame(rafId);
+      resizeObserver.disconnect();
+      cameraSyncRef.current = null;
       renderer?.domElement.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
       for (const entry of artisanMeshes.values()) {
         (entry.sprite.material as THREE.SpriteMaterial).dispose();
         entry.textures[0].dispose();
@@ -314,7 +403,7 @@ export function WorkshopStage({
       aria-label="Kobo Pixel-Art Workshop Stage"
       className="overflow-hidden rounded-xl border border-stone-800 bg-stone-900/70 shadow-lg"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800 px-4 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800 px-3 py-2.5 sm:px-4">
         <div className="flex items-center gap-2">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-amber-200">
             Workshop Floor (工房)
@@ -326,19 +415,20 @@ export function WorkshopStage({
           )}
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex max-w-full gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible">
           {stationList.map((st) => (
             <button
               key={st.id}
               type="button"
               onClick={() => onSelectStation(st.id)}
-              className={`rounded-md border px-2 py-1 text-xs transition focus-visible:outline-2 focus-visible:outline-amber-400 ${
+              className={`shrink-0 rounded-md border px-2 py-1 text-xs transition focus-visible:outline-2 focus-visible:outline-amber-400 ${
                 st.id === 'review_counter' && st.lanternLit
                   ? 'border-amber-500 bg-amber-950/70 text-amber-200'
                   : 'border-stone-700 bg-stone-950/80 text-stone-300 hover:border-amber-500/60'
               }`}
             >
-              {st.label} ({st.japaneseLabel}): <strong className="font-mono">{st.count}</strong>
+              {st.label} <span className="hidden sm:inline">({st.japaneseLabel})</span>:{' '}
+              <strong className="font-mono">{st.count}</strong>
             </button>
           ))}
         </div>
@@ -347,14 +437,46 @@ export function WorkshopStage({
       <div className="relative">
         <div
           ref={mountRef}
-          className={`w-full bg-stone-950 ${expanded ? 'h-[440px]' : 'h-[260px]'}`}
+          className={`w-full bg-stone-950 ${expanded ? 'h-[340px] sm:h-[440px]' : 'h-[220px] sm:h-[260px]'}`}
         />
+
+        {/* Camera Zoom / Reset Controls for Touch & Narrow Viewports */}
+        <div
+          role="group"
+          aria-label="Workshop camera controls"
+          className="absolute right-2 top-2 flex items-center gap-1 rounded-lg border border-stone-700/80 bg-stone-950/85 p-1 backdrop-blur"
+        >
+          <button
+            type="button"
+            onClick={handleZoomIn}
+            aria-label="Zoom in workshop"
+            className="inline-flex items-center justify-center rounded p-1.5 text-stone-300 hover:bg-stone-800 hover:text-amber-200"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={handleZoomOut}
+            aria-label="Zoom out workshop"
+            className="inline-flex items-center justify-center rounded p-1.5 text-stone-300 hover:bg-stone-800 hover:text-amber-200"
+          >
+            <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={handleResetCamera}
+            aria-label="Reset workshop camera"
+            className="inline-flex items-center justify-center rounded p-1.5 text-stone-300 hover:bg-stone-800 hover:text-amber-200"
+          >
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
 
         {/* Interactive Artisan Floor Overlay & Live Status Speech Bubbles */}
         {projection.artisans.length > 0 && (
           <div
             aria-label="Active Workshop Artisans"
-            className="flex flex-wrap gap-2 border-t border-stone-800/80 bg-stone-950/90 px-4 py-2.5"
+            className="flex flex-wrap gap-2 border-t border-stone-800/80 bg-stone-950/90 px-3 py-2.5 sm:px-4"
           >
             {projection.artisans.map((art) => (
               <button
@@ -365,7 +487,7 @@ export function WorkshopStage({
               >
                 <span
                   aria-hidden="true"
-                  className="inline-block h-3.5 w-3.5 rounded-sm border"
+                  className="inline-block h-3.5 w-3.5 shrink-0 rounded-sm border"
                   style={{
                     backgroundColor: art.spriteConfig.primaryColor,
                     borderColor: art.spriteConfig.accentColor,
@@ -376,7 +498,7 @@ export function WorkshopStage({
                   [{art.animationState}]
                 </span>
                 {art.speechBubble && (
-                  <span className="max-w-52 truncate rounded bg-amber-950/80 px-1.5 py-0.5 text-[11px] text-amber-200">
+                  <span className="max-w-44 truncate rounded bg-amber-950/80 px-1.5 py-0.5 text-[11px] text-amber-200 sm:max-w-52">
                     “{art.speechBubble}”
                   </span>
                 )}

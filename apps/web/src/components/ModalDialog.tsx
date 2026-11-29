@@ -66,7 +66,7 @@ export function ModalDialog({ open, title, onClose, children, wide = false }: Mo
       ref={dialogRef}
       {...({ closedby: 'any' } as Record<string, string>)}
       aria-labelledby={headingId}
-      className={`m-auto max-h-[88vh] ${wide ? 'w-[min(92vw,760px)]' : 'w-[min(92vw,540px)]'} rounded-xl border border-stone-700 bg-stone-900 p-0 text-stone-100 shadow-2xl`}
+      className={`m-auto max-h-[90dvh] ${wide ? 'w-[min(95dvw,760px)]' : 'w-[min(95dvw,540px)]'} rounded-xl border border-stone-700 bg-stone-900 p-0 text-stone-100 shadow-2xl`}
     >
       <header className="flex items-center justify-between border-b border-stone-800 px-5 py-4">
         <h1 id={headingId} className="text-lg font-semibold text-amber-100">

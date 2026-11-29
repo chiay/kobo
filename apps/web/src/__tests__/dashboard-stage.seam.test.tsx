@@ -501,4 +501,19 @@ describe('Dashboard & Workshop Stage Seam', () => {
     await user.click(screen.getByRole('button', { name: /Review Counter/i }));
     expect(await screen.findByText(/Awaiting Foreman Review/i)).toBeInTheDocument();
   });
+
+  it('exposes touch-friendly Workshop camera zoom/reset controls and mobile bottom dock navigation', async () => {
+    const user = userEvent.setup();
+    const transport = new FakeWorkshopTransport();
+    render(<App transport={transport} />);
+
+    expect(await screen.findByRole('group', { name: /Workshop camera controls/i })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Zoom in workshop/i }));
+    await user.click(screen.getByRole('button', { name: /Zoom out workshop/i }));
+    await user.click(screen.getByRole('button', { name: /Reset workshop camera/i }));
+
+    const navDock = screen.getByRole('group', { name: /Workspace view/i });
+    expect(navDock).toHaveClass('mobile-bottom-dock');
+    expect(within(navDock).getByRole('button', { name: /Stage/i })).toBeInTheDocument();
+  });
 });

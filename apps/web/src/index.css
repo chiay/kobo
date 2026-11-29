@@ -3,6 +3,37 @@
 @layer base {
   :root {
     color-scheme: dark;
+    --target-size: 24px;
+  }
+
+  @media (pointer: coarse) {
+    :root {
+      --target-size: 44px;
+    }
+  }
+
+  html {
+    scroll-padding-bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  body {
+    overflow-wrap: break-word;
+  }
+
+  :where(a, code) {
+    overflow-wrap: anywhere;
+  }
+
+  :where(
+      button,
+      select,
+      textarea,
+      input:not([type="checkbox"], [type="radio"]),
+      [role="button"],
+      label:has(input[type="checkbox"], input[type="radio"])
+    ) {
+    min-block-size: var(--target-size);
+    min-inline-size: var(--target-size);
   }
 
   /* Native modal dialog scroll containment & open-scoped display */
@@ -42,6 +73,14 @@
   white-space: nowrap;
 }
 
+@media (width < 768px) {
+  .mobile-bottom-dock {
+    padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
+    padding-left: max(0.5rem, env(safe-area-inset-left, 0px));
+    padding-right: max(0.5rem, env(safe-area-inset-right, 0px));
+  }
+}
+
 .table-wrapper {
   overflow: auto;
   max-inline-size: 100%;
@@ -68,22 +107,84 @@
 @container (width < 580px) {
   .kobo-table {
     min-inline-size: 0;
+    --label-2: "Status";
+    --label-3: "Priority";
+    --label-4: "Specs";
+    --label-5: "Assignee";
+    --label-6: "Updated";
   }
+
   .kobo-table,
   .kobo-table thead,
   .kobo-table tbody,
   .kobo-table tr,
-  .kobo-table th,
-  .kobo-table td {
+  .kobo-table th {
     display: block;
   }
+
   .kobo-table thead {
     display: none;
   }
+
   .kobo-table tbody tr {
     margin-block-end: 0.75rem;
     border: 1px solid rgb(68 64 60);
     border-radius: 0.5rem;
-    padding: 0.5rem;
+    padding: 0.5rem 0.65rem;
+    background-color: rgb(28 25 23 / 0.75);
+  }
+
+  .kobo-table tbody th {
+    padding: 0.25rem 0 0.5rem;
+    border-bottom: 1px solid rgb(41 37 36);
+    margin-bottom: 0.25rem;
+  }
+
+  .kobo-table tbody td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.3rem 0;
+    text-align: right;
+  }
+
+  .kobo-table tbody td::before {
+    font-size: 0.7rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: rgb(168 162 158);
+    text-align: left;
+    flex-shrink: 0;
+  }
+
+  .kobo-table tbody td:nth-child(2)::before {
+    content: var(--label-2) ": ";
+  }
+
+  .kobo-table tbody td:nth-child(3)::before {
+    content: var(--label-3) ": ";
+  }
+
+  .kobo-table tbody td:nth-child(4)::before {
+    content: var(--label-4) ": ";
+  }
+
+  .kobo-table tbody td:nth-child(5)::before {
+    content: var(--label-5) ": ";
+  }
+
+  .kobo-table tbody td:nth-child(6)::before {
+    content: var(--label-6) ": ";
+  }
+
+  .kobo-table tbody td[colspan]::before {
+    content: none;
+  }
+
+  .kobo-table tbody td[colspan] {
+    display: block;
+    text-align: center;
   }
 }

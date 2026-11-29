@@ -349,88 +349,105 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
   };
 
   return (
-    <div className="min-h-screen bg-stone-950 text-stone-100">
-      <header className="border-b border-stone-800 bg-stone-900/80 px-6 py-4 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <img
-              src="/kobo-logo.svg"
-              alt=""
-              aria-hidden="true"
-              className="h-10 w-10 rounded-lg border border-amber-500/40 shadow-md"
-            />
-            <div>
-              <h1 className="text-lg font-bold tracking-tight text-amber-100">
-                Kobo <span className="font-normal text-amber-400/80">工房</span>
-              </h1>
-              <p className="text-xs text-stone-400">
-                {activeProject ? activeProject.name : 'Loading workshop...'}
-              </p>
+    <div className="min-h-dvh bg-stone-950 text-stone-100">
+      <header className="border-b border-stone-800 bg-stone-900 px-3 py-3 sm:px-6 sm:py-4">
+        <div className="mx-auto flex max-w-7xl flex-col gap-3 md:flex-row md:flex-wrap md:items-center md:justify-between">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+              <img
+                src="/kobo-logo.svg"
+                alt=""
+                aria-hidden="true"
+                className="h-9 w-9 shrink-0 rounded-lg border border-amber-500/40 shadow-md sm:h-10 sm:w-10"
+              />
+              <div className="min-w-0">
+                <h1 className="text-base font-bold tracking-tight text-amber-100 sm:text-lg">
+                  Kobo <span className="font-normal text-amber-400/80">工房</span>
+                </h1>
+                <p className="truncate text-xs text-stone-400">
+                  {activeProject ? activeProject.name : 'Loading workshop...'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span
+                role="status"
+                aria-label={`Event stream ${streamStatus}`}
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[11px] font-medium sm:px-2.5 sm:text-xs ${
+                  streamStatus === 'connected'
+                    ? 'border-emerald-700/60 bg-emerald-950/60 text-emerald-300'
+                    : 'border-amber-600/70 bg-amber-950/60 text-amber-300'
+                }`}
+              >
+                <Radio className="h-3 w-3" aria-hidden="true" />
+                {streamStatus === 'connected' ? 'Live' : 'Reconnecting'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCreateOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-stone-950 hover:bg-amber-500 focus-visible:outline-2 focus-visible:outline-amber-300 sm:px-3.5 sm:py-2 sm:text-sm"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                New Task
+              </button>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <span
-              role="status"
-              aria-label={`Event stream ${streamStatus}`}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${
-                streamStatus === 'connected'
-                  ? 'border-emerald-700/60 bg-emerald-950/60 text-emerald-300'
-                  : 'border-amber-600/70 bg-amber-950/60 text-amber-300'
-              }`}
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+            {/* Single-DOM responsive view switcher: fixed bottom thumb dock on mobile, segmented control on md+ */}
+            <div
+              role="group"
+              aria-label="Workspace view"
+              className="mobile-bottom-dock fixed inset-x-0 bottom-0 z-30 flex justify-around border-t border-stone-800 bg-stone-950/95 pt-1.5 text-xs backdrop-blur md:static md:z-auto md:inline-flex md:justify-start md:rounded-lg md:border md:border-stone-700 md:bg-stone-950 md:p-0.5 md:backdrop-blur-none"
             >
-              <Radio className="h-3 w-3" aria-hidden="true" />
-              {streamStatus === 'connected' ? 'Live' : 'Reconnecting'}
-            </span>
-
-            <div role="group" aria-label="Workspace view" className="inline-flex rounded-lg border border-stone-700 bg-stone-950 p-0.5 text-xs">
               <button
                 type="button"
                 aria-pressed={viewMode === 'split'}
                 onClick={() => setViewMode('split')}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 ${
+                className={`inline-flex flex-1 flex-col items-center justify-center gap-0.5 rounded-md px-2 py-1.5 md:flex-none md:flex-row md:gap-1 md:px-2.5 md:py-1 ${
                   viewMode === 'split' ? 'bg-amber-600 font-semibold text-stone-950' : 'text-stone-300 hover:text-white'
                 }`}
               >
-                <Columns2 className="h-3.5 w-3.5" aria-hidden="true" />
-                Split
+                <Columns2 className="h-4 w-4 md:h-3.5 md:w-3.5" aria-hidden="true" />
+                <span>Split</span>
               </button>
               <button
                 type="button"
                 aria-pressed={viewMode === 'stage'}
                 onClick={() => setViewMode('stage')}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 ${
+                className={`inline-flex flex-1 flex-col items-center justify-center gap-0.5 rounded-md px-2 py-1.5 md:flex-none md:flex-row md:gap-1 md:px-2.5 md:py-1 ${
                   viewMode === 'stage' ? 'bg-amber-600 font-semibold text-stone-950' : 'text-stone-300 hover:text-white'
                 }`}
               >
-                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                Stage
+                <Sparkles className="h-4 w-4 md:h-3.5 md:w-3.5" aria-hidden="true" />
+                <span>Stage</span>
               </button>
               <button
                 type="button"
                 aria-pressed={viewMode === 'kanban'}
                 onClick={() => setViewMode('kanban')}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 ${
+                className={`inline-flex flex-1 flex-col items-center justify-center gap-0.5 rounded-md px-2 py-1.5 md:flex-none md:flex-row md:gap-1 md:px-2.5 md:py-1 ${
                   viewMode === 'kanban' ? 'bg-amber-600 font-semibold text-stone-950' : 'text-stone-300 hover:text-white'
                 }`}
               >
-                <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
-                Kanban
+                <LayoutGrid className="h-4 w-4 md:h-3.5 md:w-3.5" aria-hidden="true" />
+                <span>Kanban</span>
               </button>
               <button
                 type="button"
                 aria-pressed={viewMode === 'table'}
                 onClick={() => setViewMode('table')}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 ${
+                className={`inline-flex flex-1 flex-col items-center justify-center gap-0.5 rounded-md px-2 py-1.5 md:flex-none md:flex-row md:gap-1 md:px-2.5 md:py-1 ${
                   viewMode === 'table' ? 'bg-amber-600 font-semibold text-stone-950' : 'text-stone-300 hover:text-white'
                 }`}
               >
-                <Table2 className="h-3.5 w-3.5" aria-hidden="true" />
-                Table
+                <Table2 className="h-4 w-4 md:h-3.5 md:w-3.5" aria-hidden="true" />
+                <span>Table</span>
               </button>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex w-full min-w-0 items-center gap-1.5 sm:w-auto md:flex-none md:gap-2">
               <label htmlFor="active-project-select" className="visually-hidden">
                 Active Project
               </label>
@@ -442,7 +459,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
                   setActiveProjectId(nextId);
                   void loadWorkspace(nextId);
                 }}
-                className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-sm text-stone-100 focus-visible:outline-2 focus-visible:outline-amber-400"
+                className="min-w-0 flex-1 rounded-lg border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-stone-100 focus-visible:outline-2 focus-visible:outline-amber-400 sm:text-sm md:flex-none md:px-3"
               >
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -453,7 +470,7 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
               <button
                 type="button"
                 onClick={() => setProjectModalOpen(true)}
-                className="rounded-lg border border-stone-700 px-2.5 py-1.5 text-xs text-stone-300 hover:bg-stone-800"
+                className="shrink-0 rounded-lg border border-stone-700 px-2.5 py-1.5 text-xs text-stone-300 hover:bg-stone-800"
               >
                 + Project
               </button>
@@ -462,34 +479,25 @@ export function App({ transport = defaultTransport, initialView = 'split' }: App
             <button
               type="button"
               onClick={() => setWebhooksModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 px-3 py-2 text-sm text-stone-200 hover:bg-stone-800"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 px-2.5 py-1.5 text-xs text-stone-200 hover:bg-stone-800 sm:px-3 sm:py-2 sm:text-sm"
             >
               <Webhook className="h-4 w-4 text-amber-400" aria-hidden="true" />
-              Webhooks
+              <span>Webhooks</span>
             </button>
 
             <button
               type="button"
               onClick={() => setArtisansModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 px-3 py-2 text-sm text-stone-200 hover:bg-stone-800"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 px-2.5 py-1.5 text-xs text-stone-200 hover:bg-stone-800 sm:px-3 sm:py-2 sm:text-sm"
             >
               <Users className="h-4 w-4 text-amber-400" aria-hidden="true" />
-              Artisans ({artisans.length})
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setCreateOpen(true)}
-              className="inline-flex items-center gap-2 rounded-lg bg-amber-600 px-3.5 py-2 text-sm font-medium text-stone-950 hover:bg-amber-500 focus-visible:outline-2 focus-visible:outline-amber-300"
-            >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              New Task
+              <span>Artisans ({artisans.length})</span>
             </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-5 px-6 py-6">
+      <main className="mx-auto max-w-7xl space-y-4 px-3 pb-24 pt-4 sm:space-y-5 sm:px-6 sm:pt-6 md:pb-6">
         {errorMessage && (
           <div
             role="alert"
