@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import dotenv from 'dotenv';
 import axios from 'axios';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Test } from '@nestjs/testing';
@@ -498,6 +499,140 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
         (await mcpClient.callTool({ name: 'get_task', arguments: { taskId: t2.id } })) as never,
       );
       expect(unblockedT2.status).toBe('ready');
+    });
+  });
+
+  describe('Ticket 05: Human Review Gate & Signed Lifecycle Webhooks', () => {
+    it('pauses lease in awaiting_review, intercepts requireReview completions, resolves review, and delivers HMAC-signed webhooks', async () => {
+      const receivedWebhooks: Array<{ event: string; signature: string; rawBody: string }> = [];
+      const webhookSecret = 'kobo-webhook-secret-42';
+
+      const sinkServer = http.createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+          receivedWebhooks.push({
+            event: String(req.headers['x-kobo-event'] || ''),
+            signature: String(req.headers['x-kobo-signature'] || ''),
+            rawBody: Buffer.concat(chunks).toString('utf8'),
+          });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+        });
+      });
+      await new Promise<void>((resolve) => sinkServer.listen(0, '127.0.0.1', () => resolve()));
+      const sinkPort = (sinkServer.address() as AddressInfo).port;
+
+      try {
+        const proj = await axios.post(`${apiUrl}/projects`, {
+          slug: 'review-hook-proj',
+          name: 'Review & Hooks Project',
+        });
+        const projectId = proj.data.id as string;
+
+        await axios.post(`${apiUrl}/projects/${projectId}/webhooks`, {
+          url: `http://127.0.0.1:${sinkPort}/hook`,
+          secret: webhookSecret,
+          events: ['task.awaiting_review', 'task.completed'],
+          enabled: true,
+        });
+
+        const task = parseToolJson<{ id: string }>(
+          (await mcpClient.callTool({
+            name: 'create_task',
+            arguments: {
+              projectId,
+              title: 'Draft production deployment plan',
+              requireReview: true,
+              leaseDurationSeconds: 60,
+            },
+          })) as never,
+        );
+        const dependent = parseToolJson<{ id: string }>(
+          (await mcpClient.callTool({
+            name: 'create_task',
+            arguments: {
+              projectId,
+              title: 'Execute deployment after review',
+              blockedBy: [task.id],
+            },
+          })) as never,
+        );
+
+        await mcpClient.callTool({
+          name: 'claim_task',
+          arguments: { taskId: task.id, artisanId: 'artisan-be' },
+        });
+
+        // Artisan asks Foreman a question -> awaiting_review
+        const askRes = await mcpClient.callTool({
+          name: 'request_review',
+          arguments: {
+            taskId: task.id,
+            message: 'Should we enable blue-green cutover?',
+            actorId: 'artisan-be',
+          },
+        });
+        expect(askRes.isError).toBeFalsy();
+        const awaiting = parseToolJson<{ status: string; leaseExpiresAt: string | null }>(askRes as never);
+        expect(awaiting.status).toBe('awaiting_review');
+        expect(awaiting.leaseExpiresAt).toBeNull();
+
+        // Advancing Clock far past leaseDuration must NOT expire awaiting_review task
+        clock.advanceMs(300_000);
+        await app.get(WorkshopSchedulerService).tick();
+        const stillAwaiting = parseToolJson<{ status: string }>(
+          (await mcpClient.callTool({ name: 'get_task', arguments: { taskId: task.id } })) as never,
+        );
+        expect(stillAwaiting.status).toBe('awaiting_review');
+
+        // Foreman replies -> returns to in_progress
+        const replyRes = await axios.post(`${apiUrl}/tasks/${task.id}/resolve-review`, {
+          decision: 'request_changes',
+          message: 'Yes, include blue-green cutover.',
+          foremanId: 'foreman',
+        });
+        expect(replyRes.data.status).toBe('in_progress');
+
+        // Artisan calls complete_task on requireReview task -> routes to awaiting_review (dependent stays pending)
+        const submitRes = await mcpClient.callTool({
+          name: 'complete_task',
+          arguments: {
+            taskId: task.id,
+            summary: 'Blue-green deployment plan ready for sign-off',
+            actorId: 'artisan-be',
+          },
+        });
+        expect(parseToolJson<{ status: string }>(submitRes as never).status).toBe('awaiting_review');
+        const depStillPending = parseToolJson<{ status: string }>(
+          (await mcpClient.callTool({ name: 'get_task', arguments: { taskId: dependent.id } })) as never,
+        );
+        expect(depStillPending.status).toBe('pending');
+
+        // Foreman approves -> completed & dependent unblocks to ready
+        const approveRes = await axios.post(`${apiUrl}/tasks/${task.id}/resolve-review`, {
+          decision: 'approve',
+          message: 'Approved for release',
+          foremanId: 'foreman',
+        });
+        expect(approveRes.data.status).toBe('completed');
+
+        const depReady = parseToolJson<{ status: string }>(
+          (await mcpClient.callTool({ name: 'get_task', arguments: { taskId: dependent.id } })) as never,
+        );
+        expect(depReady.status).toBe('ready');
+
+        // Wait briefly for async webhook deliveries and assert valid HMAC signatures
+        await new Promise((r) => setTimeout(r, 250));
+        expect(receivedWebhooks.some((w) => w.event === 'task.awaiting_review')).toBe(true);
+        expect(receivedWebhooks.some((w) => w.event === 'task.completed')).toBe(true);
+        for (const wh of receivedWebhooks) {
+          const expectedSig = `sha256=${crypto.createHmac('sha256', webhookSecret).update(wh.rawBody).digest('hex')}`;
+          expect(wh.signature).toBe(expectedSig);
+        }
+      } finally {
+        await new Promise<void>((resolve) => sinkServer.close(() => resolve()));
+      }
     });
   });
 });

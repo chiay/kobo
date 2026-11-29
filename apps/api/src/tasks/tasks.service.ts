@@ -18,6 +18,8 @@ import {
   ListTasksQuerySchema,
   PostTaskStatusSchema,
   ReleaseTaskSchema,
+  RequestReviewSchema,
+  ResolveReviewSchema,
   UpdateTaskSchema,
   computeSubtaskRollup,
   isTerminalTaskStatus,
@@ -451,6 +453,31 @@ export class TasksService {
     const prevAssignee = doc.assigneeId;
     doc.result = parsed.data.result;
     doc.leaseExpiresAt = null;
+
+    if (doc.requireReview) {
+      doc.status = 'awaiting_review';
+      await doc.save();
+      await this.artisansService.setWorkingTask(prevAssignee, null);
+
+      await this.activityModel.create({
+        taskId: doc._id.toString(),
+        actorType: 'artisan',
+        actorId: parsed.data.actorId || fallbackActorId,
+        kind: 'review_requested',
+        message: `Submitted for Foreman review: ${parsed.data.result.summary}`,
+        fromStatus: 'in_progress',
+        toStatus: 'awaiting_review',
+      });
+
+      const dto = toTaskDto(doc);
+      this.eventEmitter.emit('workshop.event', {
+        type: 'task.awaiting_review',
+        projectId: dto.projectId,
+        payload: { task: dto },
+      });
+      return dto;
+    }
+
     doc.status = 'completed';
     await doc.save();
     await this.artisansService.setWorkingTask(prevAssignee, null);
@@ -473,14 +500,127 @@ export class TasksService {
     });
 
     // Immediately unblock any downstream pending tasks referencing this task
+    await this.unblockDependents(doc._id.toString());
+    return dto;
+  }
+
+  private async unblockDependents(completedTaskId: string): Promise<void> {
     const dependents = await this.taskModel
-      .find({ status: 'pending', blockedBy: doc._id.toString() })
+      .find({ status: 'pending', blockedBy: completedTaskId })
       .select('_id')
       .exec();
     if (dependents.length > 0) {
       await this.schedulerService.promoteReadyTasks(dependents.map((d) => d._id.toString()));
     }
+  }
 
+  async requestReview(taskId: string, raw: unknown, fallbackActorId: string): Promise<Task> {
+    const parsed = RequestReviewSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+    const doc = await this.taskModel.findById(taskId).catch(() => null);
+    if (!doc) {
+      throw new NotFoundException(`Task "${taskId}" not found`);
+    }
+    if (doc.status !== 'in_progress') {
+      throw new BadRequestException(
+        `Only in_progress tasks can request review (current: ${doc.status})`,
+      );
+    }
+    const prevAssignee = doc.assigneeId;
+    doc.status = 'awaiting_review';
+    doc.leaseExpiresAt = null;
+    await doc.save();
+    await this.artisansService.setWorkingTask(prevAssignee, null);
+
+    await this.activityModel.create({
+      taskId: doc._id.toString(),
+      actorType: 'artisan',
+      actorId: parsed.data.actorId || fallbackActorId,
+      kind: 'review_requested',
+      message: parsed.data.message,
+      fromStatus: 'in_progress',
+      toStatus: 'awaiting_review',
+    });
+
+    const dto = toTaskDto(doc);
+    this.eventEmitter.emit('workshop.event', {
+      type: 'task.awaiting_review',
+      projectId: dto.projectId,
+      payload: { task: dto },
+    });
+    return dto;
+  }
+
+  async resolveReview(taskId: string, raw: unknown): Promise<Task> {
+    const parsed = ResolveReviewSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+    const doc = await this.taskModel.findById(taskId).catch(() => null);
+    if (!doc) {
+      throw new NotFoundException(`Task "${taskId}" not found`);
+    }
+    if (doc.status !== 'awaiting_review') {
+      throw new BadRequestException(
+        `Only awaiting_review tasks can be resolved (current: ${doc.status})`,
+      );
+    }
+
+    if (parsed.data.decision === 'approve') {
+      doc.status = 'completed';
+      doc.leaseExpiresAt = null;
+      await doc.save();
+
+      await this.activityModel.create({
+        taskId: doc._id.toString(),
+        actorType: 'foreman',
+        actorId: parsed.data.foremanId,
+        kind: 'review_resolved',
+        message: parsed.data.message || 'Approved by Foreman',
+        fromStatus: 'awaiting_review',
+        toStatus: 'completed',
+      });
+
+      const dto = toTaskDto(doc);
+      this.eventEmitter.emit('workshop.event', {
+        type: 'task.completed',
+        projectId: dto.projectId,
+        payload: { task: dto },
+      });
+      await this.unblockDependents(doc._id.toString());
+      return dto;
+    }
+
+    // request_changes -> return to in_progress with fresh lease (or ready if unassigned)
+    const nextStatus = doc.assigneeId ? 'in_progress' : 'ready';
+    doc.status = nextStatus;
+    if (nextStatus === 'in_progress') {
+      const leaseSeconds = doc.leaseDurationSeconds ?? 900;
+      doc.leaseExpiresAt = new Date(this.clock.now().getTime() + leaseSeconds * 1000);
+      await this.artisansService.setWorkingTask(doc.assigneeId, doc._id.toString());
+    } else {
+      doc.leaseExpiresAt = null;
+    }
+    await doc.save();
+
+    await this.activityModel.create({
+      taskId: doc._id.toString(),
+      actorType: 'foreman',
+      actorId: parsed.data.foremanId,
+      kind: 'review_resolved',
+      message: parsed.data.message || 'Changes requested by Foreman',
+      fromStatus: 'awaiting_review',
+      toStatus: nextStatus,
+    });
+
+    const dto = toTaskDto(doc);
+    this.eventEmitter.emit('workshop.event', {
+      type: 'task.updated',
+      projectId: dto.projectId,
+      payload: { task: dto },
+    });
     return dto;
   }
 

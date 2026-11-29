@@ -1,8 +1,14 @@
+import crypto from 'node:crypto';
 import { BadRequestException, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
-import type { Project, CreateProjectInput } from '@kobo/shared';
-import { CreateProjectSchema } from '@kobo/shared';
+import type {
+  Project,
+  CreateProjectInput,
+  WebhookSubscription,
+  WebhookSubscriptionInput,
+} from '@kobo/shared';
+import { CreateProjectSchema, WebhookSubscriptionInputSchema } from '@kobo/shared';
 import { ProjectModel, type ProjectDocument } from './project.schema';
 
 export function toProjectDto(doc: ProjectDocument): Project {
@@ -95,5 +101,39 @@ export class ProjectsService implements OnModuleInit {
       webhooks: [],
     });
     return toProjectDto(created);
+  }
+
+  async addWebhook(projectIdOrSlug: string, raw: WebhookSubscriptionInput): Promise<WebhookSubscription> {
+    const parsed = WebhookSubscriptionInputSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+    const projectId = await this.resolveProjectId(projectIdOrSlug);
+    const doc = await this.projectModel.findById(projectId).exec();
+    if (!doc) {
+      throw new NotFoundException(`Project "${projectIdOrSlug}" not found`);
+    }
+    const webhook: WebhookSubscription = {
+      id: `wh_${crypto.randomBytes(8).toString('hex')}`,
+      url: parsed.data.url,
+      secret: parsed.data.secret,
+      events: parsed.data.events,
+      enabled: parsed.data.enabled,
+    };
+    doc.webhooks.push(webhook);
+    doc.markModified('webhooks');
+    await doc.save();
+    return webhook;
+  }
+
+  async deleteWebhook(projectIdOrSlug: string, webhookId: string): Promise<void> {
+    const projectId = await this.resolveProjectId(projectIdOrSlug);
+    const doc = await this.projectModel.findById(projectId).exec();
+    if (!doc) {
+      throw new NotFoundException(`Project "${projectIdOrSlug}" not found`);
+    }
+    doc.webhooks = (doc.webhooks ?? []).filter((w) => w.id !== webhookId);
+    doc.markModified('webhooks');
+    await doc.save();
   }
 }

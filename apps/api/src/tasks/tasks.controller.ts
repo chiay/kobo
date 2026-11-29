@@ -93,6 +93,22 @@ export class TasksController {
     return this.tasksService.completeTask(id, body, actorId);
   }
 
+  @Post(':id/request-review')
+  async requestReview(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: KoboAuthenticatedRequest,
+  ) {
+    const actorId = req.koboActor?.actorId || 'kobo-artisan';
+    return this.tasksService.requestReview(id, body, actorId);
+  }
+
+  @Post(':id/resolve-review')
+  @ForemanOnly()
+  async resolveReview(@Param('id') id: string, @Body() body: unknown) {
+    return this.tasksService.resolveReview(id, body);
+  }
+
   @Post(':id/fail')
   async failTask(
     @Param('id') id: string,

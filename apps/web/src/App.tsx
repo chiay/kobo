@@ -10,11 +10,12 @@ import {
   type TaskPriority,
   type TaskStatus,
 } from '@kobo/shared';
-import { Hammer, Plus, Search, Users } from 'lucide-react';
+import { CheckCircle2, Hammer, Plus, Search, Users, Webhook } from 'lucide-react';
 import { AxiosSseWorkshopTransport, type WorkshopTransport } from './api/transport';
 import { ArtisansModal } from './components/ArtisansModal';
 import { ModalDialog } from './components/ModalDialog';
 import { TaskTable } from './components/TaskTable';
+import { WebhooksModal } from './components/WebhooksModal';
 
 const defaultTransport = new AxiosSseWorkshopTransport();
 
@@ -35,6 +36,8 @@ export function App({ transport = defaultTransport }: AppProps) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [artisans, setArtisans] = useState<Artisan[]>([]);
   const [artisansModalOpen, setArtisansModalOpen] = useState(false);
+  const [webhooksModalOpen, setWebhooksModalOpen] = useState(false);
+  const [reviewMessage, setReviewMessage] = useState('');
   const [statusFilter, setStatusFilter] = useState<TaskStatus | ''>('');
   const [searchText, setSearchText] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -248,6 +251,15 @@ export function App({ transport = defaultTransport }: AppProps) {
                 + Project
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setWebhooksModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 px-3 py-2 text-sm text-stone-200 hover:bg-stone-800"
+            >
+              <Webhook className="h-4 w-4 text-amber-400" aria-hidden="true" />
+              Webhooks
+            </button>
 
             <button
               type="button"
@@ -593,6 +605,67 @@ export function App({ transport = defaultTransport }: AppProps) {
               </div>
             </div>
 
+            {selectedTask.status === 'awaiting_review' && transport.resolveReview && (
+              <section
+                aria-label="Foreman Review Counter"
+                className="space-y-3 rounded-lg border border-amber-500/70 bg-amber-950/35 p-4"
+              >
+                <div className="flex items-center gap-2 text-sm font-semibold text-amber-200">
+                  <CheckCircle2 className="h-4 w-4 text-amber-400" aria-hidden="true" />
+                  Awaiting Foreman Review
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="foreman-review-note" className="text-xs text-amber-100/80">
+                    Review feedback or clarification reply
+                  </label>
+                  <textarea
+                    id="foreman-review-note"
+                    rows={2}
+                    value={reviewMessage}
+                    onChange={(e) => setReviewMessage(e.target.value)}
+                    placeholder="Looks great, or clarify what needs adjustment..."
+                    className="rounded-lg border border-amber-700/60 bg-stone-950 px-3 py-1.5 text-sm text-stone-100"
+                  />
+                </div>
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!transport.resolveReview) return;
+                      const updated = await transport.resolveReview(selectedTask.id, {
+                        decision: 'request_changes',
+                        message: reviewMessage.trim() || 'Please revise and continue.',
+                        foremanId: 'foreman',
+                      });
+                      setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+                      setSelectedTask(await transport.getTask(selectedTask.id));
+                      setReviewMessage('');
+                    }}
+                    className="rounded-lg border border-amber-600/70 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-900/40"
+                  >
+                    Reply &amp; Request Changes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!transport.resolveReview) return;
+                      const updated = await transport.resolveReview(selectedTask.id, {
+                        decision: 'approve',
+                        message: reviewMessage.trim() || 'Approved by Foreman',
+                        foremanId: 'foreman',
+                      });
+                      setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+                      setSelectedTask(await transport.getTask(selectedTask.id));
+                      setReviewMessage('');
+                    }}
+                    className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-stone-950 hover:bg-emerald-500"
+                  >
+                    Approve &amp; Complete
+                  </button>
+                </div>
+              </section>
+            )}
+
             {selectedTask.result && (
               <div className="rounded-lg border border-teal-800/70 bg-teal-950/30 p-3 text-xs">
                 <p className="font-semibold text-teal-300">Completion Result</p>
@@ -736,6 +809,30 @@ export function App({ transport = defaultTransport }: AppProps) {
           </div>
         )}
       </ModalDialog>
+      <WebhooksModal
+        open={webhooksModalOpen}
+        project={activeProject}
+        onClose={() => setWebhooksModalOpen(false)}
+        onAddWebhook={async (projectId, input) => {
+          if (!transport.addWebhook) return;
+          const wh = await transport.addWebhook(projectId, input);
+          setProjects((prev) =>
+            prev.map((p) => (p.id === projectId ? { ...p, webhooks: [...p.webhooks, wh] } : p)),
+          );
+        }}
+        onDeleteWebhook={async (projectId, webhookId) => {
+          if (!transport.deleteWebhook) return;
+          await transport.deleteWebhook(projectId, webhookId);
+          setProjects((prev) =>
+            prev.map((p) =>
+              p.id === projectId
+                ? { ...p, webhooks: p.webhooks.filter((w) => w.id !== webhookId) }
+                : p,
+            ),
+          );
+        }}
+      />
+
       <ArtisansModal
         open={artisansModalOpen}
         artisans={artisans}

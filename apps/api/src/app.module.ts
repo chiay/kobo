@@ -16,6 +16,7 @@ import { TaskActivityModel, TaskActivitySchema } from './tasks/task-activity.sch
 import { TasksService } from './tasks/tasks.service';
 import { TasksController } from './tasks/tasks.controller';
 import { WorkshopSchedulerService } from './tasks/workshop-scheduler.service';
+import { WebhooksService } from './webhooks/webhooks.service';
 
 export { CLOCK_TOKEN, SystemClock };
 export type { Clock };
@@ -55,6 +56,7 @@ function buildMongooseOptions() {
     ArtisansService,
     TasksService,
     WorkshopSchedulerService,
+    WebhooksService,
   ],
   exports: [ProjectsService, ArtisansService, TasksService, WorkshopSchedulerService],
 })

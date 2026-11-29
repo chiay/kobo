@@ -1,5 +1,6 @@
-import { Body, Controller, Get, Inject, Param, Post } from '@nestjs/common';
-import type { CreateProjectInput } from '@kobo/shared';
+import { Body, Controller, Delete, Get, Inject, Param, Post } from '@nestjs/common';
+import type { CreateProjectInput, WebhookSubscriptionInput } from '@kobo/shared';
+import { ForemanOnly } from '../artisans/kobo-auth.guard';
 import { ProjectsService } from './projects.service';
 
 @Controller()
@@ -28,5 +29,18 @@ export class ProjectsController {
   @Get('projects/:id')
   async getProject(@Param('id') id: string) {
     return this.projectsService.getProjectByIdOrSlug(id);
+  }
+
+  @Post('projects/:id/webhooks')
+  @ForemanOnly()
+  async addWebhook(@Param('id') id: string, @Body() body: WebhookSubscriptionInput) {
+    return this.projectsService.addWebhook(id, body);
+  }
+
+  @Delete('projects/:id/webhooks/:webhookId')
+  @ForemanOnly()
+  async deleteWebhook(@Param('id') id: string, @Param('webhookId') webhookId: string) {
+    await this.projectsService.deleteWebhook(id, webhookId);
+    return { deleted: true };
   }
 }

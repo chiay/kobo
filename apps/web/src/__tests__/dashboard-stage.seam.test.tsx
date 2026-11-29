@@ -200,6 +200,16 @@ class FakeWorkshopTransport implements WorkshopTransport {
     return { ...t };
   }
 
+  async resolveReview(
+    taskId: string,
+    input: { decision: 'approve' | 'request_changes'; message?: string; foremanId?: string },
+  ): Promise<Task> {
+    const t = this.tasks.find((item) => item.id === taskId);
+    if (!t) throw new Error('Not found');
+    t.status = input.decision === 'approve' ? 'completed' : 'in_progress';
+    return { ...t };
+  }
+
   subscribeEvents(
     _projectId: string | null,
     onEvent: (event: WorkshopEventEnvelope) => void,
@@ -296,5 +306,20 @@ describe('Dashboard & Workshop Stage Seam', () => {
     expect(await screen.findByRole('button', { name: /Re-queue/i })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /Re-queue/i }));
     expect(await screen.findByRole('button', { name: /Cancel Task/i })).toBeInTheDocument();
+  });
+
+  it('lets a Foreman approve an awaiting_review Task from the Review Counter drawer', async () => {
+    const user = userEvent.setup();
+    const transport = new FakeWorkshopTransport();
+    const created = await transport.createTask({ title: 'Verify lacquer finish', requireReview: true });
+    created.status = 'awaiting_review';
+    render(<App transport={transport} />);
+
+    await user.click(await screen.findByText('Verify lacquer finish'));
+    expect(await screen.findByText(/Awaiting Foreman Review/i)).toBeInTheDocument();
+    await user.type(screen.getByLabelText(/Review feedback/i), 'Looks crisp!');
+    await user.click(screen.getByRole('button', { name: /Approve & Complete/i }));
+
+    expect(screen.queryByText(/Awaiting Foreman Review/i)).not.toBeInTheDocument();
   });
 });

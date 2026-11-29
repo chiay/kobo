@@ -184,6 +184,24 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   );
 
   server.tool(
+    'request_review',
+    'Pause an in_progress Task into awaiting_review with a question or summary for a human Foreman (pauses Claim Lease expiration).',
+    {
+      taskId: z.string().min(1),
+      message: z.string().min(1),
+      actorId: z.string().optional(),
+    },
+    async ({ taskId, message, actorId }) => {
+      try {
+        const task = await api.requestReview(taskId, message, actorId || options.agentHandle);
+        return okResult(task);
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.tool(
     'complete_task',
     'Mark an in_progress Task completed with a structured result summary (or route to awaiting_review if requireReview is set).',
     {
