@@ -1,0 +1,89 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  /* Native modal dialog scroll containment & open-scoped display */
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background-color: rgb(12 10 9 / 0.72);
+    backdrop-filter: blur(3px);
+  }
+
+  dialog[open] {
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Form validation only after user interaction */
+  input:user-invalid,
+  textarea:user-invalid,
+  select:user-invalid {
+    border-color: rgb(248 113 113);
+  }
+}
+
+.visually-hidden {
+  position: absolute;
+  clip-path: inset(50%);
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  white-space: nowrap;
+}
+
+.table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+}
+
+.kobo-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: 100%;
+  min-inline-size: 640px;
+}
+
+.kobo-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+}
+
+.kobo-table th:has(> button) {
+  padding: 0;
+}
+
+@container (width < 580px) {
+  .kobo-table {
+    min-inline-size: 0;
+  }
+  .kobo-table,
+  .kobo-table thead,
+  .kobo-table tbody,
+  .kobo-table tr,
+  .kobo-table th,
+  .kobo-table td {
+    display: block;
+  }
+  .kobo-table thead {
+    display: none;
+  }
+  .kobo-table tbody tr {
+    margin-block-end: 0.75rem;
+    border: 1px solid rgb(68 64 60);
+    border-radius: 0.5rem;
+    padding: 0.5rem;
+  }
+}

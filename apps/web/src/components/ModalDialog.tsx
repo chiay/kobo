@@ -1,0 +1,87 @@
+import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { X } from 'lucide-react';
+
+interface ModalDialogProps {
+  open: boolean;
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+  wide?: boolean;
+}
+
+export function ModalDialog({ open, title, onClose, children, wide = false }: ModalDialogProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const headingId = useId();
+
+  useEffect(() => {
+    const el = dialogRef.current;
+    if (!el) return;
+    if (open && !el.open) {
+      el.showModal();
+    } else if (!open && el.open) {
+      el.close();
+    }
+  }, [open]);
+
+  useEffect(() => {
+    const el = dialogRef.current;
+    if (!el) return;
+
+    const handleClose = () => {
+      el.returnValue = '';
+      onClose();
+    };
+    el.addEventListener('close', handleClose);
+
+    // Fallback for browsers without native closedby="any" support
+    const supportsClosedBy =
+      typeof HTMLDialogElement !== 'undefined' && 'closedBy' in HTMLDialogElement.prototype;
+    const handleFallbackClick = (event: MouseEvent) => {
+      if (event.target !== el) return;
+      const rect = el.getBoundingClientRect();
+      const inside =
+        rect.top <= event.clientY &&
+        event.clientY <= rect.top + rect.height &&
+        rect.left <= event.clientX &&
+        event.clientX <= rect.left + rect.width;
+      if (!inside) {
+        el.close();
+      }
+    };
+
+    if (!supportsClosedBy) {
+      el.addEventListener('click', handleFallbackClick);
+    }
+
+    return () => {
+      el.removeEventListener('close', handleClose);
+      if (!supportsClosedBy) {
+        el.removeEventListener('click', handleFallbackClick);
+      }
+    };
+  }, [onClose]);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      {...({ closedby: 'any' } as Record<string, string>)}
+      aria-labelledby={headingId}
+      className={`m-auto max-h-[88vh] ${wide ? 'w-[min(92vw,760px)]' : 'w-[min(92vw,540px)]'} rounded-xl border border-stone-700 bg-stone-900 p-0 text-stone-100 shadow-2xl`}
+    >
+      <header className="flex items-center justify-between border-b border-stone-800 px-5 py-4">
+        <h1 id={headingId} className="text-lg font-semibold text-amber-100">
+          {title}
+        </h1>
+        <button
+          type="button"
+          onClick={() => dialogRef.current?.close()}
+          aria-label={`Close ${title}`}
+          className="rounded-md p-1.5 text-stone-400 hover:bg-stone-800 hover:text-stone-100 focus-visible:outline-2 focus-visible:outline-amber-400"
+        >
+          <X className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </header>
+      <div className="overflow-y-auto px-5 py-4">{children}</div>
+    </dialog>
+  );
+}

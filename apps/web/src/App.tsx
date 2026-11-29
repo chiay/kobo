@@ -1,0 +1,441 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  TASK_PRIORITIES,
+  TASK_PRIORITY_LABELS,
+  TASK_STATUSES,
+  type Project,
+  type Task,
+  type TaskDetail,
+  type TaskPriority,
+  type TaskStatus,
+} from '@kobo/shared';
+import { Hammer, Plus, Search } from 'lucide-react';
+import { AxiosSseWorkshopTransport, type WorkshopTransport } from './api/transport';
+import { ModalDialog } from './components/ModalDialog';
+import { TaskTable } from './components/TaskTable';
+
+const defaultTransport = new AxiosSseWorkshopTransport();
+
+function parseCsvList(value: string): string[] {
+  return value
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+interface AppProps {
+  transport?: WorkshopTransport;
+}
+
+export function App({ transport = defaultTransport }: AppProps) {
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string>('');
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [statusFilter, setStatusFilter] = useState<TaskStatus | ''>('');
+  const [searchText, setSearchText] = useState('');
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // Create task modal state
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newTitle, setNewTitle] = useState('');
+  const [newDescription, setNewDescription] = useState('');
+  const [newPriority, setNewPriority] = useState<TaskPriority>(1);
+  const [newTags, setNewTags] = useState('');
+  const [newCapabilities, setNewCapabilities] = useState('');
+
+  // Inspect & edit drawer state
+  const [selectedTask, setSelectedTask] = useState<TaskDetail | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editPriority, setEditPriority] = useState<TaskPriority>(1);
+
+  const loadWorkspace = useCallback(
+    async (projectId?: string) => {
+      try {
+        const projList = await transport.listProjects();
+        setProjects(projList);
+        const resolvedId = projectId || activeProjectId || projList[0]?.id || '';
+        if (resolvedId && resolvedId !== activeProjectId) {
+          setActiveProjectId(resolvedId);
+        }
+        const taskList = await transport.listTasks(resolvedId ? { projectId: resolvedId } : {});
+        setTasks(taskList);
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Failed to load workshop');
+      }
+    },
+    [transport, activeProjectId],
+  );
+
+  useEffect(() => {
+    void loadWorkspace();
+  }, [loadWorkspace]);
+
+  const filteredTasks = useMemo(() => {
+    return tasks.filter((t) => {
+      if (statusFilter && t.status !== statusFilter) return false;
+      if (searchText.trim()) {
+        const q = searchText.trim().toLowerCase();
+        const hay = `${t.title} ${t.description} ${t.tags.join(' ')} ${t.requiredCapabilities.join(' ')}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [tasks, statusFilter, searchText]);
+
+  const handleCreateTask = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newTitle.trim()) return;
+    try {
+      const created = await transport.createTask({
+        projectId: activeProjectId || undefined,
+        title: newTitle.trim(),
+        description: newDescription.trim(),
+        priority: newPriority,
+        tags: parseCsvList(newTags),
+        requiredCapabilities: parseCsvList(newCapabilities),
+      });
+      setTasks((prev) => [created, ...prev]);
+      setNewTitle('');
+      setNewDescription('');
+      setNewPriority(1);
+      setNewTags('');
+      setNewCapabilities('');
+      setCreateOpen(false);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to create task');
+    }
+  };
+
+  const handleOpenTask = async (taskId: string) => {
+    try {
+      const detail = await transport.getTask(taskId);
+      setSelectedTask(detail);
+      setEditTitle(detail.title);
+      setEditDescription(detail.description);
+      setEditPriority(detail.priority);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to load task details');
+    }
+  };
+
+  const handleSaveTask = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!selectedTask) return;
+    try {
+      const updated = await transport.updateTask(selectedTask.id, {
+        title: editTitle.trim(),
+        description: editDescription.trim(),
+        priority: editPriority,
+      });
+      setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      setSelectedTask((prev) => (prev ? { ...prev, ...updated } : null));
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to save task');
+    }
+  };
+
+  const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
+
+  return (
+    <div className="min-h-screen bg-stone-950 text-stone-100">
+      <header className="border-b border-stone-800 bg-stone-900/80 px-6 py-4 backdrop-blur">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-amber-500/40 bg-amber-950/60 text-amber-300">
+              <Hammer className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold tracking-tight text-amber-100">
+                Kobo <span className="font-normal text-amber-400/80">工房</span>
+              </h1>
+              <p className="text-xs text-stone-400">
+                {activeProject ? activeProject.name : 'Loading workshop...'}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="inline-flex items-center gap-2 rounded-lg bg-amber-600 px-3.5 py-2 text-sm font-medium text-stone-950 hover:bg-amber-500 focus-visible:outline-2 focus-visible:outline-amber-300"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            New Task
+          </button>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-7xl space-y-5 px-6 py-6">
+        {errorMessage && (
+          <div
+            role="alert"
+            className="flex items-center justify-between rounded-lg border border-rose-700/70 bg-rose-950/60 px-4 py-2.5 text-sm text-rose-200"
+          >
+            <span>{errorMessage}</span>
+            <button
+              type="button"
+              onClick={() => setErrorMessage(null)}
+              className="text-xs underline hover:text-white"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        <search aria-label="Filter workshop tasks">
+          <form
+            onSubmit={(e) => e.preventDefault()}
+            className="flex flex-wrap items-end gap-3 rounded-xl border border-stone-800 bg-stone-900/50 p-3.5"
+          >
+            <div className="flex min-w-56 flex-1 flex-col gap-1">
+              <label htmlFor="task-search" className="text-xs font-medium text-stone-400">
+                Search tasks
+              </label>
+              <div className="relative">
+                <Search
+                  className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-stone-500"
+                  aria-hidden="true"
+                />
+                <input
+                  id="task-search"
+                  name="search"
+                  type="search"
+                  value={searchText}
+                  onChange={(e) => setSearchText(e.target.value)}
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  placeholder="Title, tag, or capability..."
+                  className="w-full rounded-lg border border-stone-700 bg-stone-950 py-1.5 pl-8 pr-3 text-sm text-stone-100 placeholder:text-stone-500 focus-visible:outline-2 focus-visible:outline-amber-400"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label htmlFor="status-filter" className="text-xs font-medium text-stone-400">
+                Status
+              </label>
+              <select
+                id="status-filter"
+                name="status"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as TaskStatus | '')}
+                className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-sm text-stone-100 focus-visible:outline-2 focus-visible:outline-amber-400"
+              >
+                <option value="">All statuses</option>
+                {TASK_STATUSES.map((s) => (
+                  <option key={s} value={s}>
+                    {s.replace('_', ' ')}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </form>
+        </search>
+
+        <TaskTable tasks={filteredTasks} onSelectTask={handleOpenTask} />
+      </main>
+
+      <ModalDialog open={createOpen} title="Create Workshop Task" onClose={() => setCreateOpen(false)}>
+        <form onSubmit={handleCreateTask} className="space-y-4">
+          <div className="flex flex-col gap-1">
+            <label htmlFor="create-title" className="text-sm font-medium text-stone-300">
+              Title <span aria-hidden="true">*</span>
+            </label>
+            <input
+              id="create-title"
+              name="title"
+              type="text"
+              required
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label htmlFor="create-desc" className="text-sm font-medium text-stone-300">
+              Description
+            </label>
+            <textarea
+              id="create-desc"
+              name="description"
+              rows={3}
+              value={newDescription}
+              onChange={(e) => setNewDescription(e.target.value)}
+              className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="flex flex-col gap-1">
+              <label htmlFor="create-priority" className="text-sm font-medium text-stone-300">
+                Priority
+              </label>
+              <select
+                id="create-priority"
+                name="priority"
+                value={newPriority}
+                onChange={(e) => setNewPriority(Number(e.target.value) as TaskPriority)}
+                className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
+              >
+                {TASK_PRIORITIES.map((p) => (
+                  <option key={p} value={p}>
+                    {TASK_PRIORITY_LABELS[p]}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label htmlFor="create-capabilities" className="text-sm font-medium text-stone-300">
+                Required Capabilities
+              </label>
+              <input
+                id="create-capabilities"
+                name="capabilities"
+                type="text"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder="frontend, threejs"
+                value={newCapabilities}
+                onChange={(e) => setNewCapabilities(e.target.value)}
+                className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label htmlFor="create-tags" className="text-sm font-medium text-stone-300">
+              Tags (comma separated)
+            </label>
+            <input
+              id="create-tags"
+              name="tags"
+              type="text"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder="ui, sprint-1"
+              value={newTags}
+              onChange={(e) => setNewTags(e.target.value)}
+              className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setCreateOpen(false)}
+              className="rounded-lg border border-stone-700 px-3.5 py-2 text-sm text-stone-300 hover:bg-stone-800"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-stone-950 hover:bg-amber-500"
+            >
+              Create Task
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      <ModalDialog
+        open={selectedTask !== null}
+        title={selectedTask ? `Task: ${selectedTask.title}` : 'Task Detail'}
+        onClose={() => setSelectedTask(null)}
+        wide
+      >
+        {selectedTask && (
+          <div className="space-y-5">
+            <form onSubmit={handleSaveTask} className="space-y-3">
+              <div className="flex flex-col gap-1">
+                <label htmlFor="edit-title" className="text-xs font-medium text-stone-400">
+                  Task Title
+                </label>
+                <input
+                  id="edit-title"
+                  name="title"
+                  type="text"
+                  required
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label htmlFor="edit-desc" className="text-xs font-medium text-stone-400">
+                  Description
+                </label>
+                <textarea
+                  id="edit-desc"
+                  name="description"
+                  rows={3}
+                  value={editDescription}
+                  onChange={(e) => setEditDescription(e.target.value)}
+                  className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
+                />
+              </div>
+
+              <div className="flex items-end justify-between gap-3">
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="edit-priority" className="text-xs font-medium text-stone-400">
+                    Priority
+                  </label>
+                  <select
+                    id="edit-priority"
+                    name="priority"
+                    value={editPriority}
+                    onChange={(e) => setEditPriority(Number(e.target.value) as TaskPriority)}
+                    className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-sm text-stone-100"
+                  >
+                    {TASK_PRIORITIES.map((p) => (
+                      <option key={p} value={p}>
+                        {TASK_PRIORITY_LABELS[p]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <button
+                  type="submit"
+                  className="rounded-lg bg-amber-600 px-3.5 py-2 text-sm font-medium text-stone-950 hover:bg-amber-500"
+                >
+                  Save Changes
+                </button>
+              </div>
+            </form>
+
+            <section className="border-t border-stone-800 pt-4">
+              <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-stone-400">
+                Activity Log
+              </h2>
+              <ul className="space-y-2 text-xs">
+                {selectedTask.activities.map((act) => (
+                  <li
+                    key={act.id}
+                    className="rounded-lg border border-stone-800 bg-stone-950/60 px-3 py-2"
+                  >
+                    <div className="flex items-center justify-between text-stone-400">
+                      <span className="font-mono text-amber-300">
+                        {act.actorId} ({act.kind})
+                      </span>
+                      <time dateTime={act.createdAt}>
+                        {new Date(act.createdAt).toLocaleTimeString()}
+                      </time>
+                    </div>
+                    <p className="mt-1 text-stone-200">{act.message}</p>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          </div>
+        )}
+      </ModalDialog>
+    </div>
+  );
+}

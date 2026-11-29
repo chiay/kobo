@@ -1,0 +1,32 @@
+{
+  "name": "kobo-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Kobo (工房) — Human & AI Artisan Task Workshop Suite",
+  "scripts": {
+    "build": "pnpm --filter @kobo/shared build && pnpm --filter @kobo/api build && pnpm --filter @kobo/mcp build && pnpm --filter @kobo/web build",
+    "typecheck": "pnpm --filter @kobo/shared build && pnpm -r typecheck",
+    "test": "pnpm --filter @kobo/shared build && pnpm test:system && pnpm --filter @kobo/web test",
+    "test:system": "vitest run --config vitest.system.config.ts",
+    "dev": "pnpm --filter @kobo/shared build && concurrently -n api,web \"pnpm --filter @kobo/api dev\" \"pnpm --filter @kobo/web dev\""
+  },
+  "devDependencies": {
+    "@kobo/mcp": "workspace:*",
+    "@kobo/shared": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.25.3",
+    "@nestjs/common": "^11.1.0",
+    "@nestjs/core": "^11.1.0",
+    "@nestjs/mongoose": "^11.0.3",
+    "@nestjs/testing": "^11.1.0",
+    "@types/node": "^22.15.0",
+    "axios": "^1.9.0",
+    "concurrently": "^9.1.2",
+    "dotenv": "^16.5.0",
+    "mongoose": "^8.14.0",
+    "reflect-metadata": "^0.2.2",
+    "tsup": "^8.4.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.2"
+  }
+}

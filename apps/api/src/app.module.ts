@@ -1,0 +1,51 @@
+import { Module } from '@nestjs/common';
+import { MongooseModule } from '@nestjs/mongoose';
+import { HttpModule } from '@nestjs/axios';
+import { EventEmitterModule } from '@nestjs/event-emitter';
+import { CLOCK_TOKEN, SystemClock, type Clock } from './clock';
+import { ProjectModel, ProjectSchema } from './projects/project.schema';
+import { ProjectsService } from './projects/projects.service';
+import { ProjectsController } from './projects/projects.controller';
+import { TaskModel, TaskSchema } from './tasks/task.schema';
+import { TaskActivityModel, TaskActivitySchema } from './tasks/task-activity.schema';
+import { TasksService } from './tasks/tasks.service';
+import { TasksController } from './tasks/tasks.controller';
+
+export { CLOCK_TOKEN, SystemClock };
+export type { Clock };
+
+function buildMongooseOptions() {
+  const uri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017';
+  const dbName = process.env.MONGODB_DB_NAME || 'kobo';
+  const hasCredentials = /mongodb(?:\+srv)?:\/\/[^/]+@/.test(uri);
+  const authSource =
+    process.env.MONGODB_AUTH_SOURCE || (hasCredentials ? 'admin' : undefined);
+  return {
+    uri,
+    dbName,
+    ...(authSource ? { authSource } : {}),
+  };
+}
+
+@Module({
+  imports: [
+    EventEmitterModule.forRoot(),
+    HttpModule.register({ timeout: 4000, maxRedirects: 2 }),
+    MongooseModule.forRootAsync({
+      useFactory: () => buildMongooseOptions(),
+    }),
+    MongooseModule.forFeature([
+      { name: ProjectModel.name, schema: ProjectSchema },
+      { name: TaskModel.name, schema: TaskSchema },
+      { name: TaskActivityModel.name, schema: TaskActivitySchema },
+    ]),
+  ],
+  controllers: [ProjectsController, TasksController],
+  providers: [
+    { provide: CLOCK_TOKEN, useClass: SystemClock },
+    ProjectsService,
+    TasksService,
+  ],
+  exports: [ProjectsService, TasksService],
+})
+export class AppModule {}

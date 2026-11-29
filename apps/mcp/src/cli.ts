@@ -1,0 +1,54 @@
+#!/usr/bin/env node
+import dotenv from 'dotenv';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { createKoboMcpServer } from './server.js';
+import { createKoboMcpHttpApp } from './http.js';
+
+dotenv.config();
+
+async function main() {
+  const args = process.argv.slice(2);
+  const useHttp =
+    args.includes('--http') ||
+    process.env.MCP_TRANSPORT?.toLowerCase() === 'http';
+
+  const apiUrl = process.env.KOBO_API_URL || 'http://127.0.0.1:3000/api';
+  const agentHandle = process.env.KOBO_AGENT_HANDLE || process.env.KOBO_AGENT_NAME?.toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
+  const agentName = process.env.KOBO_AGENT_NAME || agentHandle || 'kobo-artisan';
+  const capabilities = (process.env.KOBO_AGENT_CAPABILITIES || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const apiKey = process.env.KOBO_API_KEY;
+
+  if (useHttp) {
+    const port = Number(process.env.MCP_HTTP_PORT || 3001);
+    const app = createKoboMcpHttpApp({
+      apiUrl,
+      agentHandle,
+      agentName,
+      capabilities,
+      apiKey,
+    });
+    app.listen(port, () => {
+      console.error(`Kobo MCP Streamable HTTP server listening on http://127.0.0.1:${port}/mcp -> ${apiUrl}`);
+    });
+    return;
+  }
+
+  const server = createKoboMcpServer({
+    apiUrl,
+    agentHandle,
+    agentName,
+    capabilities,
+    apiKey,
+  });
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+  console.error(`Kobo MCP stdio server connected -> ${apiUrl}`);
+}
+
+main().catch((err) => {
+  console.error('Kobo MCP fatal error:', err);
+  process.exit(1);
+});

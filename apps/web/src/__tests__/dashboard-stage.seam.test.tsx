@@ -1,0 +1,182 @@
+import { describe, expect, it } from 'vitest';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import type {
+  Artisan,
+  CreateProjectInput,
+  CreateTaskInput,
+  Project,
+  Task,
+  TaskDetail,
+  UpdateTaskInput,
+  WorkshopEventEnvelope,
+} from '@kobo/shared';
+import { computeSubtaskRollup } from '@kobo/shared';
+import { App } from '../App';
+import type { WorkshopTransport } from '../api/transport';
+
+class FakeWorkshopTransport implements WorkshopTransport {
+  projects: Project[];
+  tasks: Task[];
+  artisans: Artisan[];
+  private listeners = new Set<(event: WorkshopEventEnvelope) => void>();
+
+  constructor(seed?: { projects?: Project[]; tasks?: Task[]; artisans?: Artisan[] }) {
+    const now = '2026-11-29T12:00:00.000Z';
+    this.projects = seed?.projects ?? [
+      {
+        id: 'proj-default',
+        slug: 'default',
+        name: 'Default Workshop',
+        description: 'Built-in Kobo pool',
+        webhooks: [],
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+    this.tasks = seed?.tasks ?? [];
+    this.artisans = seed?.artisans ?? [];
+  }
+
+  async listProjects(): Promise<Project[]> {
+    return [...this.projects];
+  }
+
+  async createProject(input: CreateProjectInput): Promise<Project> {
+    const now = new Date().toISOString();
+    const project: Project = {
+      id: `proj-${this.projects.length + 1}`,
+      slug: input.slug,
+      name: input.name,
+      description: input.description ?? '',
+      webhooks: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.projects.push(project);
+    return project;
+  }
+
+  async listTasks(query?: { projectId?: string; status?: string; search?: string }): Promise<Task[]> {
+    return this.tasks.filter((t) => {
+      if (query?.projectId && t.projectId !== query.projectId) return false;
+      if (query?.status && t.status !== query.status) return false;
+      if (query?.search && !t.title.toLowerCase().includes(query.search.toLowerCase())) return false;
+      return true;
+    });
+  }
+
+  async getTask(taskId: string): Promise<TaskDetail> {
+    const task = this.tasks.find((t) => t.id === taskId);
+    if (!task) throw new Error('Not found');
+    const subtasks = this.tasks.filter((t) => t.parentTaskId === taskId);
+    return {
+      ...task,
+      subtasks,
+      subtaskRollup: computeSubtaskRollup(subtasks.map((s) => s.status)),
+      activities: [
+        {
+          id: `act-${task.id}-1`,
+          taskId: task.id,
+          actorType: 'foreman',
+          actorId: 'foreman',
+          kind: 'created',
+          message: 'Task created',
+          fromStatus: null,
+          toStatus: task.status,
+          createdAt: task.createdAt,
+        },
+      ],
+    };
+  }
+
+  async createTask(input: CreateTaskInput): Promise<Task> {
+    const now = new Date().toISOString();
+    const task: Task = {
+      id: `task-${this.tasks.length + 1}`,
+      projectId: input.projectId ?? this.projects[0].id,
+      parentTaskId: input.parentTaskId ?? null,
+      title: input.title,
+      description: input.description ?? '',
+      status: input.scheduledAt || (input.blockedBy && input.blockedBy.length > 0) ? 'pending' : 'ready',
+      priority: input.priority ?? 1,
+      tags: input.tags ?? [],
+      requiredCapabilities: input.requiredCapabilities ?? [],
+      blockedBy: input.blockedBy ?? [],
+      scheduledAt: input.scheduledAt ?? null,
+      requireReview: input.requireReview ?? false,
+      assigneeId: null,
+      leaseDurationSeconds: input.leaseDurationSeconds ?? 900,
+      leaseExpiresAt: null,
+      retryCount: 0,
+      maxRetries: input.maxRetries ?? 3,
+      result: null,
+      failureReason: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.tasks.unshift(task);
+    return task;
+  }
+
+  async updateTask(taskId: string, input: UpdateTaskInput): Promise<Task> {
+    const idx = this.tasks.findIndex((t) => t.id === taskId);
+    if (idx < 0) throw new Error('Not found');
+    this.tasks[idx] = {
+      ...this.tasks[idx],
+      ...input,
+      updatedAt: new Date().toISOString(),
+    };
+    return this.tasks[idx];
+  }
+
+  async listArtisans(): Promise<Artisan[]> {
+    return [...this.artisans];
+  }
+
+  subscribeEvents(
+    _projectId: string | null,
+    onEvent: (event: WorkshopEventEnvelope) => void,
+    onStatus?: (status: 'connected' | 'reconnecting') => void,
+  ): () => void {
+    this.listeners.add(onEvent);
+    onStatus?.('connected');
+    return () => {
+      this.listeners.delete(onEvent);
+    };
+  }
+
+  emit(event: WorkshopEventEnvelope) {
+    for (const listener of this.listeners) listener(event);
+  }
+}
+
+describe('Dashboard & Workshop Stage Seam', () => {
+  it('lets a Foreman create, filter, inspect, and edit a Task in the default Project', async () => {
+    const user = userEvent.setup();
+    const transport = new FakeWorkshopTransport();
+    render(<App transport={transport} />);
+
+    expect(await screen.findByText(/Default Workshop/i)).toBeInTheDocument();
+
+    // Create task via native <dialog>
+    await user.click(screen.getByRole('button', { name: /New Task/i }));
+    const titleInput = screen.getByLabelText(/Title/i);
+    await user.type(titleInput, 'Build scroll board renderer');
+    await user.type(screen.getByLabelText(/Capabilities/i), 'frontend, threejs');
+    await user.click(screen.getByRole('button', { name: /Create Task/i }));
+
+    // Verify it appears in the accessible table
+    const table = await screen.findByRole('table');
+    expect(within(table).getByText('Build scroll board renderer')).toBeInTheDocument();
+
+    // Open inspection drawer and edit title
+    await user.click(within(table).getByText('Build scroll board renderer'));
+    const editTitle = await screen.findByLabelText(/Task Title/i);
+    await user.clear(editTitle);
+    await user.type(editTitle, 'Build pixel scroll board');
+    await user.click(screen.getByRole('button', { name: /Save Changes/i }));
+
+    expect(await within(table).findByText('Build pixel scroll board')).toBeInTheDocument();
+  });
+});
