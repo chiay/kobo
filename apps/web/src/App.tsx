@@ -10,14 +10,17 @@ import {
   type TaskDetail,
   type TaskPriority,
   type TaskStatus,
+  type WorkshopStation,
 } from '@kobo/shared';
 import {
   CheckCircle2,
+  Columns2,
   Hammer,
   LayoutGrid,
   Plus,
   Radio,
   Search,
+  Sparkles,
   Table2,
   Users,
   Webhook,
@@ -28,6 +31,12 @@ import { KanbanBoard } from './components/KanbanBoard';
 import { ModalDialog } from './components/ModalDialog';
 import { TaskTable } from './components/TaskTable';
 import { WebhooksModal } from './components/WebhooksModal';
+import {
+  projectWorkshopScene,
+  type CelebrationRecord,
+  type StatusBubbleRecord,
+} from './workshop/sceneProjection';
+import { WorkshopStage } from './workshop/WorkshopStage';
 
 const defaultTransport = new AxiosSseWorkshopTransport();
 
@@ -38,14 +47,14 @@ function parseCsvList(value: string): string[] {
     .filter(Boolean);
 }
 
-export type WorkspaceView = 'kanban' | 'table';
+export type WorkspaceView = 'split' | 'stage' | 'kanban' | 'table';
 
 interface AppProps {
   transport?: WorkshopTransport;
   initialView?: WorkspaceView;
 }
 
-export function App({ transport = defaultTransport, initialView = 'table' }: AppProps) {
+export function App({ transport = defaultTransport, initialView = 'split' }: AppProps) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -53,6 +62,8 @@ export function App({ transport = defaultTransport, initialView = 'table' }: App
   const [viewMode, setViewMode] = useState<WorkspaceView>(initialView);
   const [streamStatus, setStreamStatus] = useState<'connected' | 'reconnecting'>('connected');
   const prevStreamStatusRef = useRef<'connected' | 'reconnecting'>('connected');
+  const [bubbles, setBubbles] = useState<StatusBubbleRecord[]>([]);
+  const [celebrations, setCelebrations] = useState<CelebrationRecord[]>([]);
   const [artisansModalOpen, setArtisansModalOpen] = useState(false);
   const [webhooksModalOpen, setWebhooksModalOpen] = useState(false);
   const [reviewMessage, setReviewMessage] = useState('');
@@ -142,6 +153,29 @@ export function App({ transport = defaultTransport, initialView = 'table' }: App
               : prev.activities;
             return { ...prev, ...incomingTask, activities: nextActivities };
           });
+          if (envelope.type === 'task.status_posted' && payload.activity) {
+            const actorHandle = payload.activity.actorId || incomingTask.assigneeId;
+            if (actorHandle) {
+              setBubbles((prev) => [
+                ...prev.slice(-15),
+                {
+                  artisanHandle: actorHandle,
+                  taskId: incomingTask.id,
+                  message: payload.activity!.message,
+                  expiresAtMs: Date.now() + 10_000,
+                },
+              ]);
+            }
+          }
+          if (envelope.type === 'task.completed' && incomingTask.assigneeId) {
+            setCelebrations((prev) => [
+              ...prev.slice(-10),
+              {
+                artisanHandle: incomingTask.assigneeId!,
+                expiresAtMs: Date.now() + 6_000,
+              },
+            ]);
+          }
         }
         if (payload.artisan) {
           const incomingArtisan = payload.artisan;
@@ -278,6 +312,43 @@ export function App({ transport = defaultTransport, initialView = 'table' }: App
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
 
+  const sceneProjection = useMemo(
+    () =>
+      projectWorkshopScene({
+        tasks,
+        artisans,
+        bubbles,
+        celebrations,
+      }),
+    [tasks, artisans, bubbles, celebrations],
+  );
+
+  const handleSelectStation = (station: WorkshopStation) => {
+    if (station === 'review_counter') {
+      const reviewTask = tasks.find((t) => t.status === 'awaiting_review');
+      if (reviewTask) {
+        void handleOpenTask(reviewTask.id);
+        return;
+      }
+      setStatusFilter('awaiting_review');
+    } else if (station === 'workbenches') {
+      setStatusFilter('in_progress');
+    } else if (station === 'scroll_board') {
+      setStatusFilter('ready');
+    } else if (station === 'completed_shelf') {
+      setStatusFilter('completed');
+    }
+    if (viewMode === 'stage') setViewMode('split');
+  };
+
+  const handleSelectArtisanFromStage = (_artisanId: string, activeTaskId: string | null) => {
+    if (activeTaskId) {
+      void handleOpenTask(activeTaskId);
+    } else {
+      setArtisansModalOpen(true);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-stone-950 text-stone-100">
       <header className="border-b border-stone-800 bg-stone-900/80 px-6 py-4 backdrop-blur">
@@ -311,6 +382,28 @@ export function App({ transport = defaultTransport, initialView = 'table' }: App
             </span>
 
             <div role="group" aria-label="Workspace view" className="inline-flex rounded-lg border border-stone-700 bg-stone-950 p-0.5 text-xs">
+              <button
+                type="button"
+                aria-pressed={viewMode === 'split'}
+                onClick={() => setViewMode('split')}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 ${
+                  viewMode === 'split' ? 'bg-amber-600 font-semibold text-stone-950' : 'text-stone-300 hover:text-white'
+                }`}
+              >
+                <Columns2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Split
+              </button>
+              <button
+                type="button"
+                aria-pressed={viewMode === 'stage'}
+                onClick={() => setViewMode('stage')}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 ${
+                  viewMode === 'stage' ? 'bg-amber-600 font-semibold text-stone-950' : 'text-stone-300 hover:text-white'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                Stage
+              </button>
               <button
                 type="button"
                 aria-pressed={viewMode === 'kanban'}
@@ -411,61 +504,74 @@ export function App({ transport = defaultTransport, initialView = 'table' }: App
           </div>
         )}
 
-        <search aria-label="Filter workshop tasks">
-          <form
-            onSubmit={(e) => e.preventDefault()}
-            className="flex flex-wrap items-end gap-3 rounded-xl border border-stone-800 bg-stone-900/50 p-3.5"
-          >
-            <div className="flex min-w-56 flex-1 flex-col gap-1">
-              <label htmlFor="task-search" className="text-xs font-medium text-stone-400">
-                Search tasks
-              </label>
-              <div className="relative">
-                <Search
-                  className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-stone-500"
-                  aria-hidden="true"
-                />
-                <input
-                  id="task-search"
-                  name="search"
-                  type="search"
-                  value={searchText}
-                  onChange={(e) => setSearchText(e.target.value)}
-                  autoCorrect="off"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  placeholder="Title, tag, or capability..."
-                  className="w-full rounded-lg border border-stone-700 bg-stone-950 py-1.5 pl-8 pr-3 text-sm text-stone-100 placeholder:text-stone-500 focus-visible:outline-2 focus-visible:outline-amber-400"
-                />
-              </div>
-            </div>
+        {(viewMode === 'split' || viewMode === 'stage') && (
+          <WorkshopStage
+            projection={sceneProjection}
+            expanded={viewMode === 'stage'}
+            onSelectStation={handleSelectStation}
+            onSelectArtisan={handleSelectArtisanFromStage}
+          />
+        )}
 
-            <div className="flex flex-col gap-1">
-              <label htmlFor="status-filter" className="text-xs font-medium text-stone-400">
-                Status
-              </label>
-              <select
-                id="status-filter"
-                name="status"
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as TaskStatus | '')}
-                className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-sm text-stone-100 focus-visible:outline-2 focus-visible:outline-amber-400"
+        {viewMode !== 'stage' && (
+          <>
+            <search aria-label="Filter workshop tasks">
+              <form
+                onSubmit={(e) => e.preventDefault()}
+                className="flex flex-wrap items-end gap-3 rounded-xl border border-stone-800 bg-stone-900/50 p-3.5"
               >
-                <option value="">All statuses</option>
-                {TASK_STATUSES.map((s) => (
-                  <option key={s} value={s}>
-                    {s.replace('_', ' ')}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </form>
-        </search>
+                <div className="flex min-w-56 flex-1 flex-col gap-1">
+                  <label htmlFor="task-search" className="text-xs font-medium text-stone-400">
+                    Search tasks
+                  </label>
+                  <div className="relative">
+                    <Search
+                      className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-stone-500"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="task-search"
+                      name="search"
+                      type="search"
+                      value={searchText}
+                      onChange={(e) => setSearchText(e.target.value)}
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      placeholder="Title, tag, or capability..."
+                      className="w-full rounded-lg border border-stone-700 bg-stone-950 py-1.5 pl-8 pr-3 text-sm text-stone-100 placeholder:text-stone-500 focus-visible:outline-2 focus-visible:outline-amber-400"
+                    />
+                  </div>
+                </div>
 
-        {viewMode === 'kanban' ? (
-          <KanbanBoard tasks={filteredTasks} onSelectTask={handleOpenTask} />
-        ) : (
-          <TaskTable tasks={filteredTasks} onSelectTask={handleOpenTask} />
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="status-filter" className="text-xs font-medium text-stone-400">
+                    Status
+                  </label>
+                  <select
+                    id="status-filter"
+                    name="status"
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value as TaskStatus | '')}
+                    className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-sm text-stone-100 focus-visible:outline-2 focus-visible:outline-amber-400"
+                  >
+                    <option value="">All statuses</option>
+                    {TASK_STATUSES.map((s) => (
+                      <option key={s} value={s}>
+                        {s.replace('_', ' ')}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </form>
+            </search>
+
+            {viewMode === 'kanban' ? (
+              <KanbanBoard tasks={filteredTasks} onSelectTask={handleOpenTask} />
+            ) : (
+              <TaskTable tasks={filteredTasks} onSelectTask={handleOpenTask} />
+            )}
+          </>
         )}
       </main>
 

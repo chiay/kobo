@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type {
   Artisan,
@@ -14,6 +14,7 @@ import type {
 import { computeSubtaskRollup } from '@kobo/shared';
 import { App } from '../App';
 import type { WorkshopTransport } from '../api/transport';
+import { projectWorkshopScene } from '../workshop/sceneProjection';
 
 class FakeWorkshopTransport implements WorkshopTransport {
   projects: Project[];
@@ -299,7 +300,7 @@ describe('Dashboard & Workshop Stage Seam', () => {
     await user.type(screen.getByLabelText(/Capabilities \(CSV\)/i), 'docs, review');
     await user.click(screen.getByRole('button', { name: /Save Artisan/i }));
 
-    expect(await screen.findByText('Scribe One')).toBeInTheDocument();
+    expect((await screen.findAllByText('Scribe One')).length).toBeGreaterThanOrEqual(1);
     await user.click(screen.getByRole('button', { name: /Issue Key/i }));
     expect(await screen.findByText(/kobo_test_key_123456/i)).toBeInTheDocument();
   });
@@ -365,15 +366,138 @@ describe('Dashboard & Workshop Stage Seam', () => {
       updatedAt: now,
     };
 
-    transport.emit({
-      eventId: 'evt-live-1',
-      type: 'task.claimed',
-      projectId: 'proj-default',
-      timestamp: now,
-      payload: { task: liveTask },
+    act(() => {
+      transport.emit({
+        eventId: 'evt-live-1',
+        type: 'task.claimed',
+        projectId: 'proj-default',
+        timestamp: now,
+        payload: { task: liveTask },
+      });
     });
 
     const workbenchesCol = screen.getByLabelText(/Workbenches column/i);
     expect(await within(workbenchesCol).findByText('Live MCP forged sword')).toBeInTheDocument();
+  });
+
+  it('projects Tasks, Artisans, Review Counter lantern, and timed speech bubbles deterministically onto Workshop stations', () => {
+    const now = '2026-11-29T12:00:00.000Z';
+    const baseTask: Task = {
+      id: 't-1',
+      projectId: 'proj-default',
+      parentTaskId: null,
+      title: 'Forge katana blade',
+      description: '',
+      status: 'in_progress',
+      priority: 2,
+      tags: [],
+      requiredCapabilities: [],
+      blockedBy: [],
+      scheduledAt: null,
+      requireReview: false,
+      assigneeId: 'smith-1',
+      leaseDurationSeconds: 900,
+      leaseExpiresAt: null,
+      retryCount: 0,
+      maxRetries: 3,
+      result: null,
+      failureReason: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const reviewTask: Task = {
+      ...baseTask,
+      id: 't-2',
+      title: 'Inspect temper line',
+      status: 'awaiting_review',
+      assigneeId: 'scribe-1',
+    };
+
+    const artisans: Artisan[] = [
+      {
+        id: 'a-1',
+        handle: 'smith-1',
+        name: 'Smith One',
+        capabilities: ['backend'],
+        spriteConfig: { archetype: 'blacksmith', primaryColor: '#c2410c', accentColor: '#fbbf24' },
+        presenceStatus: 'working',
+        currentTaskId: 't-1',
+        hasApiKey: false,
+        lastSeenAt: now,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'a-2',
+        handle: 'scribe-1',
+        name: 'Scribe One',
+        capabilities: ['review'],
+        spriteConfig: { archetype: 'scribe', primaryColor: '#1d4ed8', accentColor: '#93c5fd' },
+        presenceStatus: 'idle',
+        currentTaskId: null,
+        hasApiKey: false,
+        lastSeenAt: now,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+
+    const projection = projectWorkshopScene({
+      tasks: [baseTask, reviewTask],
+      artisans,
+      bubbles: [
+        {
+          artisanHandle: 'smith-1',
+          taskId: 't-1',
+          message: 'Hammering steel at 800C',
+          expiresAtMs: 5000,
+        },
+      ],
+      nowMs: 2000,
+    });
+
+    expect(projection.reviewLanternLit).toBe(true);
+    expect(projection.stations.workbenches.count).toBe(1);
+    expect(projection.stations.review_counter.count).toBe(1);
+
+    const smith = projection.artisans.find((a) => a.handle === 'smith-1')!;
+    expect(smith.station).toBe('workbenches');
+    expect(smith.animationState).toBe('crafting');
+    expect(smith.speechBubble).toBe('Hammering steel at 800C');
+
+    const scribe = projection.artisans.find((a) => a.handle === 'scribe-1')!;
+    expect(scribe.station).toBe('review_counter');
+    expect(scribe.animationState).toBe('waiting_review');
+
+    // Bubble expires cleanly after expiresAtMs
+    const expiredProj = projectWorkshopScene({
+      tasks: [baseTask, reviewTask],
+      artisans,
+      bubbles: [
+        {
+          artisanHandle: 'smith-1',
+          taskId: 't-1',
+          message: 'Hammering steel at 800C',
+          expiresAtMs: 5000,
+        },
+      ],
+      nowMs: 6000,
+    });
+    expect(expiredProj.artisans.find((a) => a.handle === 'smith-1')!.speechBubble).toBeNull();
+  });
+
+  it('renders Workshop Stage in Split View and opens the Review Counter task drawer on station click', async () => {
+    const user = userEvent.setup();
+    const transport = new FakeWorkshopTransport();
+    const reviewTask = await transport.createTask({ title: 'Review lantern shader', requireReview: true });
+    reviewTask.status = 'awaiting_review';
+    render(<App transport={transport} />);
+
+    expect(await screen.findByLabelText(/Kobo Pixel-Art Workshop Stage/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Review Lantern Lit \(1\)/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Review Counter/i }));
+    expect(await screen.findByText(/Awaiting Foreman Review/i)).toBeInTheDocument();
   });
 });
