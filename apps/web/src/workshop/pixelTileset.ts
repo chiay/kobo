@@ -1,19 +1,52 @@
+import { createSafeCanvas, px } from './pixelPalette';
+
 export const TILE_SIZE = 16;
 
 export type CraftAlcoveId = 'forge' | 'scriptorium' | 'carpentry' | 'alchemy';
 export type AtelierAmbiance = 'auto' | 'morning' | 'dusk' | 'night' | 'rain';
 export type ResolvedAmbiance = Exclude<AtelierAmbiance, 'auto'>;
 
-function px(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  color: string,
-) {
-  ctx.fillStyle = color;
-  ctx.fillRect(Math.floor(x), Math.floor(y), Math.floor(w), Math.floor(h));
+const floorCache = new Map<string, HTMLCanvasElement>();
+
+export function compileRoomFloorCanvas(
+  cols: number,
+  rows: number,
+  wallRows: number,
+  tatamiRect: { colStart: number; colEnd: number; rowStart: number; rowEnd: number },
+): HTMLCanvasElement {
+  const key = `${cols}x${rows}:${wallRows}:${tatamiRect.colStart},${tatamiRect.colEnd},${tatamiRect.rowStart},${tatamiRect.rowEnd}`;
+  const cached = floorCache.get(key);
+  if (cached) return cached;
+
+  const [canvas, ctx] = createSafeCanvas(cols * TILE_SIZE, rows * TILE_SIZE);
+  if (ctx) {
+    for (let r = wallRows; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const tx = c * TILE_SIZE;
+        const ty = r * TILE_SIZE;
+        const inTatami =
+          c >= tatamiRect.colStart &&
+          c <= tatamiRect.colEnd &&
+          r >= tatamiRect.rowStart &&
+          r <= tatamiRect.rowEnd;
+        if (inTatami) {
+          drawTatamiTile(
+            ctx,
+            tx,
+            ty,
+            r === tatamiRect.rowStart,
+            r === tatamiRect.rowEnd,
+            c === tatamiRect.colStart,
+            c === tatamiRect.colEnd,
+          );
+        } else {
+          drawWoodFloorTile(ctx, tx, ty, c, r);
+        }
+      }
+    }
+  }
+  floorCache.set(key, canvas);
+  return canvas;
 }
 
 export function drawWoodFloorTile(

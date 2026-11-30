@@ -288,6 +288,7 @@ export const zhCN: TranslationSchema = {
       beatsGroupAria: '剧情动作触发器',
       toggle: '导演模式',
       spawnDemoCast: '生成演示阵容',
+      sampleSpeech: '正在 820℃ 淬火锻造刀刃！',
       pause: '暂停',
       resume: '继续',
       pauseAria: '暂停或继续动画',

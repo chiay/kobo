@@ -115,6 +115,18 @@ export function createShadingRamp(hex: string): PixelShadingRamp {
   return ramp;
 }
 
+export function px(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  color: string,
+) {
+  ctx.fillStyle = color;
+  ctx.fillRect(Math.floor(x), Math.floor(y), Math.floor(w), Math.floor(h));
+}
+
 export function createSafeCanvas(
   width: number,
   height: number,

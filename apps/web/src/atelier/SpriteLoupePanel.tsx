@@ -7,9 +7,9 @@ import type { PortraitExpression } from '../workshop/pixelPortraits';
 import {
   compileArtisanSpriteSheet,
   FRAMES_PER_ROW,
+  selectAnimRowForState,
   SPRITE_H,
   SPRITE_W,
-  type SpriteAnimRow,
 } from '../workshop/pixelSprites';
 import type { ProjectedArtisan } from '../workshop/sceneProjection';
 
@@ -20,21 +20,21 @@ interface SpriteLoupePanelProps {
 
 const EXPRESSIONS: PortraitExpression[] = ['neutral', 'focused', 'happy', 'flustered'];
 
-function activeRowForArtisan(artisan: ProjectedArtisan): SpriteAnimRow {
-  if (artisan.animationState === 'crafting') return `craft_${artisan.spriteConfig.archetype}`;
-  if (artisan.animationState === 'celebrating') return 'celebrate';
-  if (artisan.animationState === 'failed_flustered') return 'flustered';
-  if (artisan.animationState === 'walking') return 'walk_down';
-  return 'idle_rest';
-}
-
 export function SpriteLoupePanel({ artisan, activeFrame }: SpriteLoupePanelProps) {
   const { t } = useTranslation();
   const stripCanvasRef = useRef<HTMLCanvasElement>(null);
 
   const normalizedFrame = ((activeFrame % FRAMES_PER_ROW) + FRAMES_PER_ROW) % FRAMES_PER_ROW;
   const resolved = artisan ? resolveSpriteConfig(artisan.spriteConfig, artisan.handle) : null;
-  const rowName = artisan ? activeRowForArtisan(artisan) : 'idle_rest';
+  const rowName = artisan
+    ? selectAnimRowForState(
+        artisan.spriteConfig.archetype,
+        artisan.animationState,
+        artisan.errandPhase,
+        false,
+        'down',
+      )
+    : 'idle_rest';
 
   useEffect(() => {
     const target = stripCanvasRef.current;
@@ -109,10 +109,10 @@ export function SpriteLoupePanel({ artisan, activeFrame }: SpriteLoupePanelProps
             <div className="flex flex-wrap gap-3 pt-1 text-[11px] text-stone-400">
               {(
                 [
-                  ['Primary', resolved.primaryColor],
-                  ['Accent', resolved.accentColor],
-                  ['Hair', resolved.hairColor],
-                  ['Skin', SKIN_TONE_HEX[resolved.skinTone]],
+                  [t('artisansModal.primary'), resolved.primaryColor],
+                  [t('artisansModal.accent'), resolved.accentColor],
+                  [t('artisansModal.hairColor'), resolved.hairColor],
+                  [t('artisansModal.skinTone'), SKIN_TONE_HEX[resolved.skinTone]],
                 ] as const
               ).map(([label, hex]) => {
                 const ramp = createShadingRamp(hex);

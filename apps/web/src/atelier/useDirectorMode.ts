@@ -132,13 +132,18 @@ function makeDemoTask(
   };
 }
 
-export function useDirectorMode(liveArtisans: Artisan[], liveTasks: Task[]) {
+export function useDirectorMode(
+  liveArtisans: Artisan[],
+  liveTasks: Task[],
+  sampleSpeechMessage = 'Tempering blade edge at 820C!',
+) {
   const [enabled, setEnabled] = useState(false);
   const [demoArtisans, setDemoArtisans] = useState<Artisan[]>([]);
   const [demoTasks, setDemoTasks] = useState<Task[]>([]);
   const [demoBubbles, setDemoBubbles] = useState<StatusBubbleRecord[]>([]);
   const [demoCelebrations, setDemoCelebrations] = useState<CelebrationRecord[]>([]);
   const [demoFailures, setDemoFailures] = useState<FailureRecord[]>([]);
+  const [demoScrollPickupHandles, setDemoScrollPickupHandles] = useState<string[]>([]);
   const [speed, setSpeed] = useState<PlaybackSpeed>(1);
   const [paused, setPaused] = useState(false);
   const [frameIndex, setFrameIndex] = useState(0);
@@ -152,6 +157,7 @@ export function useDirectorMode(liveArtisans: Artisan[], liveTasks: Task[]) {
         setDemoBubbles([]);
         setDemoCelebrations([]);
         setDemoFailures([]);
+        setDemoScrollPickupHandles([]);
       } else {
         setPaused(false);
         setSpeed(1);
@@ -172,6 +178,7 @@ export function useDirectorMode(liveArtisans: Artisan[], liveTasks: Task[]) {
     setDemoBubbles([]);
     setDemoCelebrations([]);
     setDemoFailures([]);
+    setDemoScrollPickupHandles([]);
   }, []);
 
   const triggerBeat = useCallback(
@@ -193,7 +200,7 @@ export function useDirectorMode(liveArtisans: Artisan[], liveTasks: Task[]) {
           {
             artisanHandle: target.handle,
             taskId: 'demo-speech',
-            message: 'Tempering blade edge at 820C!',
+            message: sampleSpeechMessage,
             expiresAtMs: farFuture,
           },
         ]);
@@ -202,12 +209,19 @@ export function useDirectorMode(liveArtisans: Artisan[], liveTasks: Task[]) {
 
       setDemoCelebrations(clearForHandle);
       setDemoFailures(clearForHandle);
+      setDemoScrollPickupHandles((prev) => prev.filter((h) => h !== target.handle));
 
-      if (beat === 'claim_scroll' || beat === 'craft') {
+      if (beat === 'claim_scroll') {
+        setDemoTasks((prev) => [
+          ...prev.filter((t) => t.assigneeId !== target.handle),
+          makeDemoTask(`demo-scroll-${target.handle}`, 'Pluck commission scroll', 'ready', null),
+        ]);
+        setDemoScrollPickupHandles((prev) => [...prev, target.handle]);
+      } else if (beat === 'craft') {
         setDemoTasks((prev) => [
           ...prev.filter((t) => t.assigneeId !== target.handle),
           makeDemoTask(
-            `demo-${beat}-${target.handle}`,
+            `demo-craft-${target.handle}`,
             'Craft heirloom piece',
             'in_progress',
             target.handle,
@@ -259,7 +273,7 @@ export function useDirectorMode(liveArtisans: Artisan[], liveTasks: Task[]) {
         setDemoTasks((prev) => prev.filter((t) => t.assigneeId !== target.handle));
       }
     },
-    [demoArtisans],
+    [demoArtisans, sampleSpeechMessage],
   );
 
   const stepFrame = useCallback((delta: -1 | 1) => {
@@ -269,14 +283,38 @@ export function useDirectorMode(liveArtisans: Artisan[], liveTasks: Task[]) {
 
   const directorProjection: WorkshopSceneProjection | null = useMemo(() => {
     if (!enabled) return null;
-    return projectWorkshopScene({
+    const base = projectWorkshopScene({
       tasks: demoTasks,
       artisans: demoArtisans,
       bubbles: demoBubbles,
       celebrations: demoCelebrations,
       failures: demoFailures,
     });
-  }, [enabled, demoTasks, demoArtisans, demoBubbles, demoCelebrations, demoFailures]);
+    if (demoScrollPickupHandles.length === 0) return base;
+    return {
+      ...base,
+      artisans: base.artisans.map((art) =>
+        demoScrollPickupHandles.includes(art.handle)
+          ? {
+              ...art,
+              station: 'scroll_board',
+              zone: 'scroll_board',
+              animationState: 'walking',
+              errandPhase: 'pluck_scroll',
+              emoteIcon: '!',
+            }
+          : art,
+      ),
+    };
+  }, [
+    enabled,
+    demoTasks,
+    demoArtisans,
+    demoBubbles,
+    demoCelebrations,
+    demoFailures,
+    demoScrollPickupHandles,
+  ]);
 
   return {
     enabled,

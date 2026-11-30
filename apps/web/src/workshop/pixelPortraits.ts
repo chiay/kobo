@@ -1,21 +1,9 @@
 import type { ResolvedSpriteConfig } from '@kobo/shared';
-import { createSafeCanvas, createShadingRamp, SKIN_TONE_HEX } from './pixelPalette';
+import { createSafeCanvas, createShadingRamp, px, SKIN_TONE_HEX } from './pixelPalette';
 
 export type PortraitExpression = 'neutral' | 'focused' | 'happy' | 'flustered';
 
 const portraitCache = new Map<string, HTMLCanvasElement>();
-
-function px(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  color: string,
-) {
-  ctx.fillStyle = color;
-  ctx.fillRect(Math.floor(x), Math.floor(y), Math.floor(w), Math.floor(h));
-}
 
 export function compileArtisanPortrait(
   resolved: ResolvedSpriteConfig,

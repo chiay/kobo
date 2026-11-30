@@ -288,6 +288,7 @@ export const zhTW: TranslationSchema = {
       beatsGroupAria: '劇情動作觸發器',
       toggle: '導演模式',
       spawnDemoCast: '產生示範陣容',
+      sampleSpeech: '正在 820℃ 淬火鍛造刀刃！',
       pause: '暫停',
       resume: '繼續',
       pauseAria: '暫停或繼續動畫',

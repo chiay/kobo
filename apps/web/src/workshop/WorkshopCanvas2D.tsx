@@ -1,24 +1,24 @@
 import { useEffect, useRef } from 'react';
 import { resolveSpriteConfig, type WorkshopStation } from '@kobo/shared';
 import type { ProjectedArtisan, WorkshopSceneProjection } from './sceneProjection';
+import { archetypeToAlcove, GRID_COLS, GRID_ROWS } from './choreography';
 import {
   compileArtisanSpriteSheet,
   FRAMES_PER_ROW,
+  selectAnimRowForState,
   SPRITE_H,
   SPRITE_W,
-  type SpriteAnimRow,
 } from './pixelSprites';
 import {
+  compileRoomFloorCanvas,
   drawBackWallStrip,
   drawCompletedShelf,
   drawCraftAlcove,
   drawPottedBonsai,
   drawReviewCounter,
   drawScrollBoard,
-  drawTatamiTile,
   drawTeaHearth,
   drawWallLantern,
-  drawWoodFloorTile,
   TILE_SIZE,
   type AtelierAmbiance,
   type CraftAlcoveId,
@@ -95,6 +95,8 @@ interface ActorRuntime {
   x: number;
   y: number;
   facing: 'down' | 'up' | 'left' | 'right';
+  waypointKey: string;
+  waypointIdx: number;
 }
 
 function resolveAmbiance(ambiance: AtelierAmbiance): ResolvedAmbiance {
@@ -110,16 +112,15 @@ function getTargetPixelPos(
   layout: RoomLayout,
   index: number,
 ): { x: number; y: number } {
+  if (art.errandPhase === 'pluck_scroll') {
+    return {
+      x: layout.scrollBoard.x + 14 + (index % 2) * 10,
+      y: layout.scrollBoard.y + 34,
+    };
+  }
   if (art.station === 'workbenches') {
     const alcoveKey: CraftAlcoveId =
-      art.craftAlcove ??
-      (art.spriteConfig.archetype === 'blacksmith'
-        ? 'forge'
-        : art.spriteConfig.archetype === 'scribe'
-          ? 'scriptorium'
-          : art.spriteConfig.archetype === 'carpenter'
-            ? 'carpentry'
-            : 'alchemy');
+      art.craftAlcove ?? archetypeToAlcove(art.spriteConfig.archetype);
     const a = layout.alcoves[alcoveKey];
     return { x: a.x + 12 + (index % 2) * 8, y: a.y + 34 };
   }
@@ -147,29 +148,6 @@ function getTargetPixelPos(
     x: layout.teaHearth.x + offsets[slot].dx,
     y: layout.teaHearth.y + offsets[slot].dy,
   };
-}
-
-function selectAnimRow(
-  art: ProjectedArtisan,
-  moving: boolean,
-  facing: 'down' | 'up' | 'left' | 'right',
-): SpriteAnimRow {
-  if (moving) {
-    if (
-      art.errandPhase === 'carry_to_alcove' ||
-      art.errandPhase === 'carry_to_review' ||
-      art.errandPhase === 'carry_to_shelf'
-    ) {
-      return 'carry';
-    }
-    return `walk_${facing}`;
-  }
-  if (art.animationState === 'crafting') {
-    return `craft_${art.spriteConfig.archetype}`;
-  }
-  if (art.animationState === 'celebrating') return 'celebrate';
-  if (art.animationState === 'failed_flustered') return 'flustered';
-  return 'idle_rest';
 }
 
 function drawSpeechAndEmoteBubble(
@@ -344,9 +322,10 @@ export function WorkshopCanvas2D({
       ctx!.fillRect(0, 0, cssW, cssH);
 
       const baseScale = Math.min(cssW / worldW, cssH / worldH);
-      const scale = Math.max(1, baseScale * p.zoom);
+      // Snap to integer pixel scale for crisp Stardew-style texels without uneven pixel widths
+      const scale = Math.max(1, Math.round(baseScale * p.zoom));
 
-      // Update actor positions along 4-direction cardinal steps
+      // Update actor positions along BFS 4-direction waypoints around furniture
       const activeIds = new Set<string>();
       const artisanDrawables: Array<{
         footY: number;
@@ -357,18 +336,40 @@ export function WorkshopCanvas2D({
         facing: 'down' | 'up' | 'left' | 'right';
       }> = [];
 
+      const scaleX = layout.cols / GRID_COLS;
+      const scaleY = layout.rows / GRID_ROWS;
+
       p.projection.artisans.forEach((art, idx) => {
         activeIds.add(art.id);
-        const target = getTargetPixelPos(art, layout, idx);
+        const finalTarget = getTargetPixelPos(art, layout, idx);
+        const waypointKey = `${art.station}:${art.errandPhase ?? ''}:${art.craftAlcove ?? ''}`;
         let runtime = actorsRef.current.get(art.id);
         if (!runtime) {
-          runtime = { x: target.x, y: target.y, facing: 'down' };
+          runtime = {
+            x: finalTarget.x,
+            y: finalTarget.y,
+            facing: 'down',
+            waypointKey,
+            waypointIdx: art.waypoints?.length ?? 0,
+          };
           actorsRef.current.set(art.id, runtime);
+        } else if (runtime.waypointKey !== waypointKey) {
+          runtime.waypointKey = waypointKey;
+          runtime.waypointIdx = 0;
         }
 
-        const stepPx = p.paused ? 0 : 48 * dt * p.playbackSpeed;
-        const dx = target.x - runtime.x;
-        const dy = target.y - runtime.y;
+        const wpList = art.waypoints ?? [];
+        const activeWp = runtime.waypointIdx < wpList.length ? wpList[runtime.waypointIdx] : null;
+        const stepTarget = activeWp
+          ? {
+              x: Math.round(activeWp.col * scaleX * TILE_SIZE),
+              y: Math.round(activeWp.row * scaleY * TILE_SIZE),
+            }
+          : finalTarget;
+
+        const stepPx = p.paused ? 0 : 54 * dt * p.playbackSpeed;
+        const dx = stepTarget.x - runtime.x;
+        const dy = stepTarget.y - runtime.y;
         let moving = false;
 
         if (Math.abs(dx) > 1.2) {
@@ -380,9 +381,12 @@ export function WorkshopCanvas2D({
           runtime.facing = dy > 0 ? 'down' : 'up';
           runtime.y += Math.sign(dy) * Math.min(Math.abs(dy), stepPx);
         } else {
-          runtime.x = target.x;
-          runtime.y = target.y;
-          if (art.animationState === 'crafting' || art.animationState === 'waiting_review') {
+          runtime.x = stepTarget.x;
+          runtime.y = stepTarget.y;
+          if (activeWp) {
+            runtime.waypointIdx++;
+            moving = true;
+          } else if (art.animationState === 'crafting' || art.animationState === 'waiting_review') {
             runtime.facing = 'up';
           }
         }
@@ -423,31 +427,14 @@ export function WorkshopCanvas2D({
       const resolvedAmbiance = resolveAmbiance(p.ambiance);
       const wallHeightPx = layout.wallRows * TILE_SIZE;
 
-      // 1. Floor tiles (cedar planks + Tea Hearth tatami mat zone)
-      for (let r = layout.wallRows; r < layout.rows; r++) {
-        for (let c = 0; c < layout.cols; c++) {
-          const tx = c * TILE_SIZE;
-          const ty = r * TILE_SIZE;
-          const inTatami =
-            c >= layout.tatamiRect.colStart &&
-            c <= layout.tatamiRect.colEnd &&
-            r >= layout.tatamiRect.rowStart &&
-            r <= layout.tatamiRect.rowEnd;
-          if (inTatami) {
-            drawTatamiTile(
-              ctx!,
-              tx,
-              ty,
-              r === layout.tatamiRect.rowStart,
-              r === layout.tatamiRect.rowEnd,
-              c === layout.tatamiRect.colStart,
-              c === layout.tatamiRect.colEnd,
-            );
-          } else {
-            drawWoodFloorTile(ctx!, tx, ty, c, r);
-          }
-        }
-      }
+      // 1. Cached offscreen floor atlas (cedar planks + Tea Hearth tatami mat zone)
+      const floorAtlas = compileRoomFloorCanvas(
+        layout.cols,
+        layout.rows,
+        layout.wallRows,
+        layout.tatamiRect,
+      );
+      ctx!.drawImage(floorAtlas, 0, 0);
 
       // 2. Back timber & shikkui plaster wall + shoji windows + wall lanterns
       drawBackWallStrip(ctx!, worldW, wallHeightPx, resolvedAmbiance, simTime, layout.windowXs);
@@ -475,16 +462,7 @@ export function WorkshopCanvas2D({
       const activeAlcoves = new Set<CraftAlcoveId>();
       for (const art of p.projection.artisans) {
         if (art.animationState === 'crafting') {
-          activeAlcoves.add(
-            art.craftAlcove ??
-              (art.spriteConfig.archetype === 'blacksmith'
-                ? 'forge'
-                : art.spriteConfig.archetype === 'scribe'
-                  ? 'scriptorium'
-                  : art.spriteConfig.archetype === 'carpenter'
-                    ? 'carpentry'
-                    : 'alchemy'),
-          );
+          activeAlcoves.add(art.craftAlcove ?? archetypeToAlcove(art.spriteConfig.archetype));
         }
       }
 
@@ -565,7 +543,13 @@ export function WorkshopCanvas2D({
       for (const item of artisanDrawables) {
         const resolved = resolveSpriteConfig(item.art.spriteConfig, item.art.handle);
         const sheet = compileArtisanSpriteSheet(resolved);
-        const rowName = selectAnimRow(item.art, item.moving, item.facing);
+        const rowName = selectAnimRowForState(
+          item.art.spriteConfig.archetype,
+          item.art.animationState,
+          item.art.errandPhase,
+          item.moving,
+          item.facing,
+        );
         const rowIdx = sheet.rowIndex[rowName];
 
         hitBoxesRef.current.artisans.push({

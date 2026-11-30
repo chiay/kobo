@@ -1,5 +1,5 @@
-import type { ResolvedSpriteConfig } from '@kobo/shared';
-import { createSafeCanvas, createShadingRamp, SKIN_TONE_HEX } from './pixelPalette';
+import type { ResolvedSpriteConfig, SpriteArchetype } from '@kobo/shared';
+import { createSafeCanvas, createShadingRamp, px, SKIN_TONE_HEX } from './pixelPalette';
 
 export const SPRITE_W = 16;
 export const SPRITE_H = 32;
@@ -34,16 +34,28 @@ const ROW_INDEX = Object.fromEntries(SPRITE_ANIM_ROWS.map((name, idx) => [name, 
   number
 >;
 
-function px(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  color: string,
-) {
-  ctx.fillStyle = color;
-  ctx.fillRect(Math.floor(x), Math.floor(y), Math.floor(w), Math.floor(h));
+export function selectAnimRowForState(
+  archetype: SpriteArchetype,
+  animationState: string,
+  errandPhase: string | undefined,
+  moving: boolean,
+  facing: 'down' | 'up' | 'left' | 'right' = 'down',
+): SpriteAnimRow {
+  if (moving) {
+    if (
+      errandPhase === 'carry_to_alcove' ||
+      errandPhase === 'carry_to_review' ||
+      errandPhase === 'carry_to_shelf'
+    ) {
+      return 'carry';
+    }
+    return `walk_${facing}`;
+  }
+  if (animationState === 'crafting') return `craft_${archetype}`;
+  if (animationState === 'celebrating') return 'celebrate';
+  if (animationState === 'failed_flustered') return 'flustered';
+  if (animationState === 'walking') return `walk_${facing}`;
+  return 'idle_rest';
 }
 
 function drawCharacterFrame(

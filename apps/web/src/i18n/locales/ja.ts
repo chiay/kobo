@@ -288,6 +288,7 @@ export const ja: TranslationSchema = {
       beatsGroupAria: '演出シナリオトリガー',
       toggle: '監督モード',
       spawnDemoCast: 'デモ職人を配置',
+      sampleSpeech: '820℃で刃先を焼き入れ中！',
       pause: '一時停止',
       resume: '再生',
       pauseAria: 'アニメーションを一時停止または再生',

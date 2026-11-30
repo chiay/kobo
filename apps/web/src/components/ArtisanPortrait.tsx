@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { resolveSpriteConfig, type SpriteConfig } from '@kobo/shared';
 import { compileArtisanPortrait, type PortraitExpression } from '../workshop/pixelPortraits';
 
@@ -8,6 +8,7 @@ interface ArtisanPortraitProps {
   size?: number;
   expression?: PortraitExpression;
   frame?: 0 | 1;
+  animated?: boolean;
   label?: string;
   className?: string;
 }
@@ -17,12 +18,24 @@ export function ArtisanPortrait({
   handle,
   size = 48,
   expression = 'neutral',
-  frame = 0,
+  frame,
+  animated = false,
   label,
   className = '',
 }: ArtisanPortraitProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [autoFrame, setAutoFrame] = useState<0 | 1>(0);
   const resolved = resolveSpriteConfig(config, handle);
+
+  useEffect(() => {
+    if (!animated || frame !== undefined) return;
+    const id = window.setInterval(() => {
+      setAutoFrame((prev) => (prev === 0 ? 1 : 0));
+    }, 1600);
+    return () => window.clearInterval(id);
+  }, [animated, frame]);
+
+  const activeFrame: 0 | 1 = frame ?? autoFrame;
 
   useEffect(() => {
     const target = canvasRef.current;
@@ -34,7 +47,7 @@ export function ArtisanPortrait({
       ctx = null;
     }
     if (!ctx) return;
-    const source = compileArtisanPortrait(resolved, expression, frame);
+    const source = compileArtisanPortrait(resolved, expression, activeFrame);
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, 48, 48);
     ctx.drawImage(source, 0, 0);
@@ -47,7 +60,7 @@ export function ArtisanPortrait({
     resolved.hairColor,
     resolved.accessory,
     expression,
-    frame,
+    activeFrame,
   ]);
 
   return (

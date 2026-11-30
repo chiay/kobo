@@ -30,14 +30,15 @@ export function AtelierPage({ onBackToDashboard }: AtelierPageProps) {
   const { t, i18n } = useTranslation();
   const isJa = (i18n.resolvedLanguage || 'en') === 'ja';
   const { state, actions } = useWorkshop();
-  const director = useDirectorMode(state.artisans, state.tasks);
+  const director = useDirectorMode(state.artisans, state.tasks, t('atelier.director.sampleSpeech'));
 
   const activeProjection = director.directorProjection ?? state.sceneProjection;
 
-  const [zoom, setZoom] = useState(1.15);
+  const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [ambiance, setAmbiance] = useState<AtelierAmbiance>('auto');
   const [selectedArtisanId, setSelectedArtisanId] = useState<string | null>(null);
+  const [selectedStation, setSelectedStation] = useState<WorkshopStation | null>(null);
   const [followArtisan, setFollowArtisan] = useState(false);
 
   const selectedArtisan =
@@ -46,10 +47,12 @@ export function AtelierPage({ onBackToDashboard }: AtelierPageProps) {
     null;
 
   const handleSelectArtisan = (artisanId: string) => {
+    setSelectedStation(null);
     setSelectedArtisanId(artisanId);
   };
 
   const handleSelectStation = (station: WorkshopStation) => {
+    setSelectedStation(station);
     if (station === 'review_counter') {
       actions.selectStation(station);
     }
@@ -161,7 +164,7 @@ export function AtelierPage({ onBackToDashboard }: AtelierPageProps) {
           >
             <button
               type="button"
-              onClick={() => setZoom((z) => Math.min(3.5, Number((z + 0.35).toFixed(2))))}
+              onClick={() => setZoom((z) => Math.min(4, Number((z + 0.5).toFixed(2))))}
               aria-label={t('stage.zoomInAria')}
               className="rounded p-1.5 text-stone-300 hover:bg-stone-800 hover:text-amber-200"
             >
@@ -169,7 +172,7 @@ export function AtelierPage({ onBackToDashboard }: AtelierPageProps) {
             </button>
             <button
               type="button"
-              onClick={() => setZoom((z) => Math.max(1, Number((z - 0.35).toFixed(2))))}
+              onClick={() => setZoom((z) => Math.max(1, Number((z - 0.5).toFixed(2))))}
               aria-label={t('stage.zoomOutAria')}
               className="rounded p-1.5 text-stone-300 hover:bg-stone-800 hover:text-amber-200"
             >
@@ -178,7 +181,7 @@ export function AtelierPage({ onBackToDashboard }: AtelierPageProps) {
             <button
               type="button"
               onClick={() => {
-                setZoom(1.15);
+                setZoom(1);
                 setPan({ x: 0, y: 0 });
                 setFollowArtisan(false);
               }}
@@ -258,15 +261,45 @@ export function AtelierPage({ onBackToDashboard }: AtelierPageProps) {
             )}
           </section>
 
-          {/* Stardew-Style Selected Artisan HUD Card */}
+          {/* Stardew-Style Selected Artisan / Station HUD Card */}
           <section
             aria-label={t('atelier.inspectorHeading')}
             className="rounded-xl border border-amber-800/50 bg-stone-900/80 p-3.5"
           >
             <h2 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-amber-200">
-              {t('atelier.inspectorHeading')}
+              {selectedStation ? t(`station.${selectedStation}`) : t('atelier.inspectorHeading')}
             </h2>
-            {selectedArtisan ? (
+            {selectedStation ? (
+              (() => {
+                const st = activeProjection.stations[selectedStation];
+                const stationTasks = state.tasks.filter((task) => st.taskIds.includes(task.id));
+                return (
+                  <div className="space-y-2 text-xs">
+                    <p className="text-stone-400">
+                      {t(`station.${st.id}`)}:{' '}
+                      <strong className="font-mono text-amber-200">{st.count}</strong>
+                    </p>
+                    {stationTasks.length === 0 ? (
+                      <p className="text-stone-500">{t('kanban.empty')}</p>
+                    ) : (
+                      <ul className="space-y-1">
+                        {stationTasks.slice(0, 5).map((task) => (
+                          <li key={task.id}>
+                            <button
+                              type="button"
+                              onClick={() => void actions.openTask(task.id)}
+                              className="w-full truncate rounded border border-stone-800 bg-stone-950/80 px-2 py-1 text-left text-stone-200 hover:border-amber-500/60"
+                            >
+                              {task.title}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                );
+              })()
+            ) : selectedArtisan ? (
               (() => {
                 const resolved = resolveSpriteConfig(
                   selectedArtisan.spriteConfig,
@@ -279,6 +312,7 @@ export function AtelierPage({ onBackToDashboard }: AtelierPageProps) {
                         config={selectedArtisan.spriteConfig}
                         handle={selectedArtisan.handle}
                         size={64}
+                        animated
                         expression={expressionForArtisan(selectedArtisan)}
                         label={t('atelier.portraitAria', { name: selectedArtisan.name })}
                       />

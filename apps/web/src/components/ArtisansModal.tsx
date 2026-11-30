@@ -298,6 +298,7 @@ export function ArtisansModal({
               config={previewSpriteConfig}
               handle={handle.trim() || 'kobo-preview'}
               size={72}
+              animated
               label={t('artisansModal.portraitPreviewAria')}
             />
             <div className="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">

@@ -286,6 +286,7 @@ export const en = {
       beatsGroupAria: 'Choreography story beats',
       toggle: 'Director Mode',
       spawnDemoCast: 'Spawn Demo Cast',
+      sampleSpeech: 'Tempering blade edge at 820C!',
       pause: 'Pause',
       resume: 'Resume',
       pauseAria: 'Pause or resume animation',
