@@ -1,6 +1,6 @@
 # ADR 0011: Vite + React + TypeScript + Tailwind CSS + Three.js Frontend Stack
 
-- **Status:** Accepted
+- **Status:** Accepted (Three.js 3D stage rendering superseded by [ADR 0015](./0015-unified-2d-pixel-grid-renderer-and-atelier.md))
 - **Date:** 2026-11-29
 
 ## Context

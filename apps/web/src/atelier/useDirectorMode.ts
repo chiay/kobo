@@ -1,0 +1,296 @@
+import { useCallback, useMemo, useState } from 'react';
+import type { Artisan, Task } from '@kobo/shared';
+import {
+  projectWorkshopScene,
+  type CelebrationRecord,
+  type FailureRecord,
+  type StatusBubbleRecord,
+  type WorkshopSceneProjection,
+} from '../workshop/sceneProjection';
+
+export type DirectorBeat =
+  'claim_scroll' | 'craft' | 'speech' | 'review' | 'complete' | 'fail' | 'rest';
+
+export type PlaybackSpeed = 0.25 | 1 | 2;
+
+const DEMO_CAST: Artisan[] = [
+  {
+    id: 'demo-blacksmith',
+    handle: 'tetsu-smith',
+    name: 'Tetsu Forge',
+    capabilities: ['backend', 'rust'],
+    spriteConfig: {
+      archetype: 'blacksmith',
+      primaryColor: '#b45309',
+      accentColor: '#fbbf24',
+      skinTone: 'amber_tan',
+      hairStyle: 'wild_spikes',
+      hairColor: '#292524',
+      accessory: 'smith_goggles',
+    },
+    presenceStatus: 'working',
+    currentTaskId: 'demo-task-1',
+    hasApiKey: false,
+    lastSeenAt: '2026-11-30T12:00:00.000Z',
+    createdAt: '2026-11-30T12:00:00.000Z',
+    updatedAt: '2026-11-30T12:00:00.000Z',
+  },
+  {
+    id: 'demo-scribe',
+    handle: 'fumi-scribe',
+    name: 'Fumi Ink',
+    capabilities: ['docs', 'review'],
+    spriteConfig: {
+      archetype: 'scribe',
+      primaryColor: '#1d4ed8',
+      accentColor: '#93c5fd',
+      skinTone: 'porcelain',
+      hairStyle: 'topknot',
+      hairColor: '#334155',
+      accessory: 'round_spectacles',
+    },
+    presenceStatus: 'idle',
+    currentTaskId: null,
+    hasApiKey: false,
+    lastSeenAt: '2026-11-30T12:00:00.000Z',
+    createdAt: '2026-11-30T12:00:00.000Z',
+    updatedAt: '2026-11-30T12:00:00.000Z',
+  },
+  {
+    id: 'demo-carpenter',
+    handle: 'kiri-joiner',
+    name: 'Kiri Cedar',
+    capabilities: ['frontend', 'pixel-art'],
+    spriteConfig: {
+      archetype: 'carpenter',
+      primaryColor: '#15803d',
+      accentColor: '#fde68a',
+      skinTone: 'warm_ivory',
+      hairStyle: 'short_crop',
+      hairColor: '#573625',
+      accessory: 'hachimaki',
+    },
+    presenceStatus: 'idle',
+    currentTaskId: null,
+    hasApiKey: false,
+    lastSeenAt: '2026-11-30T12:00:00.000Z',
+    createdAt: '2026-11-30T12:00:00.000Z',
+    updatedAt: '2026-11-30T12:00:00.000Z',
+  },
+  {
+    id: 'demo-alchemist',
+    handle: 'hoshi-alch',
+    name: 'Hoshi Flask',
+    capabilities: ['mcp', 'testing'],
+    spriteConfig: {
+      archetype: 'alchemist',
+      primaryColor: '#6d28d9',
+      accentColor: '#38bdf8',
+      skinTone: 'chestnut',
+      hairStyle: 'braided',
+      hairColor: '#6d28d9',
+      accessory: 'kitsune_mask',
+    },
+    presenceStatus: 'idle',
+    currentTaskId: null,
+    hasApiKey: false,
+    lastSeenAt: '2026-11-30T12:00:00.000Z',
+    createdAt: '2026-11-30T12:00:00.000Z',
+    updatedAt: '2026-11-30T12:00:00.000Z',
+  },
+];
+
+function makeDemoTask(
+  id: string,
+  title: string,
+  status: Task['status'],
+  assigneeId: string | null,
+): Task {
+  const now = '2026-11-30T12:00:00.000Z';
+  return {
+    id,
+    projectId: 'director-rehearsal',
+    parentTaskId: null,
+    title,
+    description: '',
+    status,
+    priority: 2,
+    tags: ['director'],
+    requiredCapabilities: [],
+    blockedBy: [],
+    scheduledAt: null,
+    requireReview: status === 'awaiting_review',
+    assigneeId,
+    leaseDurationSeconds: 900,
+    leaseExpiresAt: null,
+    retryCount: 0,
+    maxRetries: 3,
+    result: null,
+    failureReason: status === 'failed' ? 'Overheated forge' : null,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export function useDirectorMode(liveArtisans: Artisan[], liveTasks: Task[]) {
+  const [enabled, setEnabled] = useState(false);
+  const [demoArtisans, setDemoArtisans] = useState<Artisan[]>([]);
+  const [demoTasks, setDemoTasks] = useState<Task[]>([]);
+  const [demoBubbles, setDemoBubbles] = useState<StatusBubbleRecord[]>([]);
+  const [demoCelebrations, setDemoCelebrations] = useState<CelebrationRecord[]>([]);
+  const [demoFailures, setDemoFailures] = useState<FailureRecord[]>([]);
+  const [speed, setSpeed] = useState<PlaybackSpeed>(1);
+  const [paused, setPaused] = useState(false);
+  const [frameIndex, setFrameIndex] = useState(0);
+  const [loupeOpen, setLoupeOpen] = useState(false);
+
+  const toggleEnabled = useCallback(() => {
+    setEnabled((prev) => {
+      if (!prev) {
+        setDemoArtisans(liveArtisans);
+        setDemoTasks(liveTasks);
+        setDemoBubbles([]);
+        setDemoCelebrations([]);
+        setDemoFailures([]);
+      } else {
+        setPaused(false);
+        setSpeed(1);
+        setFrameIndex(0);
+      }
+      return !prev;
+    });
+  }, [liveArtisans, liveTasks]);
+
+  const spawnDemoCast = useCallback(() => {
+    setDemoArtisans(DEMO_CAST);
+    setDemoTasks([
+      makeDemoTask('demo-ready-1', 'Carve cedar lantern frame', 'ready', null),
+      makeDemoTask('demo-ready-2', 'Bind washi ledger', 'ready', null),
+      makeDemoTask('demo-craft-1', 'Temper tamahagane blade', 'in_progress', 'tetsu-smith'),
+      makeDemoTask('demo-done-1', 'Distill azure ink', 'completed', 'hoshi-alch'),
+    ]);
+    setDemoBubbles([]);
+    setDemoCelebrations([]);
+    setDemoFailures([]);
+  }, []);
+
+  const triggerBeat = useCallback(
+    (beat: DirectorBeat, targetArtisanId: string | null) => {
+      const cast = demoArtisans.length > 0 ? demoArtisans : DEMO_CAST;
+      if (demoArtisans.length === 0) {
+        setDemoArtisans(cast);
+      }
+      const target = cast.find((a) => a.id === targetArtisanId) ?? cast[0];
+      if (!target) return;
+
+      const farFuture = Date.now() + 60_000;
+      const clearForHandle = <T extends { artisanHandle: string }>(arr: T[]) =>
+        arr.filter((item) => item.artisanHandle !== target.handle);
+
+      if (beat === 'speech') {
+        setDemoBubbles((prev) => [
+          ...clearForHandle(prev),
+          {
+            artisanHandle: target.handle,
+            taskId: 'demo-speech',
+            message: 'Tempering blade edge at 820C!',
+            expiresAtMs: farFuture,
+          },
+        ]);
+        return;
+      }
+
+      setDemoCelebrations(clearForHandle);
+      setDemoFailures(clearForHandle);
+
+      if (beat === 'claim_scroll' || beat === 'craft') {
+        setDemoTasks((prev) => [
+          ...prev.filter((t) => t.assigneeId !== target.handle),
+          makeDemoTask(
+            `demo-${beat}-${target.handle}`,
+            'Craft heirloom piece',
+            'in_progress',
+            target.handle,
+          ),
+        ]);
+      } else if (beat === 'review') {
+        setDemoTasks((prev) => [
+          ...prev.filter((t) => t.assigneeId !== target.handle),
+          makeDemoTask(
+            `demo-review-${target.handle}`,
+            'Inspect lacquer sheen',
+            'awaiting_review',
+            target.handle,
+          ),
+        ]);
+      } else if (beat === 'complete') {
+        setDemoTasks((prev) => [
+          ...prev.filter((t) => t.assigneeId !== target.handle),
+          makeDemoTask(
+            `demo-done-${target.handle}`,
+            'Finished workshop scroll',
+            'completed',
+            target.handle,
+          ),
+        ]);
+        setDemoCelebrations((prev) => [
+          ...clearForHandle(prev),
+          { artisanHandle: target.handle, expiresAtMs: farFuture },
+        ]);
+      } else if (beat === 'fail') {
+        setDemoTasks((prev) => [
+          ...prev.filter((t) => t.assigneeId !== target.handle),
+          makeDemoTask(
+            `demo-fail-${target.handle}`,
+            'Cracked crucible glaze',
+            'failed',
+            target.handle,
+          ),
+        ]);
+        setDemoFailures((prev) => [
+          ...clearForHandle(prev),
+          {
+            artisanHandle: target.handle,
+            taskId: `demo-fail-${target.handle}`,
+            expiresAtMs: farFuture,
+          },
+        ]);
+      } else if (beat === 'rest') {
+        setDemoTasks((prev) => prev.filter((t) => t.assigneeId !== target.handle));
+      }
+    },
+    [demoArtisans],
+  );
+
+  const stepFrame = useCallback((delta: -1 | 1) => {
+    setPaused(true);
+    setFrameIndex((prev) => (prev + delta + 4) % 4);
+  }, []);
+
+  const directorProjection: WorkshopSceneProjection | null = useMemo(() => {
+    if (!enabled) return null;
+    return projectWorkshopScene({
+      tasks: demoTasks,
+      artisans: demoArtisans,
+      bubbles: demoBubbles,
+      celebrations: demoCelebrations,
+      failures: demoFailures,
+    });
+  }, [enabled, demoTasks, demoArtisans, demoBubbles, demoCelebrations, demoFailures]);
+
+  return {
+    enabled,
+    speed,
+    paused,
+    frameIndex,
+    loupeOpen,
+    directorProjection,
+    toggleEnabled,
+    spawnDemoCast,
+    triggerBeat,
+    setSpeed,
+    togglePaused: () => setPaused((p) => !p),
+    stepFrame,
+    toggleLoupe: () => setLoupeOpen((l) => !l),
+  };
+}

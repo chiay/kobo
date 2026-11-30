@@ -1,8 +1,20 @@
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { SPRITE_ARCHETYPES, type Artisan, type SpriteArchetype } from '@kobo/shared';
+import {
+  ARTISAN_ACCESSORIES,
+  HAIR_STYLES,
+  SKIN_TONES,
+  SPRITE_ARCHETYPES,
+  type Artisan,
+  type ArtisanAccessory,
+  type HairStyle,
+  type SkinTone,
+  type SpriteArchetype,
+  type SpriteConfig,
+} from '@kobo/shared';
 import { KeyRound, ShieldOff, Users } from 'lucide-react';
-import { ModalDialog } from './ModalDialog';
+import { ArtisanPortrait } from './ArtisanPortrait';
+import { WideModalDialog } from './ModalDialog';
 
 interface ArtisansModalProps {
   open: boolean;
@@ -12,7 +24,7 @@ interface ArtisansModalProps {
     handle: string;
     name: string;
     capabilities: string[];
-    spriteConfig: { archetype: SpriteArchetype; primaryColor: string; accentColor: string };
+    spriteConfig: SpriteConfig;
   }) => Promise<void>;
   onRotateKey: (id: string) => Promise<string | null>;
   onRevokeKey: (id: string) => Promise<void>;
@@ -40,7 +52,21 @@ export function ArtisansModal({
   const [archetype, setArchetype] = useState<SpriteArchetype>('blacksmith');
   const [primaryColor, setPrimaryColor] = useState('#c2410c');
   const [accentColor, setAccentColor] = useState('#fbbf24');
+  const [skinTone, setSkinTone] = useState<SkinTone | ''>('');
+  const [hairStyle, setHairStyle] = useState<HairStyle | ''>('');
+  const [hairColor, setHairColor] = useState('');
+  const [accessory, setAccessory] = useState<ArtisanAccessory | ''>('');
   const [revealedKey, setRevealedKey] = useState<{ handle: string; key: string } | null>(null);
+
+  const previewSpriteConfig: SpriteConfig = {
+    archetype,
+    primaryColor,
+    accentColor,
+    ...(skinTone ? { skinTone } : {}),
+    ...(hairStyle ? { hairStyle } : {}),
+    ...(hairColor ? { hairColor } : {}),
+    ...(accessory ? { accessory } : {}),
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -52,15 +78,19 @@ export function ArtisansModal({
         .split(',')
         .map((c) => c.trim())
         .filter(Boolean),
-      spriteConfig: { archetype, primaryColor, accentColor },
+      spriteConfig: previewSpriteConfig,
     });
     setHandle('');
     setName('');
     setCapabilities('');
+    setSkinTone('');
+    setHairStyle('');
+    setHairColor('');
+    setAccessory('');
   };
 
   return (
-    <ModalDialog open={open} title={t('artisansModal.title')} onClose={onClose} wide>
+    <WideModalDialog open={open} title={t('artisansModal.title')} onClose={onClose}>
       <div className="space-y-5">
         {revealedKey && (
           <div
@@ -95,14 +125,7 @@ export function ArtisansModal({
                   className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-stone-800 bg-stone-950/60 p-3 text-xs"
                 >
                   <div className="flex items-center gap-3">
-                    <span
-                      aria-hidden="true"
-                      className="inline-block h-7 w-7 rounded border-2"
-                      style={{
-                        backgroundColor: art.spriteConfig.primaryColor,
-                        borderColor: art.spriteConfig.accentColor,
-                      }}
-                    />
+                    <ArtisanPortrait config={art.spriteConfig} handle={art.handle} size={40} />
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="font-semibold text-stone-100">{art.name}</span>
@@ -270,6 +293,94 @@ export function ArtisansModal({
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center gap-4 rounded-lg border border-stone-800 bg-stone-950/70 p-3">
+            <ArtisanPortrait
+              config={previewSpriteConfig}
+              handle={handle.trim() || 'kobo-preview'}
+              size={72}
+              label={t('artisansModal.portraitPreviewAria')}
+            />
+            <div className="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="flex flex-col gap-1">
+                <label htmlFor="artisan-skin-tone" className="text-xs font-medium text-stone-300">
+                  {t('artisansModal.skinTone')}
+                </label>
+                <select
+                  id="artisan-skin-tone"
+                  value={skinTone}
+                  onChange={(e) => setSkinTone(e.target.value as SkinTone | '')}
+                  className="rounded-lg border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-stone-100"
+                >
+                  <option value="">{t('artisansModal.autoSeeded')}</option>
+                  {SKIN_TONES.map((tone) => (
+                    <option key={tone} value={tone}>
+                      {t(`skinTone.${tone}`)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex flex-col gap-1">
+                <label htmlFor="artisan-hair-style" className="text-xs font-medium text-stone-300">
+                  {t('artisansModal.hairStyle')}
+                </label>
+                <select
+                  id="artisan-hair-style"
+                  value={hairStyle}
+                  onChange={(e) => setHairStyle(e.target.value as HairStyle | '')}
+                  className="rounded-lg border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-stone-100"
+                >
+                  <option value="">{t('artisansModal.autoSeeded')}</option>
+                  {HAIR_STYLES.map((style) => (
+                    <option key={style} value={style}>
+                      {t(`hairStyle.${style}`)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex flex-col gap-1">
+                <label htmlFor="artisan-accessory" className="text-xs font-medium text-stone-300">
+                  {t('artisansModal.accessory')}
+                </label>
+                <select
+                  id="artisan-accessory"
+                  value={accessory}
+                  onChange={(e) => setAccessory(e.target.value as ArtisanAccessory | '')}
+                  className="rounded-lg border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-stone-100"
+                >
+                  <option value="">{t('artisansModal.autoSeeded')}</option>
+                  {ARTISAN_ACCESSORIES.map((acc) => (
+                    <option key={acc} value={acc}>
+                      {t(`accessory.${acc}`)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex flex-col gap-1">
+                <label htmlFor="artisan-hair-color" className="text-xs font-medium text-stone-300">
+                  {t('artisansModal.hairColor')}
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    id="artisan-hair-color"
+                    type="color"
+                    value={hairColor || '#573625'}
+                    onChange={(e) => setHairColor(e.target.value)}
+                    className="h-9 w-11 cursor-pointer rounded border border-stone-700 bg-stone-950"
+                  />
+                  {hairColor && (
+                    <button
+                      type="button"
+                      onClick={() => setHairColor('')}
+                      className="rounded border border-stone-700 px-2 py-1 text-[11px] text-stone-300 hover:bg-stone-800"
+                    >
+                      {t('artisansModal.resetAuto')}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div className="flex justify-end">
             <button
               type="submit"
@@ -280,6 +391,6 @@ export function ArtisansModal({
           </div>
         </form>
       </div>
-    </ModalDialog>
+    </WideModalDialog>
   );
 }

@@ -1,9 +1,19 @@
 import { z } from 'zod';
-import { SPRITE_ARCHETYPES, TASK_STATUSES, WORKSHOP_EVENT_TYPES } from './domain.js';
+import {
+  ARTISAN_ACCESSORIES,
+  HAIR_STYLES,
+  SKIN_TONES,
+  SPRITE_ARCHETYPES,
+  TASK_STATUSES,
+  WORKSHOP_EVENT_TYPES,
+} from './domain.js';
 
 export const TaskStatusSchema = z.enum(TASK_STATUSES);
 export const TaskPrioritySchema = z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]);
 export const SpriteArchetypeSchema = z.enum(SPRITE_ARCHETYPES);
+export const SkinToneSchema = z.enum(SKIN_TONES);
+export const HairStyleSchema = z.enum(HAIR_STYLES);
+export const ArtisanAccessorySchema = z.enum(ARTISAN_ACCESSORIES);
 export const WorkshopEventTypeSchema = z.enum(WORKSHOP_EVENT_TYPES);
 
 export const SpriteConfigSchema = z.object({
@@ -16,6 +26,13 @@ export const SpriteConfigSchema = z.object({
     .string()
     .regex(/^#[0-9a-fA-F]{6}$/)
     .default('#fbbf24'),
+  skinTone: SkinToneSchema.optional(),
+  hairStyle: HairStyleSchema.optional(),
+  hairColor: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/)
+    .optional(),
+  accessory: ArtisanAccessorySchema.optional(),
 });
 
 export const WebhookSubscriptionInputSchema = z.object({

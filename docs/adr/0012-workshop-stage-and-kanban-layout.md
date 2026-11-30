@@ -1,6 +1,6 @@
 # ADR 0012: Interactive 2.5D Japanese Workshop Stage + Kanban/List Workspace
 
-- **Status:** Accepted
+- **Status:** Accepted (Three.js 2.5D stage superseded and expanded with Atelier by [ADR 0015](./0015-unified-2d-pixel-grid-renderer-and-atelier.md))
 - **Date:** 2026-11-29
 
 ## Context

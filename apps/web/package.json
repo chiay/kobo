@@ -17,8 +17,7 @@
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "react-i18next": "^18.0.3",
-    "three": "^0.176.0"
+    "react-i18next": "^18.0.3"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.6",
@@ -27,7 +26,6 @@
     "@testing-library/user-event": "^14.6.1",
     "@types/react": "^19.1.1",
     "@types/react-dom": "^19.1.1",
-    "@types/three": "^0.176.0",
     "@vitejs/plugin-react": "^4.4.1",
     "jsdom": "^26.1.0",
     "tailwindcss": "^4.1.6",

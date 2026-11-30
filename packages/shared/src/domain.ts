@@ -26,6 +26,44 @@ export type ArtisanPresence = (typeof ARTISAN_PRESENCES)[number];
 export const SPRITE_ARCHETYPES = ['blacksmith', 'scribe', 'carpenter', 'alchemist'] as const;
 export type SpriteArchetype = (typeof SPRITE_ARCHETYPES)[number];
 
+export const SKIN_TONES = [
+  'porcelain',
+  'warm_ivory',
+  'amber_tan',
+  'chestnut',
+  'deep_umbral',
+] as const;
+export type SkinTone = (typeof SKIN_TONES)[number];
+
+export const HAIR_STYLES = [
+  'topknot',
+  'short_crop',
+  'bob_cut',
+  'braided',
+  'wild_spikes',
+  'twin_buns',
+] as const;
+export type HairStyle = (typeof HAIR_STYLES)[number];
+
+export const ARTISAN_ACCESSORIES = [
+  'none',
+  'hachimaki',
+  'smith_goggles',
+  'round_spectacles',
+  'kitsune_mask',
+  'leaf_hairpin',
+] as const;
+export type ArtisanAccessory = (typeof ARTISAN_ACCESSORIES)[number];
+
+export const CURATED_HAIR_COLORS = [
+  '#292524',
+  '#573625',
+  '#9a3412',
+  '#ca8a04',
+  '#334155',
+  '#6d28d9',
+] as const;
+
 export const WORKSHOP_STATIONS = [
   'scroll_board',
   'workbenches',
@@ -83,6 +121,47 @@ export interface SpriteConfig {
   archetype: SpriteArchetype;
   primaryColor: string;
   accentColor: string;
+  skinTone?: SkinTone;
+  hairStyle?: HairStyle;
+  hairColor?: string;
+  accessory?: ArtisanAccessory;
+}
+
+export interface ResolvedSpriteConfig {
+  archetype: SpriteArchetype;
+  primaryColor: string;
+  accentColor: string;
+  skinTone: SkinTone;
+  hairStyle: HairStyle;
+  hairColor: string;
+  accessory: ArtisanAccessory;
+}
+
+function fnv1a32(input: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+export function resolveSpriteConfig(config: SpriteConfig, handle: string): ResolvedSpriteConfig {
+  const normalized = handle.trim().toLowerCase() || 'artisan';
+  const h1 = fnv1a32(`${normalized}:skin`);
+  const h2 = fnv1a32(`${normalized}:hair`);
+  const h3 = fnv1a32(`${normalized}:color`);
+  const h4 = fnv1a32(`${normalized}:acc`);
+
+  return {
+    archetype: config.archetype,
+    primaryColor: config.primaryColor,
+    accentColor: config.accentColor,
+    skinTone: config.skinTone ?? SKIN_TONES[h1 % SKIN_TONES.length],
+    hairStyle: config.hairStyle ?? HAIR_STYLES[h2 % HAIR_STYLES.length],
+    hairColor: config.hairColor ?? CURATED_HAIR_COLORS[h3 % CURATED_HAIR_COLORS.length],
+    accessory: config.accessory ?? ARTISAN_ACCESSORIES[h4 % ARTISAN_ACCESSORIES.length],
+  };
 }
 
 export interface Artisan {

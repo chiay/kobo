@@ -73,6 +73,11 @@
   white-space: nowrap;
 }
 
+.workshop-canvas-viewport {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 260px;
+}
+
 @media (width < 768px) {
   .mobile-bottom-dock {
     padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));

@@ -7,7 +7,7 @@ import {
   type WorkshopEventType,
 } from '@kobo/shared';
 import { Trash2, Webhook } from 'lucide-react';
-import { ModalDialog } from './ModalDialog';
+import { WideModalDialog } from './ModalDialog';
 
 interface WebhooksModalProps {
   open: boolean;
@@ -56,7 +56,7 @@ export function WebhooksModal({
   };
 
   return (
-    <ModalDialog
+    <WideModalDialog
       open={open}
       title={
         project
@@ -64,7 +64,6 @@ export function WebhooksModal({
           : t('webhooksModal.title')
       }
       onClose={onClose}
-      wide
     >
       {project && (
         <div className="space-y-5">
@@ -183,6 +182,6 @@ export function WebhooksModal({
           </form>
         </div>
       )}
-    </ModalDialog>
+    </WideModalDialog>
   );
 }

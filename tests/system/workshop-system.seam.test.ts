@@ -339,6 +339,52 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       const artisansRes = await mcpClient.readResource({ uri: 'kobo://artisans' });
       expect(artisansRes.contents[0]?.text).toContain('smith-alpha');
 
+      // Full layered SpriteConfig traits round-trip cleanly via MCP & REST while keeping minimal payloads valid
+      const layeredRes = await mcpClient.callTool({
+        name: 'upsert_artisan_profile',
+        arguments: {
+          handle: 'alchemist-luna',
+          name: 'Alchemist Luna',
+          capabilities: ['alchemy', 'frontend'],
+          spriteConfig: {
+            archetype: 'alchemist',
+            primaryColor: '#4338ca',
+            accentColor: '#38bdf8',
+            skinTone: 'amber_tan',
+            hairStyle: 'braided',
+            hairColor: '#9a3412',
+            accessory: 'smith_goggles',
+          },
+        },
+      });
+      expect(layeredRes.isError).toBeFalsy();
+      const layeredArtisan = parseToolJson<{
+        handle: string;
+        spriteConfig: {
+          skinTone?: string;
+          hairStyle?: string;
+          hairColor?: string;
+          accessory?: string;
+        };
+      }>(layeredRes as never);
+      expect(layeredArtisan.spriteConfig).toMatchObject({
+        skinTone: 'amber_tan',
+        hairStyle: 'braided',
+        hairColor: '#9a3412',
+        accessory: 'smith_goggles',
+      });
+      const restArtisans = await axios.get(`${apiUrl}/artisans`);
+      const fetchedLuna = restArtisans.data.find(
+        (a: { handle: string }) => a.handle === 'alchemist-luna',
+      );
+      expect(fetchedLuna.spriteConfig).toMatchObject({
+        archetype: 'alchemist',
+        skinTone: 'amber_tan',
+        hairStyle: 'braided',
+        hairColor: '#9a3412',
+        accessory: 'smith_goggles',
+      });
+
       // Presence becomes offline after 61s without heartbeat
       clock.advanceMs(61_000);
       const staleList = await axios.get(`${apiUrl}/artisans`);

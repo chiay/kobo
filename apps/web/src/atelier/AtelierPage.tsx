@@ -1,0 +1,347 @@
+import { useState } from 'react';
+import { ArrowLeft, Crosshair, Minus, Plus, RotateCcw, Sparkles, Sun } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { resolveSpriteConfig, type WorkshopStation } from '@kobo/shared';
+import { ArtisanPortrait } from '../components/ArtisanPortrait';
+import type { PortraitExpression } from '../workshop/pixelPortraits';
+import type { AtelierAmbiance } from '../workshop/pixelTileset';
+import type { ProjectedArtisan } from '../workshop/sceneProjection';
+import { WorkshopCanvas2D } from '../workshop/WorkshopCanvas2D';
+import { useWorkshop } from '../workspace/WorkshopContext';
+import { WorkspaceHeader } from '../workspace/WorkspaceHeader';
+import { DirectorToolbar } from './DirectorToolbar';
+import { SpriteLoupePanel } from './SpriteLoupePanel';
+import { useDirectorMode } from './useDirectorMode';
+
+const AMBIANCE_OPTIONS: AtelierAmbiance[] = ['auto', 'morning', 'dusk', 'night', 'rain'];
+
+interface AtelierPageProps {
+  onBackToDashboard: () => void;
+}
+
+function expressionForArtisan(art: ProjectedArtisan): PortraitExpression {
+  if (art.animationState === 'celebrating') return 'happy';
+  if (art.animationState === 'crafting') return 'focused';
+  if (art.animationState === 'failed_flustered') return 'flustered';
+  return 'neutral';
+}
+
+export function AtelierPage({ onBackToDashboard }: AtelierPageProps) {
+  const { t, i18n } = useTranslation();
+  const isJa = (i18n.resolvedLanguage || 'en') === 'ja';
+  const { state, actions } = useWorkshop();
+  const director = useDirectorMode(state.artisans, state.tasks);
+
+  const activeProjection = director.directorProjection ?? state.sceneProjection;
+
+  const [zoom, setZoom] = useState(1.15);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [ambiance, setAmbiance] = useState<AtelierAmbiance>('auto');
+  const [selectedArtisanId, setSelectedArtisanId] = useState<string | null>(null);
+  const [followArtisan, setFollowArtisan] = useState(false);
+
+  const selectedArtisan =
+    activeProjection.artisans.find((a) => a.id === selectedArtisanId) ??
+    activeProjection.artisans[0] ??
+    null;
+
+  const handleSelectArtisan = (artisanId: string) => {
+    setSelectedArtisanId(artisanId);
+  };
+
+  const handleSelectStation = (station: WorkshopStation) => {
+    if (station === 'review_counter') {
+      actions.selectStation(station);
+    }
+  };
+
+  const stationList = Object.values(activeProjection.stations);
+
+  return (
+    <div className="min-h-dvh bg-stone-950 text-stone-100">
+      <header className="border-b border-stone-800 bg-stone-900 px-3 py-3 sm:px-6">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={onBackToDashboard}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-xs font-medium text-stone-200 hover:border-amber-500/60 hover:text-amber-200 focus-visible:outline-2 focus-visible:outline-amber-400"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              {t('atelier.backToDashboard')}
+            </button>
+            <div>
+              <h1 className="flex items-center gap-1.5 text-base font-bold text-amber-100 sm:text-lg">
+                <Sparkles className="h-4 w-4 text-amber-400" aria-hidden="true" />
+                {t('atelier.title')}{' '}
+                {!isJa && (
+                  <span lang="ja" className="font-normal text-amber-400/80">
+                    大工房
+                  </span>
+                )}
+              </h1>
+              <p className="text-xs text-stone-400">
+                {state.activeProject ? state.activeProject.name : t('header.loadingWorkshop')}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              <Sun className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+              <label htmlFor="atelier-ambiance-select" className="text-xs text-stone-300">
+                {t('atelier.ambianceLabel')}
+              </label>
+              <select
+                id="atelier-ambiance-select"
+                value={ambiance}
+                onChange={(e) => setAmbiance(e.target.value as AtelierAmbiance)}
+                className="rounded-lg border border-stone-700 bg-stone-950 px-2.5 py-1 text-xs text-stone-100 focus-visible:outline-2 focus-visible:outline-amber-400"
+              >
+                {AMBIANCE_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {t(`atelier.ambiance.${opt}`)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <WorkspaceHeader.ProjectSwitcher />
+            <WorkspaceHeader.LanguageSwitcher />
+          </div>
+        </div>
+      </header>
+
+      <main
+        aria-label={t('atelier.ariaLabel')}
+        className="mx-auto max-w-7xl space-y-4 px-3 py-4 sm:px-6"
+      >
+        <DirectorToolbar
+          enabled={director.enabled}
+          speed={director.speed}
+          paused={director.paused}
+          loupeOpen={director.loupeOpen}
+          onToggleEnabled={director.toggleEnabled}
+          onSpawnDemoCast={director.spawnDemoCast}
+          onTriggerBeat={(beat) => director.triggerBeat(beat, selectedArtisan?.id ?? null)}
+          onSetSpeed={director.setSpeed}
+          onTogglePaused={director.togglePaused}
+          onStepFrame={director.stepFrame}
+          onToggleLoupe={director.toggleLoupe}
+        />
+
+        {/* Station Counters & Reactive Prop Indicators */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-800 bg-stone-900/70 px-3 py-2.5 sm:px-4">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {stationList.map((st) => (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => handleSelectStation(st.id)}
+                className={`rounded-md border px-2.5 py-1 text-xs transition focus-visible:outline-2 focus-visible:outline-amber-400 ${
+                  st.id === 'review_counter' && st.lanternLit
+                    ? 'border-amber-500 bg-amber-950/70 text-amber-200'
+                    : 'border-stone-700 bg-stone-950/80 text-stone-300 hover:border-amber-500/60'
+                }`}
+              >
+                {t(`station.${st.id}`)}: <strong className="font-mono">{st.count}</strong>
+              </button>
+            ))}
+            <span className="rounded-md border border-stone-800 bg-stone-950/60 px-2.5 py-1 text-xs text-stone-400">
+              {t('atelier.teaHearthLabel')}:{' '}
+              <strong className="font-mono text-amber-200">
+                {activeProjection.teaHearthCount ?? 0}
+              </strong>
+            </span>
+          </div>
+
+          <div
+            role="group"
+            aria-label={t('stage.cameraControlsAria')}
+            className="flex items-center gap-1 rounded-lg border border-stone-700/80 bg-stone-950/85 p-1"
+          >
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.min(3.5, Number((z + 0.35).toFixed(2))))}
+              aria-label={t('stage.zoomInAria')}
+              className="rounded p-1.5 text-stone-300 hover:bg-stone-800 hover:text-amber-200"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.max(1, Number((z - 0.35).toFixed(2))))}
+              aria-label={t('stage.zoomOutAria')}
+              className="rounded p-1.5 text-stone-300 hover:bg-stone-800 hover:text-amber-200"
+            >
+              <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setZoom(1.15);
+                setPan({ x: 0, y: 0 });
+                setFollowArtisan(false);
+              }}
+              aria-label={t('stage.resetCameraAria')}
+              className="rounded p-1.5 text-stone-300 hover:bg-stone-800 hover:text-amber-200"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        {/* Full-Room 2D Pixel Diorama */}
+        <section className="overflow-hidden rounded-xl border border-amber-900/50 bg-stone-950 shadow-2xl">
+          <WorkshopCanvas2D
+            projection={activeProjection}
+            mode="atelier"
+            zoom={zoom}
+            pan={pan}
+            onPanChange={(next) => {
+              setFollowArtisan(false);
+              setPan(next);
+            }}
+            ambiance={ambiance}
+            followArtisanId={followArtisan && selectedArtisan ? selectedArtisan.id : null}
+            selectedArtisanId={selectedArtisan?.id ?? null}
+            playbackSpeed={director.speed}
+            paused={director.paused}
+            manualFrame={director.paused ? director.frameIndex : null}
+            onSelectStation={handleSelectStation}
+            onSelectArtisan={(id) => handleSelectArtisan(id)}
+            className="h-[380px] sm:h-[500px]"
+          />
+        </section>
+
+        {/* Bottom Interactive Roster + Stardew Character HUD Card */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          <section
+            aria-label={t('stage.activeArtisansAria')}
+            className="rounded-xl border border-stone-800 bg-stone-900/70 p-3.5 lg:col-span-2"
+          >
+            <h2 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-amber-200">
+              {t('atelier.rosterHeading', { count: activeProjection.artisans.length })}
+            </h2>
+            {activeProjection.artisans.length === 0 ? (
+              <p className="text-xs text-stone-400">{t('atelier.emptyRoster')}</p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {activeProjection.artisans.map((art) => {
+                  const isSelected = selectedArtisan?.id === art.id;
+                  return (
+                    <button
+                      key={art.id}
+                      type="button"
+                      onClick={() => handleSelectArtisan(art.id)}
+                      className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition ${
+                        isSelected
+                          ? 'border-amber-500 bg-amber-950/60 text-amber-100'
+                          : 'border-stone-800 bg-stone-950/80 text-stone-200 hover:border-amber-500/50'
+                      }`}
+                    >
+                      <ArtisanPortrait
+                        config={art.spriteConfig}
+                        handle={art.handle}
+                        size={28}
+                        expression={expressionForArtisan(art)}
+                      />
+                      <div>
+                        <div className="font-medium">{art.name}</div>
+                        <div className="font-mono text-[11px] text-stone-400">
+                          [{t(`animState.${art.animationState}`)}]
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Stardew-Style Selected Artisan HUD Card */}
+          <section
+            aria-label={t('atelier.inspectorHeading')}
+            className="rounded-xl border border-amber-800/50 bg-stone-900/80 p-3.5"
+          >
+            <h2 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-amber-200">
+              {t('atelier.inspectorHeading')}
+            </h2>
+            {selectedArtisan ? (
+              (() => {
+                const resolved = resolveSpriteConfig(
+                  selectedArtisan.spriteConfig,
+                  selectedArtisan.handle,
+                );
+                return (
+                  <div className="space-y-3">
+                    <div className="flex items-start gap-3">
+                      <ArtisanPortrait
+                        config={selectedArtisan.spriteConfig}
+                        handle={selectedArtisan.handle}
+                        size={64}
+                        expression={expressionForArtisan(selectedArtisan)}
+                        label={t('atelier.portraitAria', { name: selectedArtisan.name })}
+                      />
+                      <div className="min-w-0 flex-1 text-xs">
+                        <div className="truncate font-semibold text-amber-100">
+                          {selectedArtisan.name}
+                        </div>
+                        <div className="font-mono text-[11px] text-stone-400">
+                          @{selectedArtisan.handle} · {t(`archetype.${resolved.archetype}`)}
+                        </div>
+                        <div className="mt-1 flex flex-wrap gap-1 text-[11px] text-stone-300">
+                          <span className="rounded bg-stone-800 px-1.5 py-0.5">
+                            {t(`skinTone.${resolved.skinTone}`)}
+                          </span>
+                          <span className="rounded bg-stone-800 px-1.5 py-0.5">
+                            {t(`hairStyle.${resolved.hairStyle}`)}
+                          </span>
+                          <span className="rounded bg-stone-800 px-1.5 py-0.5">
+                            {t(`accessory.${resolved.accessory}`)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {selectedArtisan.speechBubble && (
+                      <p className="rounded-lg border border-amber-700/50 bg-amber-950/60 px-2.5 py-1.5 text-xs text-amber-100">
+                        “{selectedArtisan.speechBubble}”
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        aria-pressed={followArtisan}
+                        onClick={() => setFollowArtisan((prev) => !prev)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-stone-200 hover:border-amber-500/60 aria-pressed:border-amber-500 aria-pressed:bg-amber-600 aria-pressed:font-semibold aria-pressed:text-stone-950"
+                      >
+                        <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
+                        {t('atelier.followCamera')}
+                      </button>
+                      {selectedArtisan.activeTaskId && (
+                        <button
+                          type="button"
+                          onClick={() => void actions.openTask(selectedArtisan.activeTaskId!)}
+                          className="rounded-lg border border-amber-600/70 bg-amber-950/60 px-2.5 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-900/60"
+                        >
+                          {t('atelier.inspectTask')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()
+            ) : (
+              <p className="text-xs text-stone-400">{t('atelier.selectPrompt')}</p>
+            )}
+          </section>
+        </div>
+
+        {director.loupeOpen && (
+          <SpriteLoupePanel artisan={selectedArtisan} activeFrame={director.frameIndex} />
+        )}
+      </main>
+    </div>
+  );
+}

@@ -1,7 +1,41 @@
 import type { Artisan, SpriteConfig, Task, WorkshopStation } from '@kobo/shared';
+import type { CraftAlcoveId } from './pixelTileset';
+import { archetypeToAlcove, buildLifecycleErrandWaypoints } from './choreography';
 
 export type ArtisanAnimationState =
-  'idle' | 'walking' | 'crafting' | 'waiting_review' | 'celebrating' | 'offline';
+  | 'idle'
+  | 'walking'
+  | 'crafting'
+  | 'waiting_review'
+  | 'celebrating'
+  | 'failed_flustered'
+  | 'offline';
+
+export type ArtisanZone = WorkshopStation | 'tea_hearth';
+
+export type ArtisanErrandPhase =
+  | 'resting'
+  | 'pluck_scroll'
+  | 'carry_to_alcove'
+  | 'crafting'
+  | 'carry_to_review'
+  | 'waiting_review'
+  | 'carry_to_shelf'
+  | 'celebrating'
+  | 'failed_flustered'
+  | 'offline';
+
+export interface GridWaypoint {
+  col: number;
+  row: number;
+  facing: 'up' | 'down' | 'left' | 'right';
+}
+
+export interface FailureRecord {
+  artisanHandle: string;
+  taskId: string;
+  expiresAtMs: number;
+}
 
 export interface StatusBubbleRecord {
   artisanHandle: string;
@@ -31,6 +65,11 @@ export interface ProjectedArtisan {
   handle: string;
   name: string;
   station: WorkshopStation;
+  zone?: ArtisanZone;
+  craftAlcove?: CraftAlcoveId | null;
+  errandPhase?: ArtisanErrandPhase;
+  emoteIcon?: string | null;
+  waypoints?: GridWaypoint[];
   targetX: number;
   targetZ: number;
   animationState: ArtisanAnimationState;
@@ -44,6 +83,9 @@ export interface WorkshopSceneProjection {
   stations: Record<WorkshopStation, ProjectedStation>;
   artisans: ProjectedArtisan[];
   reviewLanternLit: boolean;
+  pinnedScrollCount?: number;
+  stackedArtifactCount?: number;
+  teaHearthCount?: number;
 }
 
 export const STATION_COORDS: Record<
@@ -61,11 +103,13 @@ export function projectWorkshopScene(input: {
   artisans: Artisan[];
   bubbles?: StatusBubbleRecord[];
   celebrations?: CelebrationRecord[];
+  failures?: FailureRecord[];
   nowMs?: number;
 }): WorkshopSceneProjection {
   const nowMs = input.nowMs ?? Date.now();
   const bubbles = input.bubbles ?? [];
   const celebrations = input.celebrations ?? [];
+  const failures = input.failures ?? [];
 
   const scrollTasks = input.tasks.filter((t) => t.status === 'pending' || t.status === 'ready');
   const workbenchTasks = input.tasks.filter((t) => t.status === 'in_progress');
@@ -73,6 +117,8 @@ export function projectWorkshopScene(input: {
   const completedTasks = input.tasks.filter((t) => t.status === 'completed');
 
   const reviewLanternLit = reviewTasks.length > 0;
+  const pinnedScrollCount = Math.min(12, scrollTasks.length);
+  const stackedArtifactCount = Math.min(12, completedTasks.length);
 
   const stations: Record<WorkshopStation, ProjectedStation> = {
     scroll_board: {
@@ -120,6 +166,7 @@ export function projectWorkshopScene(input: {
   let benchSlot = 0;
   let reviewSlot = 0;
   let idleSlot = 0;
+  let teaHearthCount = 0;
 
   const projectedArtisans: ProjectedArtisan[] = input.artisans.map((artisan) => {
     const inProgressTask = workbenchTasks.find((t) => t.assigneeId === artisan.handle);
@@ -130,9 +177,17 @@ export function projectWorkshopScene(input: {
     const isCelebrating = celebrations.some(
       (c) => c.artisanHandle === artisan.handle && c.expiresAtMs > nowMs,
     );
+    const activeFailure = failures
+      .filter((f) => f.artisanHandle === artisan.handle && f.expiresAtMs > nowMs)
+      .at(-1);
 
+    const alcove = archetypeToAlcove(artisan.spriteConfig.archetype);
     let station: WorkshopStation = 'scroll_board';
+    let zone: ArtisanZone = 'tea_hearth';
+    let craftAlcove: CraftAlcoveId | null = null;
     let animationState: ArtisanAnimationState = 'idle';
+    let errandPhase: ArtisanErrandPhase = 'resting';
+    let emoteIcon: string | null = null;
     let targetX = -3.8 + (idleSlot % 3) * 1.1;
     let targetZ = 1.8 + Math.floor(idleSlot / 3) * 1.0;
     let activeTaskId: string | null = null;
@@ -140,7 +195,10 @@ export function projectWorkshopScene(input: {
 
     if (inProgressTask) {
       station = 'workbenches';
+      zone = 'workbenches';
+      craftAlcove = alcove;
       animationState = 'crafting';
+      errandPhase = 'crafting';
       targetX = -1.4 + (benchSlot % 3) * 1.4;
       targetZ = 0.6 + Math.floor(benchSlot / 3) * 1.1;
       benchSlot++;
@@ -148,7 +206,11 @@ export function projectWorkshopScene(input: {
       activeTaskTitle = inProgressTask.title;
     } else if (reviewTask) {
       station = 'review_counter';
+      zone = 'review_counter';
+      craftAlcove = alcove;
       animationState = 'waiting_review';
+      errandPhase = 'waiting_review';
+      emoteIcon = '?';
       targetX = STATION_COORDS.review_counter.x - 0.8 + (reviewSlot % 2) * 1.2;
       targetZ = STATION_COORDS.review_counter.z + 1.1;
       reviewSlot++;
@@ -156,24 +218,48 @@ export function projectWorkshopScene(input: {
       activeTaskTitle = reviewTask.title;
     } else if (isCelebrating) {
       station = 'completed_shelf';
+      zone = 'completed_shelf';
+      craftAlcove = alcove;
       animationState = 'celebrating';
+      errandPhase = 'celebrating';
+      emoteIcon = '★';
       targetX = STATION_COORDS.completed_shelf.x - 1.1;
       targetZ = STATION_COORDS.completed_shelf.z + 0.5;
+    } else if (activeFailure) {
+      station = 'workbenches';
+      zone = 'workbenches';
+      craftAlcove = alcove;
+      animationState = 'failed_flustered';
+      errandPhase = 'failed_flustered';
+      emoteIcon = '!';
+      activeTaskId = activeFailure.taskId;
     } else if (artisan.presenceStatus === 'offline') {
       station = 'scroll_board';
+      zone = 'tea_hearth';
       animationState = 'offline';
+      errandPhase = 'offline';
       idleSlot++;
     } else {
       station = 'scroll_board';
+      zone = 'tea_hearth';
       animationState = 'idle';
+      errandPhase = 'resting';
+      teaHearthCount++;
       idleSlot++;
     }
+
+    const waypoints = buildLifecycleErrandWaypoints(zone, craftAlcove);
 
     return {
       id: artisan.id,
       handle: artisan.handle,
       name: artisan.name,
       station,
+      zone,
+      craftAlcove,
+      errandPhase,
+      emoteIcon,
+      waypoints,
       targetX,
       targetZ,
       animationState,
@@ -188,5 +274,8 @@ export function projectWorkshopScene(input: {
     stations,
     artisans: projectedArtisans,
     reviewLanternLit,
+    pinnedScrollCount,
+    stackedArtifactCount,
+    teaHearthCount,
   };
 }

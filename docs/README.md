@@ -4,11 +4,13 @@ Documentation produced during the `/grill-with-docs` design session for **Kobo**
 
 ## Ubiquitous Language
 
-- [Domain Glossary](./glossary.md) — Canonical terms, task states, and Three.js workshop stations.
+- [Context Glossary](../CONTEXT.md) — Concise bounded-context vocabulary for Kobo.
+- [Domain Glossary](./glossary.md) — Canonical terms, task states, and 2D pixel-art workshop spaces and stations.
 
 ## Specifications
 
 - [SPEC-0001: Kobo (`工房`) — Human & AI Artisan Task Workshop Suite](./specs/0001-kobo-workshop-suite.md) (`ready-for-agent`)
+- [Kobo MCP Usage & DX Analysis](./mcp-usage-analysis.md) — Empirical telemetry, payload/ergonomics findings, and prioritized MCP improvement roadmap collected during SPEC-0001 execution.
 
 ## Architectural Decision Records (ADRs)
 
@@ -26,3 +28,5 @@ Documentation produced during the `/grill-with-docs` design session for **Kobo**
 12. [ADR 0012: Interactive 2.5D Japanese Workshop Stage + Kanban/List Workspace](./adr/0012-workshop-stage-and-kanban-layout.md)
 13. [ADR 0013: `pnpm` Workspaces Monorepo with `@kobo/shared` Contracts](./adr/0013-pnpm-monorepo-and-shared-contracts.md)
 14. [ADR 0014: Multi-Target Docker Packaging with Unified `kobo` Image and `docker-compose.yml`](./adr/0014-docker-packaging-topology.md)
+15. [ADR 0015: Unified 2D Pixel-Grid Renderer and Dedicated Atelier Space](./adr/0015-unified-2d-pixel-grid-renderer-and-atelier.md)
+16. [ADR 0016: Palette-Indexed Paper-Doll Pixel Atlases and Handle-Seeded Artisan Traits](./adr/0016-palette-indexed-paper-doll-sprites-and-artisan-traits.md)

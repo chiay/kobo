@@ -2,15 +2,27 @@ import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-interface ModalDialogProps {
+export interface ModalDialogProps {
   open: boolean;
   title: string;
   onClose: () => void;
   children: ReactNode;
-  wide?: boolean;
 }
 
-export function ModalDialog({ open, title, onClose, children, wide = false }: ModalDialogProps) {
+type ModalSize = 'default' | 'wide';
+
+const MODAL_SIZE_CLASS: Record<ModalSize, string> = {
+  default: 'w-[min(95dvw,540px)]',
+  wide: 'w-[min(95dvw,760px)]',
+};
+
+function BaseModalDialog({
+  open,
+  title,
+  onClose,
+  children,
+  size,
+}: ModalDialogProps & { size: ModalSize }) {
   const { t } = useTranslation();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const headingId = useId();
@@ -68,7 +80,7 @@ export function ModalDialog({ open, title, onClose, children, wide = false }: Mo
       ref={dialogRef}
       {...({ closedby: 'any' } as Record<string, string>)}
       aria-labelledby={headingId}
-      className={`m-auto max-h-[90dvh] ${wide ? 'w-[min(95dvw,760px)]' : 'w-[min(95dvw,540px)]'} rounded-xl border border-stone-700 bg-stone-900 p-0 text-stone-100 shadow-2xl`}
+      className={`m-auto max-h-[90dvh] ${MODAL_SIZE_CLASS[size]} rounded-xl border border-stone-700 bg-stone-900 p-0 text-stone-100 shadow-2xl`}
     >
       <header className="flex items-center justify-between border-b border-stone-800 px-5 py-4">
         <h1 id={headingId} className="text-lg font-semibold text-amber-100">
@@ -86,4 +98,12 @@ export function ModalDialog({ open, title, onClose, children, wide = false }: Mo
       <div className="overflow-y-auto px-5 py-4">{open ? children : null}</div>
     </dialog>
   );
+}
+
+export function ModalDialog(props: ModalDialogProps) {
+  return <BaseModalDialog {...props} size="default" />;
+}
+
+export function WideModalDialog(props: ModalDialogProps) {
+  return <BaseModalDialog {...props} size="wide" />;
 }

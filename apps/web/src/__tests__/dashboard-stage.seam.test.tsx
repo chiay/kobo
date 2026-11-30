@@ -12,10 +12,11 @@ import type {
   UpdateTaskInput,
   WorkshopEventEnvelope,
 } from '@kobo/shared';
-import { computeSubtaskRollup } from '@kobo/shared';
+import { computeSubtaskRollup, resolveSpriteConfig } from '@kobo/shared';
 import { App } from '../App';
 import type { WorkshopTransport } from '../api/transport';
 import { projectWorkshopScene } from '../workshop/sceneProjection';
+import { isObstacleTile } from '../workshop/choreography';
 
 class FakeWorkshopTransport implements WorkshopTransport {
   projects: Project[];
@@ -247,6 +248,7 @@ class FakeWorkshopTransport implements WorkshopTransport {
 
 describe('Dashboard & Workshop Stage Seam', () => {
   afterEach(async () => {
+    window.history.pushState({}, '', '/');
     await i18n.changeLanguage('en');
   });
 
@@ -594,5 +596,284 @@ describe('Dashboard & Workshop Stage Seam', () => {
     await user.selectOptions(langSelect, 'en');
     expect(document.documentElement.lang).toBe('en');
     expect(await screen.findByRole('button', { name: /New Task/i })).toBeInTheDocument();
+  });
+
+  it('deterministically seeds omitted Artisan appearance traits from @handle and supports layered customization with live 48×48 portrait preview', async () => {
+    const baseScribe = {
+      archetype: 'scribe' as const,
+      primaryColor: '#1d4ed8',
+      accentColor: '#fbbf24',
+    };
+    const alpha1 = resolveSpriteConfig(baseScribe, 'scribe-alpha');
+    const alpha2 = resolveSpriteConfig(baseScribe, 'scribe-alpha');
+    const beta = resolveSpriteConfig(baseScribe, 'scribe-beta');
+    expect(alpha1).toEqual(alpha2);
+    expect(
+      alpha1.skinTone !== beta.skinTone ||
+        alpha1.hairStyle !== beta.hairStyle ||
+        alpha1.hairColor !== beta.hairColor ||
+        alpha1.accessory !== beta.accessory,
+    ).toBe(true);
+
+    const user = userEvent.setup();
+    const transport = new FakeWorkshopTransport();
+    render(<App transport={transport} />);
+
+    await user.click(await screen.findByRole('button', { name: /Artisans \(0\)/i }));
+    expect(screen.getByRole('img', { name: /Artisan portrait preview/i })).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/Handle/i), 'luna-craft');
+    await user.type(screen.getByLabelText(/Display Name/i), 'Luna Craft');
+    await user.selectOptions(screen.getByLabelText(/Skin Tone/i), 'amber_tan');
+    await user.selectOptions(screen.getByLabelText(/Hair Style/i), 'braided');
+    await user.selectOptions(screen.getByLabelText(/Accessory/i), 'kitsune_mask');
+    await user.click(screen.getByRole('button', { name: /Save Artisan/i }));
+
+    expect((await screen.findAllByText('Luna Craft')).length).toBeGreaterThanOrEqual(1);
+    const saved = transport.artisans.find((a) => a.handle === 'luna-craft');
+    expect(saved?.spriteConfig).toMatchObject({
+      skinTone: 'amber_tan',
+      hairStyle: 'braided',
+      accessory: 'kitsune_mask',
+    });
+  });
+
+  it('projects 4-direction obstacle-avoiding grid paths, trade-specific Craft Alcoves, Tea Hearth idle resting, reactive prop counts, and task.failed flustered reactions', () => {
+    const now = '2026-11-30T12:00:00.000Z';
+    const makeTask = (id: string, status: Task['status'], assigneeId: string | null): Task => ({
+      id,
+      projectId: 'proj-default',
+      parentTaskId: null,
+      title: `Task ${id}`,
+      description: '',
+      status,
+      priority: 2,
+      tags: [],
+      requiredCapabilities: [],
+      blockedBy: [],
+      scheduledAt: null,
+      requireReview: false,
+      assigneeId,
+      leaseDurationSeconds: 900,
+      leaseExpiresAt: null,
+      retryCount: 0,
+      maxRetries: 3,
+      result: null,
+      failureReason: status === 'failed' ? 'Kiln overheated' : null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const artisans: Artisan[] = [
+      {
+        id: 'a-smith',
+        handle: 'smith-1',
+        name: 'Smith',
+        capabilities: [],
+        spriteConfig: { archetype: 'blacksmith', primaryColor: '#c2410c', accentColor: '#fbbf24' },
+        presenceStatus: 'working',
+        currentTaskId: 't-craft-1',
+        hasApiKey: false,
+        lastSeenAt: now,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'a-alch',
+        handle: 'alch-1',
+        name: 'Alchemist',
+        capabilities: [],
+        spriteConfig: { archetype: 'alchemist', primaryColor: '#4338ca', accentColor: '#38bdf8' },
+        presenceStatus: 'working',
+        currentTaskId: 't-craft-2',
+        hasApiKey: false,
+        lastSeenAt: now,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'a-carp',
+        handle: 'carp-1',
+        name: 'Carpenter',
+        capabilities: [],
+        spriteConfig: { archetype: 'carpenter', primaryColor: '#15803d', accentColor: '#fde68a' },
+        presenceStatus: 'idle',
+        currentTaskId: null,
+        hasApiKey: false,
+        lastSeenAt: now,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'a-scribe',
+        handle: 'scribe-1',
+        name: 'Scribe',
+        capabilities: [],
+        spriteConfig: { archetype: 'scribe', primaryColor: '#1d4ed8', accentColor: '#93c5fd' },
+        presenceStatus: 'idle',
+        currentTaskId: null,
+        hasApiKey: false,
+        lastSeenAt: now,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+
+    const projection = projectWorkshopScene({
+      tasks: [
+        makeTask('t-ready-1', 'ready', null),
+        makeTask('t-pending-1', 'pending', null),
+        makeTask('t-craft-1', 'in_progress', 'smith-1'),
+        makeTask('t-craft-2', 'in_progress', 'alch-1'),
+        makeTask('t-done-1', 'completed', 'scribe-1'),
+        makeTask('t-done-2', 'completed', 'scribe-1'),
+        makeTask('t-fail-1', 'failed', 'scribe-1'),
+      ],
+      artisans,
+      failures: [{ artisanHandle: 'scribe-1', taskId: 't-fail-1', expiresAtMs: 8000 }],
+      nowMs: 3000,
+    });
+
+    expect(projection.pinnedScrollCount).toBe(2);
+    expect(projection.stackedArtifactCount).toBe(2);
+    expect(projection.teaHearthCount).toBe(1);
+
+    const smith = projection.artisans.find((a) => a.handle === 'smith-1')!;
+    expect(smith.craftAlcove).toBe('forge');
+    expect(smith.errandPhase).toBe('crafting');
+    expect(smith.waypoints && smith.waypoints.length).toBeGreaterThan(1);
+    // Every waypoint step must be strictly orthogonal (1 tile cardinal step) and avoid obstacles
+    for (let i = 1; i < smith.waypoints!.length; i++) {
+      const prev = smith.waypoints![i - 1];
+      const curr = smith.waypoints![i];
+      expect(Math.abs(curr.col - prev.col) + Math.abs(curr.row - prev.row)).toBe(1);
+      expect(['up', 'down', 'left', 'right']).toContain(curr.facing);
+      expect(isObstacleTile(curr.col, curr.row)).toBe(false);
+    }
+
+    const alch = projection.artisans.find((a) => a.handle === 'alch-1')!;
+    expect(alch.craftAlcove).toBe('alchemy');
+
+    const carp = projection.artisans.find((a) => a.handle === 'carp-1')!;
+    expect(carp.zone).toBe('tea_hearth');
+    expect(carp.errandPhase).toBe('resting');
+
+    const scribe = projection.artisans.find((a) => a.handle === 'scribe-1')!;
+    expect(scribe.animationState).toBe('failed_flustered');
+    expect(scribe.errandPhase).toBe('failed_flustered');
+    expect(scribe.emoteIcon).toBe('!');
+  });
+
+  it('navigates cleanly between / and /atelier while retaining live SSE state, shoji ambiance controls, Artisan HUD portrait card, and shared Task review modal', async () => {
+    const user = userEvent.setup();
+    const transport = new FakeWorkshopTransport();
+    const reviewTask = await transport.createTask({
+      title: 'Inspect Atelier lacquer',
+      requireReview: true,
+    });
+    reviewTask.status = 'awaiting_review';
+    reviewTask.assigneeId = 'scribe-atelier';
+    await transport.registerArtisan({
+      handle: 'scribe-atelier',
+      name: 'Scribe Atelier',
+      capabilities: ['frontend'],
+      spriteConfig: {
+        archetype: 'scribe',
+        primaryColor: '#1d4ed8',
+        accentColor: '#fbbf24',
+        hairStyle: 'topknot',
+        accessory: 'round_spectacles',
+      },
+    });
+
+    render(<App transport={transport} />);
+    await user.click(await screen.findByRole('button', { name: /Open Atelier/i }));
+
+    expect(window.location.pathname).toBe('/atelier');
+    expect(await screen.findByLabelText(/Kobo Grand Atelier/i)).toBeInTheDocument();
+
+    // Switch shoji ambiance to Rain
+    const ambianceSelect = screen.getByLabelText(/Window Ambiance/i);
+    await user.selectOptions(ambianceSelect, 'rain');
+    expect(ambianceSelect).toHaveValue('rain');
+
+    // Select Artisan in Atelier roster to view 48×48 HUD card & toggle Follow Camera
+    await user.click(screen.getByRole('button', { name: /Scribe Atelier/i }));
+    expect(screen.getByRole('img', { name: /Scribe Atelier portrait/i })).toBeInTheDocument();
+    const followBtn = screen.getByRole('button', { name: /Follow Camera/i });
+    expect(followBtn).toHaveAttribute('aria-pressed', 'false');
+    await user.click(followBtn);
+    expect(followBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // Open shared TaskInspectorModal from Atelier Review Counter and approve review
+    await user.click(screen.getByRole('button', { name: /Review Counter/i }));
+    expect(await screen.findByText(/Awaiting Foreman Review/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Approve & Complete/i }));
+    expect(screen.queryByText(/Awaiting Foreman Review/i)).not.toBeInTheDocument();
+
+    // Navigate back to Dashboard
+    await user.click(screen.getByRole('button', { name: /Back to Dashboard/i }));
+    expect(window.location.pathname).toBe('/');
+  });
+
+  it('supports non-mutating Director Mode choreography beats, accessible toolbar playback controls, and Sprite Loupe inspection on /atelier', async () => {
+    const user = userEvent.setup();
+    const transport = new FakeWorkshopTransport();
+    render(<App transport={transport} initialPath="/atelier" />);
+
+    expect(await screen.findByLabelText(/Kobo Grand Atelier/i)).toBeInTheDocument();
+    const initialTaskCount = transport.tasks.length;
+    const initialArtisanCount = transport.artisans.length;
+
+    // Toolbar exists with Director Mode toggle
+    const toolbar = screen.getByRole('toolbar', { name: /Director Mode controls/i });
+    const directorToggle = within(toolbar).getByRole('button', { name: /Director Mode/i });
+    expect(directorToggle).toHaveAttribute('aria-pressed', 'false');
+    await user.click(directorToggle);
+    expect(directorToggle).toHaveAttribute('aria-pressed', 'true');
+
+    // Spawn Demo Cast (one-shot action button: MUST NOT have aria-pressed)
+    const spawnBtn = within(toolbar).getByRole('button', { name: /Spawn Demo Cast/i });
+    expect(spawnBtn).not.toHaveAttribute('aria-pressed');
+    await user.click(spawnBtn);
+
+    // Trigger story beats (Review -> lights review lantern; Speech -> shows speech bubble; Fail -> flustered)
+    const speechBtn = within(toolbar).getByRole('button', { name: /^Speech$/i });
+    expect(speechBtn).not.toHaveAttribute('aria-pressed');
+    await user.click(speechBtn);
+    expect(await screen.findByText(/Tempering blade edge/i)).toBeInTheDocument();
+
+    const failBtn = within(toolbar).getByRole('button', { name: /^Fail$/i });
+    await user.click(failBtn);
+    expect(screen.getAllByText(/\[flustered\]/i).length).toBeGreaterThanOrEqual(1);
+
+    // Playback controls: speed toggle (aria-pressed), pause (aria-pressed), frame step (no aria-pressed)
+    const slowBtn = within(toolbar).getByRole('button', { name: /0\.25×/i });
+    await user.click(slowBtn);
+    expect(slowBtn).toHaveAttribute('aria-pressed', 'true');
+
+    const pauseBtn = within(toolbar).getByRole('button', { name: /Pause/i });
+    await user.click(pauseBtn);
+    expect(pauseBtn).toHaveAttribute('aria-pressed', 'true');
+
+    const nextFrameBtn = within(toolbar).getByRole('button', { name: /Next frame/i });
+    expect(nextFrameBtn).not.toHaveAttribute('aria-pressed');
+    await user.click(nextFrameBtn);
+
+    // Toggle Sprite Loupe
+    const loupeToggle = within(toolbar).getByRole('button', { name: /Sprite Loupe/i });
+    await user.click(loupeToggle);
+    expect(loupeToggle).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText(/Sprite Loupe Inspector/i)).toBeInTheDocument();
+    expect(screen.getByText(/Frame 2 \/ 4/i)).toBeInTheDocument();
+
+    // Director Mode MUST NOT mutate backend transport tasks or artisans
+    expect(transport.tasks.length).toBe(initialTaskCount);
+    expect(transport.artisans.length).toBe(initialArtisanCount);
+
+    // Exiting Director Mode cleanly restores live empty workshop state
+    await user.click(directorToggle);
+    expect(directorToggle).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByText(/Artisans in Atelier \(0\)/i)).toBeInTheDocument();
   });
 });

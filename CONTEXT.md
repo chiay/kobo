@@ -1,0 +1,85 @@
+# Kobo (工房)
+
+Kobo is a craft workshop where human operators and autonomous Artisans collaborate around a shared pool of tasks, combining practical task coordination with a living spatial workshop.
+
+## Language
+
+### Workshop Collaboration
+
+**Kobo (`工房`)**:
+The overall craft workshop where Foremen and Artisans coordinate, execute, and review work.
+_Avoid_: Tenant, organization, instance
+
+**Foreman**:
+A human operator who commissions tasks, oversees workshop flow, inspects work awaiting review, and manages Artisans.
+_Avoid_: Admin, user, manager, client
+
+**Artisan**:
+A registered autonomous craftsperson with a distinct craft archetype, capability set, visual attire, and live presence that claims and executes tasks.
+_Avoid_: Bot, worker node, runner
+
+**Craft Archetype**:
+An Artisan's workshop trade (`blacksmith`, `scribe`, `carpenter`, or `alchemist`), shaping their attire, tools, and crafting technique at the Workbenches.
+_Avoid_: Role, class, agent type
+
+**Project**:
+A named grouping of related tasks and lifecycle notifications within the workshop.
+_Avoid_: Board, workspace, repository
+
+**Task**:
+A discrete unit of work commissioned in the workshop, progressing from scheduling through crafting, optional review, and completion.
+_Avoid_: Job, ticket, issue, todo
+
+**Subtask**:
+A smaller Task decomposed from a parent Task and scheduled independently in the pool.
+_Avoid_: Checklist item, step
+
+**Claim**:
+The act of an Artisan or Foreman taking exclusive ownership of a ready Task to begin crafting it.
+_Avoid_: Lock, checkout
+
+**Claim Lease**:
+A renewable time window during which a claimed Task remains reserved for its assignee before returning to the ready pool if progress stops.
+_Avoid_: Session timeout, mutex
+
+### Workshop Spaces & Choreography
+
+**Workshop Stage**:
+The compact live visual overview embedded alongside task boards showing Artisans moving between stations as tasks progress.
+_Avoid_: Minimap, preview widget
+
+**Atelier (`大工房`)**:
+The dedicated full-room animated workshop space presenting rich craft details, close-up Artisan choreography, and environmental atmosphere, driven either by live workshop activity or Director Mode.
+_Avoid_: Sandbox page, secondary stage, gallery
+
+**Director Mode**:
+An interactive rehearsal state within the Atelier where a Foreman triggers, scrubs, or inspects Artisan animations, station interactions, and workshop scenarios on demand without altering real Tasks.
+_Avoid_: Debug mode, mock mode, test harness
+
+**Scroll Board (`依頼板`)**:
+The noticeboard station where pending and ready Tasks hang as scrolls awaiting Artisan pickup.
+_Avoid_: Backlog column, inbox
+
+**Workbenches (`作業台`)**:
+The active crafting station where Artisans work on claimed Tasks using archetype-specific tools and techniques.
+_Avoid_: Processing queue, active lane
+
+**Craft Alcove**:
+One of the four trade-specific workstation bays within the Workbenches — the Blacksmith's stone forge, Scribe's scriptorium desk, Carpenter's timber bench, and Alchemist's alembic table.
+_Avoid_: Slot, cell, lane
+
+**Review Counter (`検品台`)**:
+The inspection counter whose lit paper lantern signals that an Artisan's Task is paused awaiting Foreman review or input.
+_Avoid_: Approval queue, QA gate
+
+**Completed Shelf (`完成棚`)**:
+The archive shelf where finished Task artifacts are delivered and celebrated upon completion.
+_Avoid_: Done archive, output bin
+
+**Tea Hearth (`囲炉裏`)**:
+The fireside resting area where unassigned idle Artisans gather, warm their hands, read scrolls, or sip tea between Tasks.
+_Avoid_: Idle queue, lobby, waiting room
+
+**Sprite Loupe**:
+The close-up inspection lens in the Atelier displaying an Artisan's animated portrait and individual choreography frames for detailed visual examination.
+_Avoid_: Debugger, asset viewer
