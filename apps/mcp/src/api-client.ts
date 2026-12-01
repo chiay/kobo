@@ -23,6 +23,15 @@ const RETRYABLE_NETWORK_CODES = new Set([
   'EPIPE',
 ]);
 
+/** Strip trailing forward slashes in linear time to avoid regex backtracking. */
+export function stripTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  return end === url.length ? url : url.slice(0, end);
+}
+
 export interface KoboApiClientOptions {
   apiUrl: string;
   apiKey?: string;
@@ -45,7 +54,7 @@ export class KoboApiClient {
       headers['X-Kobo-Artisan-Handle'] = options.agentHandle;
     }
     this.http = axios.create({
-      baseURL: options.apiUrl.replace(/\/+$/, ''),
+      baseURL: stripTrailingSlashes(options.apiUrl),
       headers,
       timeout: 15000,
     });

@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import type { FilterQuery, Model } from 'mongoose';
+import { Types, type FilterQuery, type Model } from 'mongoose';
 import { z } from 'zod';
 import {
   AssignTaskSchema,
@@ -32,6 +32,7 @@ import {
   type PostTaskStatusResponse,
   type Task,
   type TaskDetail,
+  type TaskStatus,
   type TaskSummary,
   type UpdateTaskInput,
 } from '@kobo/shared';
@@ -60,6 +61,17 @@ function normalizeNumberQuery(value: unknown): unknown {
     if (!Number.isNaN(parsed)) return parsed;
   }
   return value;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function toValidObjectId(id: unknown): Types.ObjectId | null {
+  if (typeof id !== 'string' || !Types.ObjectId.isValid(id)) {
+    return null;
+  }
+  return new Types.ObjectId(id);
 }
 
 type TaskActor = { actorType: 'artisan' | 'foreman' | 'system'; actorId: string };
@@ -106,10 +118,12 @@ export class TasksService {
       }
       if (visited.has(current)) continue;
       visited.add(current);
+      const objectId = toValidObjectId(current);
+      if (!objectId) continue;
       const doc = await this.taskModel
-        .findById(current)
+        .findOne({ _id: { $eq: objectId } })
         .select('blockedBy')
-        .catch(() => null);
+        .exec();
       if (doc?.blockedBy?.length) {
         for (const dep of doc.blockedBy) {
           queue.push(dep);
@@ -198,17 +212,19 @@ export class TasksService {
     const q = parsed.data;
     const filter: FilterQuery<TaskDocument> = {};
     if (q.projectId) {
-      filter.projectId = await this.projectsService.resolveProjectId(q.projectId);
+      const resolvedProjectId = await this.projectsService.resolveProjectId(q.projectId);
+      filter.projectId = { $eq: String(resolvedProjectId) };
     }
-    if (q.status) filter.status = q.status;
-    if (q.assigneeId) filter.assigneeId = q.assigneeId;
-    if (q.parentTaskId) filter.parentTaskId = q.parentTaskId;
-    if (q.tag) filter.tags = q.tag;
-    if (q.capability) filter.requiredCapabilities = q.capability;
+    if (q.status) filter.status = { $eq: String(q.status) as TaskStatus };
+    if (q.assigneeId) filter.assigneeId = { $eq: String(q.assigneeId) };
+    if (q.parentTaskId) filter.parentTaskId = { $eq: String(q.parentTaskId) };
+    if (q.tag) filter.tags = { $eq: String(q.tag) };
+    if (q.capability) filter.requiredCapabilities = { $eq: String(q.capability) };
     if (q.search) {
+      const escaped = escapeRegExp(String(q.search));
       filter.$or = [
-        { title: { $regex: q.search, $options: 'i' } },
-        { description: { $regex: q.search, $options: 'i' } },
+        { title: { $regex: escaped, $options: 'i' } },
+        { description: { $regex: escaped, $options: 'i' } },
       ];
     }
 
@@ -254,16 +270,23 @@ export class TasksService {
       : 'title status priority assigneeId blockedBy';
 
     const doc = await this.findTaskOrThrow(taskId);
+    const parentId = doc._id.toString();
+    const blockerObjectIds = doc.blockedBy
+      .map((id) => toValidObjectId(id))
+      .filter((id): id is Types.ObjectId => id !== null);
     const [subtaskDocs, activityDocs, blockerDocs] = await Promise.all([
       this.taskModel
-        .find({ parentTaskId: doc._id.toString() })
+        .find({ parentTaskId: { $eq: parentId } })
         .select(subtaskFields)
         .sort({ createdAt: 1 })
         .exec(),
-      this.activityModel.find({ taskId: doc._id.toString() }).sort({ createdAt: 1 }).exec(),
-      doc.blockedBy.length > 0
+      this.activityModel
+        .find({ taskId: { $eq: parentId } })
+        .sort({ createdAt: 1 })
+        .exec(),
+      blockerObjectIds.length > 0
         ? this.taskModel
-            .find({ _id: { $in: doc.blockedBy } })
+            .find({ _id: { $in: blockerObjectIds } })
             .select('title status')
             .exec()
         : Promise.resolve([]),
@@ -283,7 +306,11 @@ export class TasksService {
   }
 
   private async findTaskOrThrow(taskId: string): Promise<TaskDocument> {
-    const doc = await this.taskModel.findById(taskId).catch(() => null);
+    const objectId = toValidObjectId(taskId);
+    if (!objectId) {
+      throw new NotFoundException(`Task "${taskId}" not found`);
+    }
+    const doc = await this.taskModel.findOne({ _id: { $eq: objectId } }).exec();
     if (!doc) {
       throw new NotFoundException(`Task "${taskId}" not found`);
     }
@@ -304,10 +331,7 @@ export class TasksService {
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
-    const doc = await this.taskModel.findById(taskId).catch(() => null);
-    if (!doc) {
-      throw new NotFoundException(`Task "${taskId}" not found`);
-    }
+    const doc = await this.findTaskOrThrow(taskId);
     if (isTerminalTaskStatus(doc.status)) {
       throw new BadRequestException(`Cannot edit task in terminal status "${doc.status}"`);
     }
@@ -379,17 +403,20 @@ export class TasksService {
     assigneeId: string,
     actorType: 'artisan' | 'foreman',
   ): Promise<Task | null> {
+    const objectId = toValidObjectId(taskId);
+    if (!objectId) return null;
+
     const existing = await this.taskModel
-      .findById(taskId)
+      .findOne({ _id: { $eq: objectId } })
       .select('leaseDurationSeconds')
-      .catch(() => null);
+      .exec();
     if (!existing) return null;
 
     const leaseSeconds = existing.leaseDurationSeconds ?? 900;
     const leaseExpiresAt = new Date(this.clock.now().getTime() + leaseSeconds * 1000);
 
     const claimed = await this.taskModel.findOneAndUpdate(
-      { _id: taskId, status: 'ready' },
+      { _id: { $eq: objectId }, status: { $eq: 'ready' } },
       {
         $set: {
           status: 'in_progress',
@@ -427,10 +454,14 @@ export class TasksService {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
     const assigneeId = parsed.data.artisanId || fallbackActorId;
+    const objectId = toValidObjectId(taskId);
+    if (!objectId) {
+      throw new NotFoundException(`Task "${taskId}" not found`);
+    }
     const exists = await this.taskModel
-      .findById(taskId)
+      .findOne({ _id: { $eq: objectId } })
       .select('_id status')
-      .catch(() => null);
+      .exec();
     if (!exists) {
       throw new NotFoundException(`Task "${taskId}" not found`);
     }
@@ -452,11 +483,12 @@ export class TasksService {
     const resolvedAssignee = artisanDoc?.handle ?? assigneeId;
 
     const filter: FilterQuery<TaskDocument> = {
-      status: 'ready',
+      status: { $eq: 'ready' },
       requiredCapabilities: { $not: { $elemMatch: { $nin: capabilities } } },
     };
     if (parsed.data.projectId) {
-      filter.projectId = await this.projectsService.resolveProjectId(parsed.data.projectId);
+      const resolvedProjectId = await this.projectsService.resolveProjectId(parsed.data.projectId);
+      filter.projectId = { $eq: String(resolvedProjectId) };
     }
 
     const candidates = await this.taskModel
@@ -499,10 +531,7 @@ export class TasksService {
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
-    const doc = await this.taskModel.findById(taskId).catch(() => null);
-    if (!doc) {
-      throw new NotFoundException(`Task "${taskId}" not found`);
-    }
+    const doc = await this.findTaskOrThrow(taskId);
 
     const actorId = parsed.data.actorId || fallbackActor.actorId;
     const actorType = parsed.data.actorType || fallbackActor.actorType;
@@ -549,10 +578,7 @@ export class TasksService {
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
-    const doc = await this.taskModel.findById(taskId).catch(() => null);
-    if (!doc) {
-      throw new NotFoundException(`Task "${taskId}" not found`);
-    }
+    const doc = await this.findTaskOrThrow(taskId);
     if (doc.status !== 'in_progress') {
       throw new BadRequestException(
         `Only in_progress tasks can be released (current: ${doc.status})`,
@@ -589,10 +615,7 @@ export class TasksService {
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
-    const doc = await this.taskModel.findById(taskId).catch(() => null);
-    if (!doc) {
-      throw new NotFoundException(`Task "${taskId}" not found`);
-    }
+    const doc = await this.findTaskOrThrow(taskId);
     if (doc.status !== 'in_progress') {
       throw new BadRequestException(
         `Only in_progress tasks can be completed (current: ${doc.status})`,
@@ -655,7 +678,7 @@ export class TasksService {
 
   private async unblockDependents(completedTaskId: string): Promise<void> {
     const dependents = await this.taskModel
-      .find({ status: 'pending', blockedBy: completedTaskId })
+      .find({ status: { $eq: 'pending' }, blockedBy: { $eq: String(completedTaskId) } })
       .select('_id')
       .exec();
     if (dependents.length > 0) {
@@ -668,10 +691,7 @@ export class TasksService {
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
-    const doc = await this.taskModel.findById(taskId).catch(() => null);
-    if (!doc) {
-      throw new NotFoundException(`Task "${taskId}" not found`);
-    }
+    const doc = await this.findTaskOrThrow(taskId);
     if (doc.status !== 'in_progress') {
       throw new BadRequestException(
         `Only in_progress tasks can request review (current: ${doc.status})`,
@@ -707,10 +727,7 @@ export class TasksService {
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
-    const doc = await this.taskModel.findById(taskId).catch(() => null);
-    if (!doc) {
-      throw new NotFoundException(`Task "${taskId}" not found`);
-    }
+    const doc = await this.findTaskOrThrow(taskId);
     if (doc.status !== 'awaiting_review') {
       throw new BadRequestException(
         `Only awaiting_review tasks can be resolved (current: ${doc.status})`,
@@ -778,10 +795,7 @@ export class TasksService {
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
-    const doc = await this.taskModel.findById(taskId).catch(() => null);
-    if (!doc) {
-      throw new NotFoundException(`Task "${taskId}" not found`);
-    }
+    const doc = await this.findTaskOrThrow(taskId);
     if (doc.status !== 'in_progress') {
       throw new BadRequestException(
         `Only in_progress tasks can be marked failed (current: ${doc.status})`,
@@ -845,10 +859,7 @@ export class TasksService {
   }
 
   async requeueTask(taskId: string): Promise<Task> {
-    const doc = await this.taskModel.findById(taskId).catch(() => null);
-    if (!doc) {
-      throw new NotFoundException(`Task "${taskId}" not found`);
-    }
+    const doc = await this.findTaskOrThrow(taskId);
     if (doc.status !== 'failed' && doc.status !== 'cancelled') {
       throw new BadRequestException(
         `Only failed or cancelled tasks can be re-queued (current: ${doc.status})`,

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { BadRequestException, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
+import { Types, type Model } from 'mongoose';
 import { z } from 'zod';
 import type {
   Project,
@@ -74,9 +74,14 @@ export class ProjectsService implements OnModuleInit {
   }
 
   async getProjectByIdOrSlug(idOrSlug: string): Promise<Project> {
-    const bySlug = await this.projectModel.findOne({ slug: idOrSlug }).exec();
+    if (typeof idOrSlug !== 'string' || !idOrSlug) {
+      throw new NotFoundException(`Project "${String(idOrSlug)}" not found`);
+    }
+    const bySlug = await this.projectModel.findOne({ slug: { $eq: idOrSlug } }).exec();
     if (bySlug) return toProjectDto(bySlug);
-    const byId = await this.projectModel.findById(idOrSlug).catch(() => null);
+    const byId = Types.ObjectId.isValid(idOrSlug)
+      ? await this.projectModel.findOne({ _id: { $eq: new Types.ObjectId(idOrSlug) } }).exec()
+      : null;
     if (!byId) {
       throw new NotFoundException(`Project "${idOrSlug}" not found`);
     }
@@ -96,7 +101,9 @@ export class ProjectsService implements OnModuleInit {
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
-    const existing = await this.projectModel.findOne({ slug: parsed.data.slug }).exec();
+    const existing = await this.projectModel
+      .findOne({ slug: { $eq: String(parsed.data.slug) } })
+      .exec();
     if (existing) {
       throw new BadRequestException(`Project slug "${parsed.data.slug}" already exists`);
     }

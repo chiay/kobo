@@ -1241,4 +1241,109 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       expect(Date.parse(meta.startedAt)).not.toBeNaN();
     });
   });
+
+  describe('Security Hardening & CodeQL Regressions', () => {
+    it('escapes regex metacharacters in task search and rejects malformed ObjectId lookups cleanly', async () => {
+      const literalTitle = 'Regex literal [unclosed( & (a+)+$ check';
+      const createdLiteral = parseToolJson<{ id: string }>(
+        (await mcpClient.callTool({
+          name: 'create_task',
+          arguments: { title: literalTitle, description: 'Normal description' },
+        })) as never,
+      );
+      await mcpClient.callTool({
+        name: 'create_task',
+        arguments: { title: 'Unrelated plain task', description: 'Plain body' },
+      });
+
+      const unclosedRes = await axios.get<Array<{ id: string; title: string }>>(`${apiUrl}/tasks`, {
+        params: { search: '[unclosed(' },
+      });
+      expect(unclosedRes.status).toBe(200);
+      expect(unclosedRes.data.map((t) => t.id)).toEqual([createdLiteral.id]);
+
+      const redosRes = await axios.get<Array<{ id: string; title: string }>>(`${apiUrl}/tasks`, {
+        params: { search: '(a+)+$' },
+      });
+      expect(redosRes.status).toBe(200);
+      expect(redosRes.data.map((t) => t.id)).toEqual([createdLiteral.id]);
+
+      const wildcardRes = await axios.get<Array<{ id: string }>>(`${apiUrl}/tasks`, {
+        params: { search: '.*' },
+      });
+      expect(wildcardRes.status).toBe(200);
+      expect(wildcardRes.data).toEqual([]);
+
+      // Malformed / non-ObjectId lookups return clean 404 responses
+      await expect(axios.get(`${apiUrl}/projects/not-a-valid-object-id`)).rejects.toMatchObject({
+        response: { status: 404 },
+      });
+      await expect(
+        axios.post(`${apiUrl}/artisans/not-a-valid-object-id/heartbeat`),
+      ).rejects.toMatchObject({
+        response: { status: 404 },
+      });
+      await expect(axios.get(`${apiUrl}/tasks/not-a-valid-object-id`)).rejects.toMatchObject({
+        response: { status: 404 },
+      });
+      await expect(
+        axios.post(`${apiUrl}/tasks/not-a-valid-object-id/claim`, { artisanId: 'artisan-be' }),
+      ).rejects.toMatchObject({
+        response: { status: 404 },
+      });
+    });
+
+    it('strips multiple trailing slashes in KoboApiClient and rejects default admin token when KOBO_REQUIRE_AUTH=true', async () => {
+      const trailingSlashClient = new KoboApiClient({
+        apiUrl: `${apiUrl}//////`,
+        agentHandle: 'artisan-alpha',
+      });
+      const baselineClient = new KoboApiClient({
+        apiUrl,
+        agentHandle: 'artisan-alpha',
+      });
+      const [slashProjects, baseProjects] = await Promise.all([
+        trailingSlashClient.listProjects(),
+        baselineClient.listProjects(),
+      ]);
+      expect(slashProjects.map((p) => p.id)).toEqual(baseProjects.map((p) => p.id));
+
+      const prevRequireAuth = process.env.KOBO_REQUIRE_AUTH;
+      const prevAdminToken = process.env.KOBO_ADMIN_TOKEN;
+      process.env.KOBO_REQUIRE_AUTH = 'true';
+      delete process.env.KOBO_ADMIN_TOKEN;
+
+      try {
+        await expect(
+          axios.get(`${apiUrl}/tasks`, {
+            headers: { 'X-Kobo-Admin-Token': 'kobo-admin-dev' },
+          }),
+        ).rejects.toMatchObject({ response: { status: 401 } });
+
+        await expect(
+          axios.get(`${apiUrl}/tasks`, {
+            headers: { Authorization: 'Bearer kobo-admin-dev' },
+          }),
+        ).rejects.toMatchObject({ response: { status: 401 } });
+
+        process.env.KOBO_ADMIN_TOKEN = '   ';
+        await expect(
+          axios.get(`${apiUrl}/tasks`, {
+            headers: { 'X-Kobo-Admin-Token': 'kobo-admin-dev' },
+          }),
+        ).rejects.toMatchObject({ response: { status: 401 } });
+      } finally {
+        if (prevRequireAuth === undefined) {
+          delete process.env.KOBO_REQUIRE_AUTH;
+        } else {
+          process.env.KOBO_REQUIRE_AUTH = prevRequireAuth;
+        }
+        if (prevAdminToken === undefined) {
+          delete process.env.KOBO_ADMIN_TOKEN;
+        } else {
+          process.env.KOBO_ADMIN_TOKEN = prevAdminToken;
+        }
+      }
+    });
+  });
 });
