@@ -28,13 +28,18 @@ export class TasksController {
   }
 
   @Get(':id')
-  async getTask(@Param('id') id: string) {
-    return this.tasksService.getTask(id);
+  async getTask(@Param('id') id: string, @Query() query: Record<string, unknown>) {
+    return this.tasksService.getTask(id, query);
   }
 
   @Patch(':id')
-  async updateTask(@Param('id') id: string, @Body() body: UpdateTaskInput) {
-    return this.tasksService.updateTask(id, body);
+  async updateTask(
+    @Param('id') id: string,
+    @Body() body: UpdateTaskInput,
+    @Req() req: KoboAuthenticatedRequest,
+  ) {
+    const actor = req.koboActor ?? { actorType: 'foreman' as const, actorId: 'foreman' };
+    return this.tasksService.updateTask(id, body, actor);
   }
 
   @Post(':id/claim')

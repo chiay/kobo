@@ -13,7 +13,8 @@ import type { Connection } from 'mongoose';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { createKoboMcpServer, createKoboMcpHttpApp } from '@kobo/mcp';
+import { createKoboMcpServer, createKoboMcpHttpApp, KoboApiClient } from '@kobo/mcp';
+import { KOBO_SCHEMA_VERSION } from '@kobo/shared';
 import { AppModule, CLOCK_TOKEN, type Clock } from '../../apps/api/src/app.module';
 import { configureUnifiedHosting } from '../../apps/api/src/unified-hosting';
 import { WorkshopSchedulerService } from '../../apps/api/src/tasks/workshop-scheduler.service';
@@ -842,6 +843,402 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       } finally {
         await unifiedApp.close();
       }
+    });
+  });
+
+  describe('MCP DX, Identity, Payload, Resilience & Audit Fixes', () => {
+    it('rebinds session handle, create_task actorId, and onArtisanRegistered after upsert_artisan_profile', async () => {
+      const registeredEvents: Array<{ id: string; handle: string }> = [];
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      const apiClient = new KoboApiClient({ apiUrl, agentHandle: 'startup-smith' });
+      const isolatedServer = createKoboMcpServer({
+        apiUrl,
+        agentHandle: 'startup-smith',
+        agentName: 'Startup Smith',
+        apiClient,
+        onArtisanRegistered: (artisan) => {
+          registeredEvents.push({ id: artisan.id, handle: artisan.handle });
+        },
+      });
+      await isolatedServer.connect(serverTransport);
+      const isolatedClient = new Client({ name: 'identity-test-client', version: '1.0.0' });
+      await isolatedClient.connect(clientTransport);
+
+      try {
+        const regRes = await isolatedClient.callTool({
+          name: 'upsert_artisan_profile',
+          arguments: {
+            handle: 'rebound-smith',
+            name: 'Rebound Smith',
+            capabilities: ['typescript'],
+          },
+        });
+        expect(regRes.isError).toBeFalsy();
+        const registered = parseToolJson<{ id: string; handle: string }>(regRes as never);
+        expect(registered.handle).toBe('rebound-smith');
+        expect(registeredEvents).toEqual([{ id: registered.id, handle: 'rebound-smith' }]);
+        expect(apiClient.getAgentHandle()).toBe('rebound-smith');
+
+        // create_task without explicit actorId attributes activity to rebound-smith
+        const tDefault = parseToolJson<{ id: string }>(
+          (await isolatedClient.callTool({
+            name: 'create_task',
+            arguments: { title: 'Task by rebound-smith' },
+          })) as never,
+        );
+        const detailDefault = parseToolJson<{
+          activities: Array<{ kind: string; actorId: string; actorType: string }>;
+        }>(
+          (await isolatedClient.callTool({
+            name: 'get_task',
+            arguments: { taskId: tDefault.id },
+          })) as never,
+        );
+        expect(detailDefault.activities[0]).toMatchObject({
+          kind: 'created',
+          actorId: 'rebound-smith',
+          actorType: 'artisan',
+        });
+
+        // create_task with explicit actorId overrides the active handle
+        const tOverride = parseToolJson<{ id: string }>(
+          (await isolatedClient.callTool({
+            name: 'create_task',
+            arguments: { title: 'Task by override-smith', actorId: 'override-smith' },
+          })) as never,
+        );
+        const detailOverride = parseToolJson<{
+          activities: Array<{ kind: string; actorId: string; actorType: string }>;
+        }>(
+          (await isolatedClient.callTool({
+            name: 'get_task',
+            arguments: { taskId: tOverride.id },
+          })) as never,
+        );
+        expect(detailOverride.activities[0]).toMatchObject({
+          kind: 'created',
+          actorId: 'override-smith',
+          actorType: 'artisan',
+        });
+
+        // claim_task without explicit artisanId uses rebound-smith
+        const claimed = parseToolJson<{ assigneeId: string | null }>(
+          (await isolatedClient.callTool({
+            name: 'claim_task',
+            arguments: { taskId: tDefault.id },
+          })) as never,
+        );
+        expect(claimed.assigneeId).toBe('rebound-smith');
+      } finally {
+        await isolatedClient.close();
+      }
+    });
+
+    it('projects compact subtask/task summaries, paginates list_tasks, shrinks post_task_status, and serializes compact JSON', async () => {
+      const projRes = await axios.post(`${apiUrl}/projects`, {
+        slug: 'compact-payload-proj',
+        name: 'Compact Payload Project',
+      });
+      const projectId = projRes.data.id as string;
+
+      const parent = parseToolJson<{ id: string }>(
+        (await mcpClient.callTool({
+          name: 'create_task',
+          arguments: { projectId, title: 'Compact Epic', description: 'Parent epic description' },
+        })) as never,
+      );
+      const subA = parseToolJson<{ id: string }>(
+        (await mcpClient.callTool({
+          name: 'create_task',
+          arguments: {
+            projectId,
+            parentTaskId: parent.id,
+            title: 'Subtask Compact A',
+            description: 'Detailed subtask A body that should be omitted by default',
+            priority: 3,
+          },
+        })) as never,
+      );
+      await mcpClient.callTool({
+        name: 'create_task',
+        arguments: {
+          projectId,
+          parentTaskId: parent.id,
+          title: 'Subtask Compact B',
+          description: 'Detailed subtask B body',
+          priority: 1,
+        },
+      });
+
+      const getRes = await mcpClient.callTool({
+        name: 'get_task',
+        arguments: { taskId: parent.id },
+      });
+      const rawText = (getRes as { content: Array<{ text?: string }> }).content[0]?.text ?? '';
+      expect(rawText).not.toContain('\n  ');
+      const compactDetail = JSON.parse(rawText) as {
+        subtasks: Array<Record<string, unknown>>;
+      };
+      expect(compactDetail.subtasks).toHaveLength(2);
+      expect(compactDetail.subtasks[0]).toMatchObject({
+        id: subA.id,
+        title: 'Subtask Compact A',
+        status: 'ready',
+        priority: 3,
+        assigneeId: null,
+        blockedBy: [],
+      });
+      expect(compactDetail.subtasks[0]).not.toHaveProperty('description');
+
+      const getWithDescRes = await mcpClient.callTool({
+        name: 'get_task',
+        arguments: { taskId: parent.id, includeSubtaskDescriptions: true },
+      });
+      const detailWithDesc = parseToolJson<{
+        subtasks: Array<{ description?: string }>;
+      }>(getWithDescRes as never);
+      expect(detailWithDesc.subtasks[0]?.description).toBe(
+        'Detailed subtask A body that should be omitted by default',
+      );
+
+      // list_tasks summaryOnly + limit/offset
+      const summaryRes = await mcpClient.callTool({
+        name: 'list_tasks',
+        arguments: { projectId, summaryOnly: true, limit: 2, offset: 1 },
+      });
+      const summaries = parseToolJson<Array<Record<string, unknown>>>(summaryRes as never);
+      expect(summaries).toHaveLength(2);
+      expect(summaries[0]).not.toHaveProperty('description');
+      expect(summaries[0]).not.toHaveProperty('result');
+
+      // HTTP summaryOnly=false preserves full Task payloads (regression guard for string boolean normalization)
+      const fullHttpRes = await axios.get<Array<Record<string, unknown>>>(`${apiUrl}/tasks`, {
+        params: { projectId, summaryOnly: 'false' },
+      });
+      expect(fullHttpRes.data.length).toBe(3);
+      expect(fullHttpRes.data[0]).toHaveProperty('description');
+
+      // post_task_status returns { task, activity } without subtasks/activities arrays
+      await mcpClient.callTool({
+        name: 'claim_task',
+        arguments: { taskId: subA.id, artisanId: 'artisan-alpha' },
+      });
+      const statusRes = await mcpClient.callTool({
+        name: 'post_task_status',
+        arguments: { taskId: subA.id, message: 'Halfway done', actorId: 'artisan-alpha' },
+      });
+      const statusPayload = parseToolJson<Record<string, unknown>>(statusRes as never);
+      expect(statusPayload).toHaveProperty('task.id', subA.id);
+      expect(statusPayload).toHaveProperty('activity.kind', 'status_post');
+      expect(statusPayload).not.toHaveProperty('subtasks');
+      expect(statusPayload).not.toHaveProperty('activities');
+    });
+
+    it('scopes project resources, formats resource errors, and retries transient GET network errors', async () => {
+      const projA = (
+        await axios.post(`${apiUrl}/projects`, { slug: 'scope-proj-a', name: 'Scope A' })
+      ).data as { id: string };
+      const projB = (
+        await axios.post(`${apiUrl}/projects`, { slug: 'scope-proj-b', name: 'Scope B' })
+      ).data as { id: string };
+
+      await mcpClient.callTool({
+        name: 'create_task',
+        arguments: { projectId: projA.id, title: 'Scoped A Ready Task' },
+      });
+      const bTask = parseToolJson<{ id: string }>(
+        (await mcpClient.callTool({
+          name: 'create_task',
+          arguments: { projectId: projB.id, title: 'Scoped B Ready Task' },
+        })) as never,
+      );
+      await mcpClient.callTool({
+        name: 'claim_task',
+        arguments: { taskId: bTask.id, artisanId: 'artisan-alpha' },
+      });
+
+      const projAReady = await mcpClient.readResource({
+        uri: `kobo://projects/${projA.id}/tasks/ready`,
+      });
+      const projAReadyItems = JSON.parse(projAReady.contents[0]?.text ?? '[]') as Array<{
+        title: string;
+      }>;
+      expect(projAReadyItems.map((t) => t.title)).toEqual(['Scoped A Ready Task']);
+
+      const projBAll = await mcpClient.readResource({
+        uri: `kobo://projects/${projB.id}/tasks`,
+      });
+      const projBAllItems = JSON.parse(projBAll.contents[0]?.text ?? '[]') as Array<{
+        title: string;
+        status: string;
+      }>;
+      expect(projBAllItems).toEqual([
+        expect.objectContaining({ title: 'Scoped B Ready Task', status: 'in_progress' }),
+      ]);
+
+      // defaultProjectId scopes kobo://tasks/ready
+      const [cTrans, sTrans] = InMemoryTransport.createLinkedPair();
+      const scopedServer = createKoboMcpServer({
+        apiUrl,
+        defaultProjectId: projA.id,
+      });
+      await scopedServer.connect(sTrans);
+      const scopedClient = new Client({ name: 'scoped-client', version: '1.0.0' });
+      await scopedClient.connect(cTrans);
+      try {
+        const scopedReady = await scopedClient.readResource({ uri: 'kobo://tasks/ready' });
+        const scopedItems = JSON.parse(scopedReady.contents[0]?.text ?? '[]') as Array<{
+          title: string;
+        }>;
+        expect(scopedItems.map((t) => t.title)).toEqual(['Scoped A Ready Task']);
+      } finally {
+        await scopedClient.close();
+      }
+
+      // Nonexistent resource returns formatted Kobo API error (404)
+      await expect(
+        mcpClient.readResource({ uri: 'kobo://tasks/000000000000000000000000' }),
+      ).rejects.toThrow(/Kobo API error \(404\)/);
+
+      // Transient GET socket drop retries and succeeds; POST and 404 GET do not retry
+      let getAttempts = 0;
+      let postAttempts = 0;
+      let notFoundAttempts = 0;
+      const flakyServer = http.createServer((req, res) => {
+        if (req.url === '/projects' && req.method === 'GET') {
+          getAttempts += 1;
+          if (getAttempts === 1) {
+            req.socket.destroy();
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end('[]');
+          return;
+        }
+        if (req.url === '/projects' && req.method === 'POST') {
+          postAttempts += 1;
+          req.socket.destroy();
+          return;
+        }
+        if (req.url?.startsWith('/tasks/') && req.method === 'GET') {
+          notFoundAttempts += 1;
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ message: 'Not found' }));
+        }
+      });
+      await new Promise<void>((resolve) => flakyServer.listen(0, '127.0.0.1', () => resolve()));
+      const flakyPort = (flakyServer.address() as AddressInfo).port;
+      const retryClient = new KoboApiClient({
+        apiUrl: `http://127.0.0.1:${flakyPort}`,
+        getRetries: 2,
+        getRetryBaseDelayMs: 10,
+      });
+
+      try {
+        const projects = await retryClient.listProjects();
+        expect(projects).toEqual([]);
+        expect(getAttempts).toBe(2);
+
+        await expect(
+          retryClient.createProject({ slug: 'no-retry', name: 'No Retry', description: '' }),
+        ).rejects.toBeDefined();
+        expect(postAttempts).toBe(1);
+
+        await expect(retryClient.getTask('missing-id')).rejects.toBeDefined();
+        expect(notFoundAttempts).toBe(1);
+      } finally {
+        await new Promise<void>((resolve) => flakyServer.close(() => resolve()));
+      }
+    });
+
+    it('logs update_task status transitions and exposes kobo://meta schema discovery', async () => {
+      const taskA = parseToolJson<{ id: string; status: string }>(
+        (await mcpClient.callTool({
+          name: 'create_task',
+          arguments: { title: 'Audit Task A' },
+        })) as never,
+      );
+      const taskB = parseToolJson<{ id: string; status: string }>(
+        (await mcpClient.callTool({
+          name: 'create_task',
+          arguments: { title: 'Audit Task B' },
+        })) as never,
+      );
+      expect(taskA.status).toBe('ready');
+
+      const blockedRes = await mcpClient.callTool({
+        name: 'update_task',
+        arguments: { taskId: taskA.id, blockedBy: [taskB.id] },
+      });
+      const blocked = parseToolJson<{ status: string }>(blockedRes as never);
+      expect(blocked.status).toBe('pending');
+
+      const detailPending = parseToolJson<{
+        activities: Array<{
+          kind: string;
+          fromStatus: string | null;
+          toStatus: string | null;
+          actorId: string;
+        }>;
+      }>(
+        (await mcpClient.callTool({ name: 'get_task', arguments: { taskId: taskA.id } })) as never,
+      );
+      expect(detailPending.activities).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'state_change',
+            fromStatus: 'ready',
+            toStatus: 'pending',
+            actorId: 'artisan-be',
+          }),
+        ]),
+      );
+
+      const unblockedRes = await mcpClient.callTool({
+        name: 'update_task',
+        arguments: { taskId: taskA.id, blockedBy: [], actorId: 'audit-override' },
+      });
+      const unblocked = parseToolJson<{ status: string }>(unblockedRes as never);
+      expect(unblocked.status).toBe('ready');
+
+      const detailReady = parseToolJson<{
+        activities: Array<{
+          kind: string;
+          fromStatus: string | null;
+          toStatus: string | null;
+          actorId: string;
+        }>;
+      }>(
+        (await mcpClient.callTool({ name: 'get_task', arguments: { taskId: taskA.id } })) as never,
+      );
+      expect(detailReady.activities).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'state_change',
+            fromStatus: 'pending',
+            toStatus: 'ready',
+            actorId: 'audit-override',
+          }),
+        ]),
+      );
+
+      const metaRes = await mcpClient.readResource({ uri: 'kobo://meta' });
+      const meta = JSON.parse(metaRes.contents[0]?.text ?? '{}') as {
+        name: string;
+        version: string;
+        schemaVersion: string;
+        startedAt: string;
+        agentHandle: string | null;
+        defaultProjectId: string | null;
+      };
+      expect(meta).toMatchObject({
+        name: 'kobo-mcp',
+        version: '0.1.0-alpha',
+        schemaVersion: KOBO_SCHEMA_VERSION,
+        agentHandle: 'artisan-be',
+        defaultProjectId: null,
+      });
+      expect(Date.parse(meta.startedAt)).not.toBeNaN();
     });
   });
 });

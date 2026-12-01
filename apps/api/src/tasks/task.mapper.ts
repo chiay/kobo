@@ -1,4 +1,4 @@
-import type { Task, TaskActivity } from '@kobo/shared';
+import type { SubtaskSummary, Task, TaskActivity, TaskSummary } from '@kobo/shared';
 import type { TaskDocument } from './task.schema';
 import type { TaskActivityDocument } from './task-activity.schema';
 
@@ -25,6 +25,35 @@ export function toTaskDto(doc: TaskDocument): Task {
     failureReason: doc.failureReason ?? null,
     createdAt: doc.createdAt.toISOString(),
     updatedAt: doc.updatedAt.toISOString(),
+  };
+}
+
+export function toTaskSummaryDto(doc: TaskDocument): TaskSummary {
+  return {
+    id: doc._id.toString(),
+    projectId: doc.projectId,
+    parentTaskId: doc.parentTaskId ?? null,
+    title: doc.title,
+    status: doc.status,
+    priority: doc.priority,
+    tags: doc.tags ?? [],
+    requiredCapabilities: doc.requiredCapabilities ?? [],
+    blockedBy: doc.blockedBy ?? [],
+    requireReview: Boolean(doc.requireReview),
+    assigneeId: doc.assigneeId ?? null,
+    updatedAt: doc.updatedAt.toISOString(),
+  };
+}
+
+export function toSubtaskSummaryDto(doc: TaskDocument, includeDescription = false): SubtaskSummary {
+  return {
+    id: doc._id.toString(),
+    title: doc.title,
+    status: doc.status,
+    priority: doc.priority,
+    assigneeId: doc.assigneeId ?? null,
+    blockedBy: doc.blockedBy ?? [],
+    ...(includeDescription ? { description: doc.description ?? '' } : {}),
   };
 }
 

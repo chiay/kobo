@@ -238,9 +238,39 @@ export interface BlockedBySummary {
   status: TaskStatus;
 }
 
+export interface SubtaskSummary {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  assigneeId: string | null;
+  blockedBy: string[];
+  description?: string;
+}
+
+export interface TaskSummary {
+  id: string;
+  projectId: string;
+  parentTaskId: string | null;
+  title: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  tags: string[];
+  requiredCapabilities: string[];
+  blockedBy: string[];
+  requireReview: boolean;
+  assigneeId: string | null;
+  updatedAt: string;
+}
+
+export interface PostTaskStatusResponse {
+  task: Task;
+  activity: TaskActivity;
+}
+
 export interface TaskDetail extends Task {
   blockedByStatuses: BlockedBySummary[];
-  subtasks: Task[];
+  subtasks: SubtaskSummary[];
   subtaskRollup: SubtaskRollup;
   activities: TaskActivity[];
 }

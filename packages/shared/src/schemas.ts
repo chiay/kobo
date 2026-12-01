@@ -93,6 +93,7 @@ export const CreateTaskSchema = z.object({
   requireReview: z.boolean().default(false),
   leaseDurationSeconds: z.number().int().min(10).max(86400).default(900),
   maxRetries: z.number().int().min(0).max(20).default(3),
+  actorId: z.string().min(1).optional(),
 });
 
 export const UpdateTaskSchema = z.object({
@@ -107,6 +108,7 @@ export const UpdateTaskSchema = z.object({
   requireReview: z.boolean().optional(),
   leaseDurationSeconds: z.number().int().min(10).max(86400).optional(),
   maxRetries: z.number().int().min(0).max(20).optional(),
+  actorId: z.string().min(1).optional(),
 });
 
 export const ListTasksQuerySchema = z.object({
@@ -117,6 +119,13 @@ export const ListTasksQuerySchema = z.object({
   tag: z.string().optional(),
   capability: z.string().optional(),
   search: z.string().optional(),
+  summaryOnly: z.boolean().optional(),
+  limit: z.number().int().min(1).max(500).optional(),
+  offset: z.number().int().min(0).optional(),
+});
+
+export const GetTaskQuerySchema = z.object({
+  includeSubtaskDescriptions: z.boolean().optional(),
 });
 
 export const ClaimNextTaskSchema = z.object({
@@ -172,4 +181,31 @@ export type UpdateArtisanInput = z.input<typeof UpdateArtisanSchema>;
 export type CreateTaskInput = z.input<typeof CreateTaskSchema>;
 export type UpdateTaskInput = z.input<typeof UpdateTaskSchema>;
 export type ListTasksQuery = z.input<typeof ListTasksQuerySchema>;
+export type GetTaskQuery = z.input<typeof GetTaskQuerySchema>;
 export type ResolveReviewInput = z.input<typeof ResolveReviewSchema>;
+
+function computeSchemaFingerprint(): string {
+  const descriptor = JSON.stringify({
+    createTask: Object.keys(CreateTaskSchema.shape),
+    updateTask: Object.keys(UpdateTaskSchema.shape),
+    listTasks: Object.keys(ListTasksQuerySchema.shape),
+    getTask: Object.keys(GetTaskQuerySchema.shape),
+    spriteConfig: Object.keys(SpriteConfigSchema.shape),
+    registerArtisan: Object.keys(RegisterArtisanSchema.shape),
+    taskStatuses: TASK_STATUSES,
+    spriteArchetypes: SPRITE_ARCHETYPES,
+    skinTones: SKIN_TONES,
+    hairStyles: HAIR_STYLES,
+    artisanAccessories: ARTISAN_ACCESSORIES,
+    workshopEventTypes: WORKSHOP_EVENT_TYPES,
+  });
+
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < descriptor.length; i++) {
+    hash ^= descriptor.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+export const KOBO_SCHEMA_VERSION = `0.1.0-alpha+${computeSchemaFingerprint()}`;

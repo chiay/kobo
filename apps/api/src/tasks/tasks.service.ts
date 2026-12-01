@@ -15,6 +15,7 @@ import {
   CompleteTaskSchema,
   CreateTaskSchema,
   FailTaskSchema,
+  GetTaskQuerySchema,
   ListTasksQuerySchema,
   PostTaskStatusSchema,
   ReleaseTaskSchema,
@@ -25,9 +26,12 @@ import {
   computeSubtaskRollup,
   isTerminalTaskStatus,
   type CreateTaskInput,
+  type GetTaskQuery,
   type ListTasksQuery,
+  type PostTaskStatusResponse,
   type Task,
   type TaskDetail,
+  type TaskSummary,
   type UpdateTaskInput,
 } from '@kobo/shared';
 import { CLOCK_TOKEN, type Clock } from '../clock';
@@ -35,10 +39,36 @@ import { ProjectsService } from '../projects/projects.service';
 import { ArtisansService } from '../artisans/artisans.service';
 import { TaskModel, type TaskDocument } from './task.schema';
 import { TaskActivityModel, type TaskActivityDocument } from './task-activity.schema';
-import { toActivityDto, toTaskDto } from './task.mapper';
+import { toActivityDto, toSubtaskSummaryDto, toTaskDto, toTaskSummaryDto } from './task.mapper';
 import { WorkshopSchedulerService } from './workshop-scheduler.service';
 
-export { toActivityDto, toTaskDto };
+export { toActivityDto, toSubtaskSummaryDto, toTaskDto, toTaskSummaryDto };
+
+function normalizeBooleanQuery(value: unknown): unknown {
+  if (typeof value === 'string') {
+    const lower = value.trim().toLowerCase();
+    if (lower === 'true') return true;
+    if (lower === 'false') return false;
+  }
+  return value;
+}
+
+function normalizeNumberQuery(value: unknown): unknown {
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  return value;
+}
+
+type TaskActor = { actorType: 'artisan' | 'foreman' | 'system'; actorId: string };
+
+function resolveTaskActor(explicitActorId: string | undefined, fallback: TaskActor): TaskActor {
+  const actorId = explicitActorId || fallback.actorId;
+  const actorType =
+    explicitActorId && fallback.actorType === 'foreman' ? 'artisan' : fallback.actorType;
+  return { actorType, actorId };
+}
 
 @Injectable()
 export class TasksService {
@@ -127,10 +157,12 @@ export class TasksService {
       failureReason: null,
     });
 
+    const resolvedActor = resolveTaskActor(data.actorId, actor);
+
     await this.activityModel.create({
       taskId: doc._id.toString(),
-      actorType: actor.actorType,
-      actorId: actor.actorId,
+      actorType: resolvedActor.actorType,
+      actorId: resolvedActor.actorId,
       kind: 'created',
       message: `Task "${doc.title}" created`,
       fromStatus: null,
@@ -146,8 +178,19 @@ export class TasksService {
     return dto;
   }
 
-  async listTasks(rawQuery: ListTasksQuery = {}): Promise<Task[]> {
-    const parsed = ListTasksQuerySchema.safeParse(rawQuery);
+  async listTasks(
+    rawQuery: ListTasksQuery | Record<string, unknown> = {},
+  ): Promise<Array<Task | TaskSummary>> {
+    const rawObj = rawQuery as Record<string, unknown>;
+    const normalizedQuery = {
+      ...rawObj,
+      ...(rawObj.summaryOnly !== undefined
+        ? { summaryOnly: normalizeBooleanQuery(rawObj.summaryOnly) }
+        : {}),
+      ...(rawObj.limit !== undefined ? { limit: normalizeNumberQuery(rawObj.limit) } : {}),
+      ...(rawObj.offset !== undefined ? { offset: normalizeNumberQuery(rawObj.offset) } : {}),
+    };
+    const parsed = ListTasksQuerySchema.safeParse(normalizedQuery);
     if (!parsed.success) {
       throw new BadRequestException(parsed.error.flatten());
     }
@@ -168,14 +211,54 @@ export class TasksService {
       ];
     }
 
-    const docs = await this.taskModel.find(filter).sort({ priority: -1, createdAt: 1 }).exec();
+    const query = this.taskModel.find(filter).sort({ priority: -1, createdAt: 1 });
+    if (q.offset !== undefined && q.offset > 0) {
+      query.skip(q.offset);
+    }
+    if (q.limit !== undefined) {
+      query.limit(q.limit);
+    }
+    if (q.summaryOnly) {
+      query.select(
+        'projectId parentTaskId title status priority tags requiredCapabilities blockedBy requireReview assigneeId updatedAt',
+      );
+      const docs = await query.exec();
+      return docs.map(toTaskSummaryDto);
+    }
+
+    const docs = await query.exec();
     return docs.map(toTaskDto);
   }
 
-  async getTask(taskId: string): Promise<TaskDetail> {
+  async getTask(
+    taskId: string,
+    rawQuery?: GetTaskQuery | Record<string, unknown>,
+  ): Promise<TaskDetail> {
+    const rawObj = (rawQuery ?? {}) as Record<string, unknown>;
+    const normalizedQuery = {
+      ...rawObj,
+      ...(rawObj.includeSubtaskDescriptions !== undefined
+        ? {
+            includeSubtaskDescriptions: normalizeBooleanQuery(rawObj.includeSubtaskDescriptions),
+          }
+        : {}),
+    };
+    const parsedQuery = GetTaskQuerySchema.safeParse(normalizedQuery);
+    if (!parsedQuery.success) {
+      throw new BadRequestException(parsedQuery.error.flatten());
+    }
+    const includeSubtaskDescriptions = Boolean(parsedQuery.data.includeSubtaskDescriptions);
+    const subtaskFields = includeSubtaskDescriptions
+      ? 'title status priority assigneeId blockedBy description'
+      : 'title status priority assigneeId blockedBy';
+
     const doc = await this.findTaskOrThrow(taskId);
     const [subtaskDocs, activityDocs, blockerDocs] = await Promise.all([
-      this.taskModel.find({ parentTaskId: doc._id.toString() }).sort({ createdAt: 1 }).exec(),
+      this.taskModel
+        .find({ parentTaskId: doc._id.toString() })
+        .select(subtaskFields)
+        .sort({ createdAt: 1 })
+        .exec(),
       this.activityModel.find({ taskId: doc._id.toString() }).sort({ createdAt: 1 }).exec(),
       doc.blockedBy.length > 0
         ? this.taskModel
@@ -184,7 +267,7 @@ export class TasksService {
             .exec()
         : Promise.resolve([]),
     ]);
-    const subtasks = subtaskDocs.map(toTaskDto);
+    const subtasks = subtaskDocs.map((s) => toSubtaskSummaryDto(s, includeSubtaskDescriptions));
     return {
       ...toTaskDto(doc),
       blockedByStatuses: blockerDocs.map((b) => ({
@@ -211,7 +294,11 @@ export class TasksService {
     return new Date(this.clock.now().getTime() + seconds * 1000);
   }
 
-  async updateTask(taskId: string, raw: UpdateTaskInput): Promise<Task> {
+  async updateTask(
+    taskId: string,
+    raw: UpdateTaskInput,
+    actor: TaskActor = { actorType: 'foreman', actorId: 'foreman' },
+  ): Promise<Task> {
     const parsed = UpdateTaskSchema.safeParse(raw);
     if (!parsed.success) {
       throw new BadRequestException(parsed.error.flatten());
@@ -223,6 +310,8 @@ export class TasksService {
     if (isTerminalTaskStatus(doc.status)) {
       throw new BadRequestException(`Cannot edit task in terminal status "${doc.status}"`);
     }
+    const prevStatus = doc.status;
+    const prevBlockedBy = [...doc.blockedBy];
     const data = parsed.data;
     if (data.title !== undefined) doc.title = data.title;
     if (data.description !== undefined) doc.description = data.description;
@@ -256,6 +345,25 @@ export class TasksService {
     }
 
     await doc.save();
+
+    if (prevStatus !== doc.status) {
+      const resolvedActor = resolveTaskActor(data.actorId, actor);
+      const blockedByChanged =
+        data.blockedBy !== undefined &&
+        JSON.stringify(prevBlockedBy) !== JSON.stringify(doc.blockedBy);
+      await this.activityModel.create({
+        taskId: doc._id.toString(),
+        actorType: resolvedActor.actorType,
+        actorId: resolvedActor.actorId,
+        kind: 'state_change',
+        message: blockedByChanged
+          ? `Task status transitioned ${prevStatus} → ${doc.status} after dependency update`
+          : `Task status transitioned ${prevStatus} → ${doc.status} after task update`,
+        fromStatus: prevStatus,
+        toStatus: doc.status,
+      });
+    }
+
     const dto = toTaskDto(doc);
     this.eventEmitter.emit('workshop.event', {
       type: 'task.updated',
@@ -385,7 +493,7 @@ export class TasksService {
     taskId: string,
     raw: unknown,
     fallbackActor: { actorType: 'artisan' | 'foreman'; actorId: string },
-  ): Promise<TaskDetail> {
+  ): Promise<PostTaskStatusResponse> {
     const parsed = PostTaskStatusSchema.safeParse(raw);
     if (!parsed.success) {
       throw new BadRequestException(parsed.error.flatten());
@@ -419,16 +527,20 @@ export class TasksService {
     }
 
     const dto = toTaskDto(doc);
+    const activityDto = toActivityDto(activity);
     this.eventEmitter.emit('workshop.event', {
       type: 'task.status_posted',
       projectId: dto.projectId,
       payload: {
         task: dto,
-        activity: toActivityDto(activity),
+        activity: activityDto,
       },
     });
 
-    return this.getTask(taskId);
+    return {
+      task: dto,
+      activity: activityDto,
+    };
   }
 
   async releaseTask(taskId: string, raw: unknown, fallbackActorId: string): Promise<Task> {

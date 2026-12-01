@@ -1,27 +1,42 @@
-import axios, { type AxiosInstance } from 'axios';
+import axios, { type AxiosInstance, type InternalAxiosRequestConfig } from 'axios';
 import type {
   Artisan,
   CreateProjectInput,
   CreateTaskInput,
+  GetTaskQuery,
   ListTasksQuery,
+  PostTaskStatusResponse,
   Project,
   RegisterArtisanInput,
   Task,
   TaskDetail,
   TaskResult,
+  TaskSummary,
   UpdateTaskInput,
 } from '@kobo/shared';
+
+const RETRYABLE_NETWORK_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EAI_AGAIN',
+  'EPIPE',
+]);
 
 export interface KoboApiClientOptions {
   apiUrl: string;
   apiKey?: string;
   agentHandle?: string;
+  getRetries?: number;
+  getRetryBaseDelayMs?: number;
 }
 
 export class KoboApiClient {
   private readonly http: AxiosInstance;
+  private agentHandle?: string;
 
   constructor(options: KoboApiClientOptions) {
+    this.agentHandle = options.agentHandle;
     const headers: Record<string, string> = {};
     if (options.apiKey) {
       headers.Authorization = `Bearer ${options.apiKey}`;
@@ -34,6 +49,46 @@ export class KoboApiClient {
       headers,
       timeout: 15000,
     });
+
+    const maxGetRetries = options.getRetries ?? 2;
+    const baseDelayMs = options.getRetryBaseDelayMs ?? 100;
+
+    this.http.interceptors.response.use(undefined, async (error: unknown) => {
+      if (!axios.isAxiosError(error) || error.response || !error.config) {
+        return Promise.reject(error);
+      }
+      const config = error.config as InternalAxiosRequestConfig & { __koboRetryCount?: number };
+      const method = (config.method ?? 'get').toLowerCase();
+      const code = error.code;
+      const attempt = (config.__koboRetryCount ?? 0) + 1;
+
+      if (
+        method !== 'get' ||
+        !code ||
+        !RETRYABLE_NETWORK_CODES.has(code) ||
+        attempt > maxGetRetries
+      ) {
+        return Promise.reject(error);
+      }
+
+      config.__koboRetryCount = attempt;
+      const delayMs = attempt === 1 ? baseDelayMs : Math.round(baseDelayMs * 2.5);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      return this.http.request(config);
+    });
+  }
+
+  getAgentHandle(): string | undefined {
+    return this.agentHandle;
+  }
+
+  setAgentHandle(handle: string | undefined): void {
+    this.agentHandle = handle;
+    if (handle) {
+      this.http.defaults.headers.common['X-Kobo-Artisan-Handle'] = handle;
+    } else {
+      delete this.http.defaults.headers.common['X-Kobo-Artisan-Handle'];
+    }
   }
 
   async listProjects(): Promise<Project[]> {
@@ -51,13 +106,15 @@ export class KoboApiClient {
     return data;
   }
 
-  async getTask(taskId: string): Promise<TaskDetail> {
-    const { data } = await this.http.get<TaskDetail>(`/tasks/${encodeURIComponent(taskId)}`);
+  async getTask(taskId: string, query?: GetTaskQuery): Promise<TaskDetail> {
+    const { data } = await this.http.get<TaskDetail>(`/tasks/${encodeURIComponent(taskId)}`, {
+      params: query,
+    });
     return data;
   }
 
-  async listTasks(query: ListTasksQuery = {}): Promise<Task[]> {
-    const { data } = await this.http.get<Task[]>('/tasks', { params: query });
+  async listTasks(query: ListTasksQuery = {}): Promise<Array<Task | TaskSummary>> {
+    const { data } = await this.http.get<Array<Task | TaskSummary>>('/tasks', { params: query });
     return data;
   }
 
@@ -98,8 +155,12 @@ export class KoboApiClient {
     return data;
   }
 
-  async postTaskStatus(taskId: string, message: string, actorId?: string): Promise<TaskDetail> {
-    const { data } = await this.http.post<TaskDetail>(
+  async postTaskStatus(
+    taskId: string,
+    message: string,
+    actorId?: string,
+  ): Promise<PostTaskStatusResponse> {
+    const { data } = await this.http.post<PostTaskStatusResponse>(
       `/tasks/${encodeURIComponent(taskId)}/status`,
       { message, actorId, actorType: 'artisan' },
     );

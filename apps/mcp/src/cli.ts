@@ -34,6 +34,7 @@ async function main() {
     .map((s) => s.trim())
     .filter(Boolean);
   const apiKey = process.env.KOBO_API_KEY;
+  const defaultProjectId = process.env.KOBO_PROJECT_ID || undefined;
 
   if (useHttp) {
     const port = Number(process.env.MCP_HTTP_PORT || 3001);
@@ -43,6 +44,7 @@ async function main() {
       agentName,
       capabilities,
       apiKey,
+      defaultProjectId,
     });
     app.listen(port, () => {
       console.error(
@@ -52,30 +54,41 @@ async function main() {
     return;
   }
 
+  const resolvedHandle = agentHandle || 'kobo-artisan';
+  const apiClient = new KoboApiClient({ apiUrl, apiKey, agentHandle: resolvedHandle });
+  let activeArtisanId: string | null = null;
+
+  const timer = setInterval(() => {
+    if (activeArtisanId) {
+      void apiClient.heartbeatArtisan(activeArtisanId).catch(() => {});
+    }
+  }, 25_000);
+  timer.unref();
+
   const server = createKoboMcpServer({
     apiUrl,
     agentHandle,
     agentName,
     capabilities,
     apiKey,
+    defaultProjectId,
+    apiClient,
+    onArtisanRegistered: (artisan) => {
+      activeArtisanId = artisan.id;
+    },
   });
   const transport = new StdioServerTransport();
   await server.connect(transport);
   console.error(`Kobo MCP stdio server connected -> ${apiUrl}`);
 
   // Auto-register Artisan in local/open mode and maintain presence heartbeat
-  const resolvedHandle = agentHandle || 'kobo-artisan';
-  const apiClient = new KoboApiClient({ apiUrl, apiKey, agentHandle: resolvedHandle });
   try {
     const artisan = await apiClient.registerArtisan({
       handle: resolvedHandle,
       name: agentName,
       capabilities,
     });
-    const timer = setInterval(() => {
-      void apiClient.heartbeatArtisan(artisan.id).catch(() => {});
-    }, 25_000);
-    timer.unref();
+    activeArtisanId = artisan.id;
   } catch (err) {
     console.error('Kobo MCP auto-registration skipped:', err instanceof Error ? err.message : err);
   }
