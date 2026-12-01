@@ -206,6 +206,7 @@ pnpm dev
   pnpm test
   pnpm format:check   # or pnpm format to auto-format
   ```
+- **Continuous Integration (`.github/workflows/ci.yml`):** Automatically runs on pull requests and pushes to `main` across three parallel jobs — formatting/typecheck/build/web tests, live MongoDB 7 system seam tests, and unified Docker image build verification.
 
 ---
 

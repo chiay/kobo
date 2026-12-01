@@ -20,6 +20,7 @@ Use canonical domain terms consistently in code, UI copy, tests, and documentati
 
 ```text
 kobo/
+├── .github/workflows/ # GitHub Actions CI (ci.yml — quality, MongoDB 7 system tests, Docker build)
 ├── packages/shared/   # @kobo/shared — domain types, 7-state lifecycle, Zod schemas, KOBO_SCHEMA_VERSION
 ├── apps/api/          # @kobo/api — NestJS 11 + Express 5 + Mongoose 8 + SSE + HMAC webhooks + unified hosting
 ├── apps/mcp/          # @kobo/mcp — @modelcontextprotocol/sdk + axios (stdio & Streamable HTTP)
@@ -51,17 +52,19 @@ kobo/
 
 ## 3. Commands & Quality Gates
 
-| Command                        | Purpose                                                                            |
-| :----------------------------- | :--------------------------------------------------------------------------------- |
-| `pnpm install`                 | Install workspace dependencies                                                     |
-| `pnpm dev`                     | Build `@kobo/shared` & `@kobo/mcp`, then run `api`, `mcp` (`--http`), and `web`    |
-| `pnpm build`                   | Build `shared`, `api`, `mcp`, and `web` in dependency order                        |
-| `pnpm typecheck`               | Build `@kobo/shared`, then run `tsc --noEmit` across all workspaces                |
-| `pnpm test`                    | Build `@kobo/shared`, run live system seam tests (`test:system`), and `web` tests  |
-| `pnpm test:system`             | Run `vitest.system.config.ts` against live MongoDB + Express + MCP                 |
-| `pnpm --filter @kobo/web test` | Run `@kobo/web` Vitest + Testing Library seam suite                                |
-| `pnpm format`                  | Format repository files with Prettier (`.prettierrc.json`)                         |
-| `pnpm format:check`            | Check Prettier formatting (also enforced by `.husky/pre-commit` via `lint-staged`) |
+| Command                        | Purpose                                                                                   |
+| :----------------------------- | :---------------------------------------------------------------------------------------- |
+| `pnpm install`                 | Install workspace dependencies                                                            |
+| `pnpm dev`                     | Build `@kobo/shared` & `@kobo/mcp`, then run `api`, `mcp` (`--http`), and `web`           |
+| `pnpm build`                   | Build `shared`, `mcp`, `api`, and `web` in dependency order                               |
+| `pnpm typecheck`               | Build `@kobo/shared` & `@kobo/mcp`, then run `tsc --noEmit` across all workspaces         |
+| `pnpm test`                    | Build `shared`, `mcp`, and `web`, then run live system seam (`test:system`) & `web` tests |
+| `pnpm test:system`             | Run `vitest.system.config.ts` against live MongoDB + Express + MCP                        |
+| `pnpm --filter @kobo/web test` | Run `@kobo/web` Vitest + Testing Library seam suite                                       |
+| `pnpm format`                  | Format repository files with Prettier (`.prettierrc.json`)                                |
+| `pnpm format:check`            | Check Prettier formatting (also enforced by `.husky/pre-commit` via `lint-staged`)        |
+
+**CI (`.github/workflows/ci.yml`):** Runs on all `pull_request` events and `push` to `main` (Node 24, pnpm 10, `HUSKY=0`) across three parallel jobs: `quality` (format, typecheck, build, web tests), `system-tests` (`pnpm build` + `pnpm test:system` against a `mongo:7` service container), and `docker-build` (Buildx verification of `Dockerfile` target `unified` with `push: false` and `main`-only GHA cache writes).
 
 ---
 
