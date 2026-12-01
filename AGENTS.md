@@ -32,18 +32,18 @@ kobo/
 ### Module Notes
 
 - **`packages/shared` (`@kobo/shared`):**
-  - `src/domain.ts`: canonical types, enums (`TASK_STATUSES`, `ARTISAN_PRESENCES`, `SPRITE_ARCHETYPES`, `SKIN_TONES`, `HAIR_STYLES`, `ARTISAN_ACCESSORIES`, `WORKSHOP_EVENT_TYPES`), and deterministic `@handle`-seeded `resolveSpriteConfig`.
+  - `src/domain.ts`: canonical types, enums (`TASK_STATUSES`, `ARTISAN_PRESENCES`, `SPRITE_ARCHETYPES`, `SKIN_TONES`, `HAIR_STYLES`, `ARTISAN_ACCESSORIES`, `WORKSHOP_EVENT_TYPES`), `UnblockedTaskSummary`, `TaskCompletionResult`, and deterministic `@handle`-seeded `resolveSpriteConfig`.
   - `src/lifecycle.ts`: 7-state Task transition validators (`isTerminalTaskStatus`, `canTransitionTask`) and `computeSubtaskRollup`.
-  - `src/schemas.ts`: Zod request/query schemas and `KOBO_SCHEMA_VERSION`.
+  - `src/schemas.ts`: Zod request/query schemas and full JSON-Schema `KOBO_SCHEMA_VERSION` fingerprinting (`z.toJSONSchema(..., { unrepresentable: 'any' })` across all exported schemas and canonical enum arrays).
   - **Build order:** Always run `pnpm --filter @kobo/shared build` after modifying `packages/shared` before building or typechecking downstream packages.
 - **`apps/api` (`@kobo/api`):**
   - NestJS 11 + Express 5 + Mongoose 8 + `@nestjs/axios` + `@nestjs/event-emitter`.
-  - Owns all MongoDB persistence, readiness scheduling, atomic `findOneAndUpdate` claims, rolling claim leases, `/api/events` SSE stream, HMAC-SHA256 outbound webhooks, optional auth (`KOBO_REQUIRE_AUTH`, `KOBO_ADMIN_TOKEN`), and unified static SPA + `/mcp` hosting (`SERVE_STATIC_DIR`, `ENABLE_UNIFIED_MCP`).
+  - Owns all MongoDB persistence, readiness scheduling (including `unblockedTasks` returned on `completeTask` and `resolveReview` approval), atomic `findOneAndUpdate` claims, rolling claim leases, `/api/events` SSE stream, HMAC-SHA256 outbound webhooks, CORS allowlisting (`KOBO_CORS_ORIGINS`, defaulting to loopback origins), optional auth (`KOBO_REQUIRE_AUTH`, `KOBO_ADMIN_TOKEN`), and unified static SPA + `/mcp` hosting (`SERVE_STATIC_DIR`, `ENABLE_UNIFIED_MCP`, 1 MB JSON body limit on `/mcp`).
 - **`apps/mcp` (`@kobo/mcp`):**
-  - Thin protocol adapter using `@modelcontextprotocol/sdk` and `axios` (`KoboApiClient`); **never accesses MongoDB directly**.
-  - Dual transports: `stdio` (default, 25s presence heartbeat, automatic session handle & heartbeat rebinding on `upsert_artisan_profile`, bounded retries on transient `GET` network errors) and `Streamable HTTP` (`--http` or `MCP_TRANSPORT=http` on `MCP_HTTP_PORT`, default `3001`, or mounted on `/mcp` in unified hosting).
-  - Exposes **12 tools**: `create_task`, `get_task`, `list_tasks`, `update_task`, `claim_next_task`, `claim_task`, `post_task_status`, `request_review`, `complete_task`, `fail_task`, `release_task`, `upsert_artisan_profile`.
-  - Exposes **7 `kobo://` resources**: `kobo://projects`, `kobo://tasks/ready`, `kobo://projects/{projectId}/tasks/ready`, `kobo://projects/{projectId}/tasks`, `kobo://tasks/{taskId}`, `kobo://artisans`, `kobo://meta`.
+  - Thin protocol adapter using `@modelcontextprotocol/sdk` (`registerTool` + `ToolAnnotations`, `registerResource`) and `axios` (`KoboApiClient`); **never accesses MongoDB directly**.
+  - Dual transports: `stdio` (default, 25s presence heartbeat with automatic startup registration recovery, session handle & heartbeat rebinding on `upsert_artisan_profile`, `X-Kobo-Admin-Token` forwarding via `KOBO_ADMIN_TOKEN`, bounded retries on transient `GET` and heartbeat `POST` network errors) and `Streamable HTTP` (`--http` or `MCP_TRANSPORT=http` on `MCP_HTTP_PORT`, default `3001`, or mounted on `/mcp` in unified hosting; enforces `/mcp` `Origin` validation via `KOBO_CORS_ORIGINS` / default loopback allowlist, 1 MB JSON body limit, and `X-Kobo-Admin-Token` header forwarding).
+  - Exposes **18 tools** (with `ToolAnnotations`): `create_project`, `create_task`, `get_task`, `list_tasks`, `update_task`, `claim_next_task`, `claim_task`, `assign_task`, `post_task_status`, `request_review`, `resolve_review`, `complete_task`, `fail_task`, `release_task`, `cancel_task`, `requeue_task`, `upsert_artisan_profile`, `heartbeat_artisan`.
+  - Exposes **7 `kobo://` resources** (including project-slug `list` callbacks on project templates): `kobo://projects`, `kobo://tasks/ready`, `kobo://projects/{projectId}/tasks/ready`, `kobo://projects/{projectId}/tasks`, `kobo://tasks/{taskId}`, `kobo://artisans`, `kobo://meta`.
 - **`apps/web` (`@kobo/web`):**
   - Vite 6 + React 19 + TypeScript + Tailwind CSS v4 + HTML5 Canvas2D unified pixel-grid engine (`src/workshop/`), Atelier + Director Mode + Sprite Loupe (`src/atelier/`), Workspace & Modals (`src/workspace/`, `src/components/` including `MarkdownDescription.tsx`), and 4-locale `i18next` (`src/i18n/locales/{en,ja,zh-CN,zh-TW}.ts`).
   - **No Three.js:** Three.js 3D mesh rendering was removed and superseded by the unified 2D pixel-grid Canvas2D engine (`ADR 0015` and `ADR 0016`).

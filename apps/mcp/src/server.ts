@@ -1,10 +1,25 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import {
+  AssignTaskSchema,
+  ClaimNextTaskSchema,
+  ClaimTaskSchema,
+  CompleteTaskSchema,
+  CreateProjectSchema,
   CreateTaskSchema,
+  FailTaskSchema,
+  GetTaskQuerySchema,
   KOBO_SCHEMA_VERSION,
   ListTasksQuerySchema,
-  SpriteConfigSchema,
+  PostTaskStatusSchema,
+  RegisterArtisanSchema,
+  ReleaseTaskSchema,
+  RequestReviewSchema,
+  ResolveReviewSchema,
+  TaskResultSchema,
   UpdateTaskSchema,
   type Artisan,
 } from '@kobo/shared';
@@ -16,9 +31,28 @@ export interface KoboMcpServerOptions {
   agentName?: string;
   capabilities?: string[];
   apiKey?: string;
+  adminToken?: string;
   defaultProjectId?: string;
   apiClient?: KoboApiClient;
   onArtisanRegistered?: (artisan: Artisan) => void;
+}
+
+function resolveMcpVersion(): string {
+  const fallback = KOBO_SCHEMA_VERSION.split('+')[0] || '0.2.0-alpha';
+  try {
+    const currentDir =
+      typeof __dirname !== 'undefined' ? __dirname : path.dirname(fileURLToPath(import.meta.url));
+    const pkgPath = path.resolve(currentDir, '../package.json');
+    if (fs.existsSync(pkgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: unknown };
+      if (typeof parsed.version === 'string' && parsed.version.length > 0) {
+        return parsed.version;
+      }
+    }
+  } catch {
+    // Fall back to schema version prefix when package.json cannot be read
+  }
+  return fallback;
 }
 
 async function runTool(fn: () => Promise<unknown>) {
@@ -58,20 +92,36 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
     new KoboApiClient({
       apiUrl: options.apiUrl,
       apiKey: options.apiKey,
+      adminToken: options.adminToken,
       agentHandle: options.agentHandle,
     });
   let activeHandle = options.agentHandle ?? api.getAgentHandle();
   const startedAt = new Date().toISOString();
+  const version = resolveMcpVersion();
 
   const server = new McpServer({
     name: 'kobo-mcp',
-    version: '0.2.0-alpha',
+    version,
   });
 
-  server.tool(
+  server.registerTool(
+    'create_project',
+    {
+      description: 'Create a new Project in Kobo.',
+      inputSchema: CreateProjectSchema.shape,
+      annotations: { openWorldHint: false },
+    },
+    async (args) => runTool(() => api.createProject(args)),
+  );
+
+  server.registerTool(
     'create_task',
-    'Create a new Task or Subtask in the Kobo Task Pool (defaults to the "default" Project).',
-    CreateTaskSchema.shape,
+    {
+      description:
+        'Create a new Task or Subtask in the Kobo Task Pool (defaults to the "default" Project). projectId accepts a Project ObjectId or slug (e.g., "kobo-dev").',
+      inputSchema: CreateTaskSchema.shape,
+      annotations: { openWorldHint: false },
+    },
     async (args) =>
       runTool(() =>
         api.createTask({
@@ -81,12 +131,16 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       ),
   );
 
-  server.tool(
+  server.registerTool(
     'get_task',
-    'Fetch details of a Task including blockedBy statuses, compact subtask summaries, subtask rollup, and chronological activity log.',
     {
-      taskId: z.string().min(1),
-      includeSubtaskDescriptions: z.boolean().optional(),
+      description:
+        'Fetch details of a Task including blockedBy statuses, compact subtask summaries, subtask rollup, and chronological activity log.',
+      inputSchema: {
+        taskId: z.string().min(1),
+        ...GetTaskQuerySchema.shape,
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
     async ({ taskId, includeSubtaskDescriptions }) =>
       runTool(() =>
@@ -97,19 +151,27 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       ),
   );
 
-  server.tool(
+  server.registerTool(
     'list_tasks',
-    'List Tasks in the Kobo Task Pool with optional project, status, assignee, tag, or capability filters.',
-    ListTasksQuerySchema.shape,
+    {
+      description:
+        'List Tasks in the Kobo Task Pool with optional project, status, assignee, tag, or capability filters. projectId accepts a Project ObjectId or slug (e.g., "kobo-dev").',
+      inputSchema: ListTasksQuerySchema.shape,
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    },
     async (args) => runTool(() => api.listTasks(args)),
   );
 
-  server.tool(
+  server.registerTool(
     'update_task',
-    'Modify non-terminal Task fields, priority, tags, capabilities, dependencies, or scheduling rules.',
     {
-      taskId: z.string().min(1),
-      ...UpdateTaskSchema.shape,
+      description:
+        'Modify non-terminal Task fields, priority, tags, capabilities, dependencies, or scheduling rules.',
+      inputSchema: {
+        taskId: z.string().min(1),
+        ...UpdateTaskSchema.shape,
+      },
+      annotations: { openWorldHint: false },
     },
     async ({ taskId, ...rest }) =>
       runTool(() =>
@@ -120,12 +182,13 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       ),
   );
 
-  server.tool(
+  server.registerTool(
     'claim_next_task',
-    'Atomically claim the highest-priority ready Task whose requiredCapabilities match this Artisan.',
     {
-      projectId: z.string().optional(),
-      artisanId: z.string().optional(),
+      description:
+        'Atomically claim the highest-priority ready Task whose requiredCapabilities match this Artisan. projectId accepts a Project ObjectId or slug (e.g., "kobo-dev").',
+      inputSchema: ClaimNextTaskSchema.shape,
+      annotations: { openWorldHint: false },
     },
     async (args) =>
       runTool(() =>
@@ -136,50 +199,88 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       ),
   );
 
-  server.tool(
+  server.registerTool(
     'claim_task',
-    'Atomically claim a specific ready Task by ID.',
     {
-      taskId: z.string().min(1),
-      artisanId: z.string().optional(),
+      description: 'Atomically claim a specific ready Task by ID.',
+      inputSchema: {
+        taskId: z.string().min(1),
+        ...ClaimTaskSchema.shape,
+      },
+      annotations: { openWorldHint: false },
     },
     async ({ taskId, artisanId }) =>
       runTool(() => api.claimTask(taskId, artisanId || activeHandle)),
   );
 
-  server.tool(
-    'post_task_status',
-    'Append a progress status update to a Task and extend its active Claim Lease.',
+  server.registerTool(
+    'assign_task',
     {
-      taskId: z.string().min(1),
-      message: z.string().min(1),
-      actorId: z.string().optional(),
+      description: 'Assign a ready Task directly to a specific Artisan (Foreman-scoped).',
+      inputSchema: {
+        taskId: z.string().min(1),
+        ...AssignTaskSchema.shape,
+      },
+      annotations: { openWorldHint: false },
     },
-    async ({ taskId, message, actorId }) =>
-      runTool(() => api.postTaskStatus(taskId, message, actorId || activeHandle)),
+    async ({ taskId, assigneeId }) => runTool(() => api.assignTask(taskId, assigneeId)),
   );
 
-  server.tool(
-    'request_review',
-    'Pause an in_progress Task into awaiting_review with a question or summary for a human Foreman (pauses Claim Lease expiration).',
+  server.registerTool(
+    'post_task_status',
     {
-      taskId: z.string().min(1),
-      message: z.string().min(1),
-      actorId: z.string().optional(),
+      description: 'Append a progress status update to a Task and extend its active Claim Lease.',
+      inputSchema: {
+        taskId: z.string().min(1),
+        ...PostTaskStatusSchema.shape,
+      },
+      annotations: { openWorldHint: false },
+    },
+    async ({ taskId, message, actorId, actorType }) =>
+      runTool(() => api.postTaskStatus(taskId, message, actorId || activeHandle, actorType)),
+  );
+
+  server.registerTool(
+    'request_review',
+    {
+      description:
+        'Pause an in_progress Task into awaiting_review with a question or summary for a human Foreman (pauses Claim Lease expiration).',
+      inputSchema: {
+        taskId: z.string().min(1),
+        ...RequestReviewSchema.shape,
+      },
+      annotations: { openWorldHint: false },
     },
     async ({ taskId, message, actorId }) =>
       runTool(() => api.requestReview(taskId, message, actorId || activeHandle)),
   );
 
-  server.tool(
-    'complete_task',
-    'Mark an in_progress Task completed with a structured result summary (or route to awaiting_review if requireReview is set).',
+  server.registerTool(
+    'resolve_review',
     {
-      taskId: z.string().min(1),
-      summary: z.string().min(1),
-      artifacts: z.array(z.string()).optional(),
-      metadata: z.record(z.string(), z.unknown()).optional(),
-      actorId: z.string().optional(),
+      description:
+        'Resolve an awaiting_review Task by approving it to completed or requesting changes back to in_progress/ready (Foreman-scoped).',
+      inputSchema: {
+        taskId: z.string().min(1),
+        ...ResolveReviewSchema.shape,
+      },
+      annotations: { openWorldHint: false },
+    },
+    async ({ taskId, decision, message, foremanId }) =>
+      runTool(() => api.resolveReview(taskId, { decision, message, foremanId })),
+  );
+
+  server.registerTool(
+    'complete_task',
+    {
+      description:
+        'Mark an in_progress Task completed with a structured result summary (or route to awaiting_review if requireReview is set).',
+      inputSchema: {
+        taskId: z.string().min(1),
+        ...TaskResultSchema.shape,
+        actorId: CompleteTaskSchema.shape.actorId,
+      },
+      annotations: { openWorldHint: false },
     },
     async ({ taskId, summary, artifacts, metadata, actorId }) =>
       runTool(() =>
@@ -187,38 +288,72 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       ),
   );
 
-  server.tool(
+  server.registerTool(
     'fail_task',
-    'Mark an in_progress Task as failed with an error reason.',
     {
-      taskId: z.string().min(1),
-      reason: z.string().min(1),
-      actorId: z.string().optional(),
+      description: 'Mark an in_progress Task as failed with an error reason.',
+      inputSchema: {
+        taskId: z.string().min(1),
+        ...FailTaskSchema.shape,
+      },
+      annotations: { destructiveHint: true, openWorldHint: false },
     },
     async ({ taskId, reason, actorId }) =>
       runTool(() => api.failTask(taskId, reason, actorId || activeHandle)),
   );
 
-  server.tool(
+  server.registerTool(
     'release_task',
-    'Voluntarily release an in_progress Task back to ready with an optional handoff note.',
     {
-      taskId: z.string().min(1),
-      note: z.string().optional(),
-      actorId: z.string().optional(),
+      description:
+        'Voluntarily release an in_progress Task back to ready with an optional handoff note.',
+      inputSchema: {
+        taskId: z.string().min(1),
+        ...ReleaseTaskSchema.shape,
+      },
+      annotations: { openWorldHint: false },
     },
     async ({ taskId, note, actorId }) =>
       runTool(() => api.releaseTask(taskId, note ?? '', actorId || activeHandle)),
   );
 
-  server.tool(
-    'upsert_artisan_profile',
-    'Register or update this Artisan profile (handle, display name, capability tags, and pixel-art sprite config) in Kobo.',
+  server.registerTool(
+    'cancel_task',
     {
-      handle: z.string().min(1).optional(),
-      name: z.string().min(1).optional(),
-      capabilities: z.array(z.string()).optional(),
-      spriteConfig: SpriteConfigSchema.optional(),
+      description: 'Cancel a non-terminal Task and clear any active Claim Lease (Foreman-scoped).',
+      inputSchema: {
+        taskId: z.string().min(1),
+      },
+      annotations: { destructiveHint: true, openWorldHint: false },
+    },
+    async ({ taskId }) => runTool(() => api.cancelTask(taskId)),
+  );
+
+  server.registerTool(
+    'requeue_task',
+    {
+      description:
+        'Requeue a failed or cancelled Task back to pending/ready based on blocker completion (Foreman-scoped).',
+      inputSchema: {
+        taskId: z.string().min(1),
+      },
+      annotations: { openWorldHint: false },
+    },
+    async ({ taskId }) => runTool(() => api.requeueTask(taskId)),
+  );
+
+  server.registerTool(
+    'upsert_artisan_profile',
+    {
+      description:
+        'Register or update this Artisan profile (handle, display name, capability tags, and pixel-art sprite config) in Kobo.',
+      inputSchema: {
+        handle: RegisterArtisanSchema.shape.handle.optional(),
+        name: RegisterArtisanSchema.shape.name.optional(),
+        capabilities: RegisterArtisanSchema.shape.capabilities.unwrap().optional(),
+        spriteConfig: RegisterArtisanSchema.shape.spriteConfig,
+      },
+      annotations: { idempotentHint: true, openWorldHint: false },
     },
     async (args) =>
       runTool(async () => {
@@ -236,23 +371,70 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       }),
   );
 
-  server.resource('kobo-projects', 'kobo://projects', async (uri) =>
-    runResource(uri, () => api.listProjects()),
+  server.registerTool(
+    'heartbeat_artisan',
+    {
+      description:
+        'Send a presence heartbeat for an Artisan (defaults to the active session handle) to keep its status online.',
+      inputSchema: {
+        artisanId: z.string().min(1).optional(),
+      },
+      annotations: { idempotentHint: true, openWorldHint: false },
+    },
+    async ({ artisanId }) =>
+      runTool(() => api.heartbeatArtisan(artisanId || activeHandle || 'kobo-artisan')),
   );
 
-  server.resource('kobo-ready-tasks', 'kobo://tasks/ready', async (uri) =>
-    runResource(uri, () =>
-      api.listTasks({
-        status: 'ready',
-        ...(options.defaultProjectId ? { projectId: options.defaultProjectId } : {}),
-        summaryOnly: true,
-      }),
-    ),
+  server.registerResource(
+    'kobo-projects',
+    'kobo://projects',
+    {
+      description: 'List all Projects in Kobo.',
+      mimeType: 'application/json',
+    },
+    async (uri) => runResource(uri, () => api.listProjects()),
   );
 
-  server.resource(
+  server.registerResource(
+    'kobo-ready-tasks',
+    'kobo://tasks/ready',
+    {
+      description: 'List ready Tasks in the Kobo Task Pool (or scoped to defaultProjectId).',
+      mimeType: 'application/json',
+    },
+    async (uri) =>
+      runResource(uri, () =>
+        api.listTasks({
+          status: 'ready',
+          ...(options.defaultProjectId ? { projectId: options.defaultProjectId } : {}),
+          summaryOnly: true,
+        }),
+      ),
+  );
+
+  server.registerResource(
     'kobo-project-ready-tasks',
-    new ResourceTemplate('kobo://projects/{projectId}/tasks/ready', { list: undefined }),
+    new ResourceTemplate('kobo://projects/{projectId}/tasks/ready', {
+      list: async () => {
+        try {
+          const projects = await api.listProjects();
+          return {
+            resources: projects.map((project) => ({
+              uri: `kobo://projects/${project.slug}/tasks/ready`,
+              name: `${project.name} ready tasks`,
+              description: `Ready Tasks in project ${project.slug}`,
+              mimeType: 'application/json',
+            })),
+          };
+        } catch {
+          return { resources: [] };
+        }
+      },
+    }),
+    {
+      description: 'List ready Tasks for a specific Project (by ObjectId or slug).',
+      mimeType: 'application/json',
+    },
     async (uri, { projectId }) => {
       const id = Array.isArray(projectId) ? projectId[0] : String(projectId);
       return runResource(uri, () =>
@@ -261,37 +443,75 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
     },
   );
 
-  server.resource(
+  server.registerResource(
     'kobo-project-tasks',
-    new ResourceTemplate('kobo://projects/{projectId}/tasks', { list: undefined }),
+    new ResourceTemplate('kobo://projects/{projectId}/tasks', {
+      list: async () => {
+        try {
+          const projects = await api.listProjects();
+          return {
+            resources: projects.map((project) => ({
+              uri: `kobo://projects/${project.slug}/tasks`,
+              name: `${project.name} tasks`,
+              description: `All Tasks in project ${project.slug}`,
+              mimeType: 'application/json',
+            })),
+          };
+        } catch {
+          return { resources: [] };
+        }
+      },
+    }),
+    {
+      description: 'List all Tasks for a specific Project (by ObjectId or slug).',
+      mimeType: 'application/json',
+    },
     async (uri, { projectId }) => {
       const id = Array.isArray(projectId) ? projectId[0] : String(projectId);
       return runResource(uri, () => api.listTasks({ projectId: id, summaryOnly: true }));
     },
   );
 
-  server.resource(
+  server.registerResource(
     'kobo-task-detail',
     new ResourceTemplate('kobo://tasks/{taskId}', { list: undefined }),
+    {
+      description: 'Read full Task details, dependencies, subtasks, and activity log.',
+      mimeType: 'application/json',
+    },
     async (uri, { taskId }) => {
       const id = Array.isArray(taskId) ? taskId[0] : String(taskId);
       return runResource(uri, () => api.getTask(id));
     },
   );
 
-  server.resource('kobo-artisans', 'kobo://artisans', async (uri) =>
-    runResource(uri, () => api.listArtisans()),
+  server.registerResource(
+    'kobo-artisans',
+    'kobo://artisans',
+    {
+      description: 'List registered Artisans and their current presence and task state.',
+      mimeType: 'application/json',
+    },
+    async (uri) => runResource(uri, () => api.listArtisans()),
   );
 
-  server.resource('kobo-meta', 'kobo://meta', async (uri) =>
-    runResource(uri, async () => ({
-      name: 'kobo-mcp',
-      version: '0.2.0-alpha',
-      schemaVersion: KOBO_SCHEMA_VERSION,
-      startedAt,
-      agentHandle: activeHandle ?? null,
-      defaultProjectId: options.defaultProjectId ?? null,
-    })),
+  server.registerResource(
+    'kobo-meta',
+    'kobo://meta',
+    {
+      description:
+        'Read Kobo MCP server metadata, version, schema version, and active session handle.',
+      mimeType: 'application/json',
+    },
+    async (uri) =>
+      runResource(uri, async () => ({
+        name: 'kobo-mcp',
+        version,
+        schemaVersion: KOBO_SCHEMA_VERSION,
+        startedAt,
+        agentHandle: activeHandle ?? null,
+        defaultProjectId: options.defaultProjectId ?? null,
+      })),
   );
 
   return server;

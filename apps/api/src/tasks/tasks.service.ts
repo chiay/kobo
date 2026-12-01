@@ -31,9 +31,11 @@ import {
   type ListTasksQuery,
   type PostTaskStatusResponse,
   type Task,
+  type TaskCompletionResult,
   type TaskDetail,
   type TaskStatus,
   type TaskSummary,
+  type UnblockedTaskSummary,
   type UpdateTaskInput,
 } from '@kobo/shared';
 import { CLOCK_TOKEN, type Clock } from '../clock';
@@ -315,11 +317,6 @@ export class TasksService {
       throw new NotFoundException(`Task "${taskId}" not found`);
     }
     return doc;
-  }
-
-  private computeLeaseExpiry(leaseDurationSeconds?: number): Date {
-    const seconds = leaseDurationSeconds ?? 900;
-    return new Date(this.clock.now().getTime() + seconds * 1000);
   }
 
   async updateTask(
@@ -610,7 +607,11 @@ export class TasksService {
     return dto;
   }
 
-  async completeTask(taskId: string, raw: unknown, fallbackActorId: string): Promise<Task> {
+  async completeTask(
+    taskId: string,
+    raw: unknown,
+    fallbackActorId: string,
+  ): Promise<TaskCompletionResult> {
     const parsed = CompleteTaskSchema.safeParse(raw);
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
@@ -647,7 +648,7 @@ export class TasksService {
         projectId: dto.projectId,
         payload: { task: dto },
       });
-      return dto;
+      return { ...dto, unblockedTasks: [] };
     }
 
     doc.status = 'completed';
@@ -672,18 +673,19 @@ export class TasksService {
     });
 
     // Immediately unblock any downstream pending tasks referencing this task
-    await this.unblockDependents(doc._id.toString());
-    return dto;
+    const unblockedTasks = await this.unblockDependents(doc._id.toString());
+    return { ...dto, unblockedTasks };
   }
 
-  private async unblockDependents(completedTaskId: string): Promise<void> {
+  private async unblockDependents(completedTaskId: string): Promise<UnblockedTaskSummary[]> {
     const dependents = await this.taskModel
       .find({ status: { $eq: 'pending' }, blockedBy: { $eq: String(completedTaskId) } })
       .select('_id')
       .exec();
-    if (dependents.length > 0) {
-      await this.schedulerService.promoteReadyTasks(dependents.map((d) => d._id.toString()));
+    if (dependents.length === 0) {
+      return [];
     }
+    return this.schedulerService.promoteReadyTasksDetailed(dependents.map((d) => d._id.toString()));
   }
 
   async requestReview(taskId: string, raw: unknown, fallbackActorId: string): Promise<Task> {
@@ -722,7 +724,7 @@ export class TasksService {
     return dto;
   }
 
-  async resolveReview(taskId: string, raw: unknown): Promise<Task> {
+  async resolveReview(taskId: string, raw: unknown): Promise<TaskCompletionResult> {
     const parsed = ResolveReviewSchema.safeParse(raw);
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
@@ -755,8 +757,8 @@ export class TasksService {
         projectId: dto.projectId,
         payload: { task: dto },
       });
-      await this.unblockDependents(doc._id.toString());
-      return dto;
+      const unblockedTasks = await this.unblockDependents(doc._id.toString());
+      return { ...dto, unblockedTasks };
     }
 
     // request_changes -> return to in_progress with fresh lease (or ready if unassigned)

@@ -15,10 +15,43 @@ function sanitizeMongoTarget(): string {
   }
 }
 
+const LOOPBACK_CORS_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+export function isAllowedCorsOrigin(origin: string | undefined): boolean {
+  if (!origin) {
+    return true;
+  }
+
+  const configured = process.env.KOBO_CORS_ORIGINS?.trim();
+  if (configured === '*') {
+    return true;
+  }
+  if (configured) {
+    const allowed = configured
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
+    return allowed.includes(origin);
+  }
+
+  try {
+    const parsed = new URL(origin);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      LOOPBACK_CORS_HOSTNAMES.has(parsed.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
   app.setGlobalPrefix('api');
-  app.enableCors();
+  app.enableCors({
+    origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) =>
+      callback(null, isAllowedCorsOrigin(origin)),
+  });
 
   const port = Number(process.env.PORT || 3000);
   configureUnifiedHosting(app, {
