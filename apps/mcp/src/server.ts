@@ -65,7 +65,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
 
   const server = new McpServer({
     name: 'kobo-mcp',
-    version: '0.1.0-alpha',
+    version: '0.2.0-alpha',
   });
 
   server.tool(
@@ -286,7 +286,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.resource('kobo-meta', 'kobo://meta', async (uri) =>
     runResource(uri, async () => ({
       name: 'kobo-mcp',
-      version: '0.1.0-alpha',
+      version: '0.2.0-alpha',
       schemaVersion: KOBO_SCHEMA_VERSION,
       startedAt,
       agentHandle: activeHandle ?? null,
