@@ -80,22 +80,24 @@ function BaseModalDialog({
       ref={dialogRef}
       {...({ closedby: 'any' } as Record<string, string>)}
       aria-labelledby={headingId}
-      className={`m-auto max-h-[90dvh] ${MODAL_SIZE_CLASS[size]} rounded-xl border border-stone-700 bg-stone-900 p-0 text-stone-100 shadow-2xl`}
+      className={`m-auto max-h-[90dvh] ${MODAL_SIZE_CLASS[size]} overflow-hidden rounded-xl border border-stone-700 bg-stone-900 p-0 text-stone-100 shadow-2xl`}
     >
-      <header className="flex items-center justify-between border-b border-stone-800 px-5 py-4">
-        <h1 id={headingId} className="text-lg font-semibold text-amber-100">
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-stone-800 px-5 py-4">
+        <h1 id={headingId} className="min-w-0 text-lg font-semibold text-amber-100">
           {title}
         </h1>
         <button
           type="button"
           onClick={() => dialogRef.current?.close()}
           aria-label={t('modal.closeTitle', { title })}
-          className="rounded-md p-1.5 text-stone-400 hover:bg-stone-800 hover:text-stone-100 focus-visible:outline-2 focus-visible:outline-amber-400"
+          className="shrink-0 rounded-md p-1.5 text-stone-400 hover:bg-stone-800 hover:text-stone-100 focus-visible:outline-2 focus-visible:outline-amber-400"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
       </header>
-      <div className="overflow-y-auto px-5 py-4">{open ? children : null}</div>
+      <div className="min-h-0 flex-auto overflow-y-auto overscroll-contain px-5 py-4">
+        {open ? children : null}
+      </div>
     </dialog>
   );
 }

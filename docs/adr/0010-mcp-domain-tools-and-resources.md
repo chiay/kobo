@@ -30,3 +30,9 @@ Kobo's MCP Server will expose:
 ## Consequences
 
 - **Low Agent Error Rate:** Clear domain verbs prevent invalid state transitions and automatically renew claim leases during status updates.
+
+## Update (2026-12-01)
+
+- **Artisan Profile Tool (`upsert_artisan_profile`):** Added as the 12th MCP tool (`apps/mcp/src/server.ts`), registering or updating the Artisan's handle, capabilities, and layered `spriteConfig`, while dynamically rebinding the session's active handle and stdio presence heartbeat.
+- **Payload-Efficiency & Attribution Enhancements:** Added optional `actorId` to `create_task` and `update_task`; added `summaryOnly`, `limit`, and `offset` to `list_tasks`; added `includeSubtaskDescriptions` (default compact `SubtaskSummary`) to `get_task`; and trimmed `post_task_status` responses to `{ task, activity }`.
+- **Expanded `kobo://` Resources (7 total):** Added project-scoped `kobo://projects/{projectId}/tasks/ready` and `kobo://projects/{projectId}/tasks`, plus `kobo://meta` exposing server metadata and `KOBO_SCHEMA_VERSION`.

@@ -1,0 +1,87 @@
+# AGENTS.md — Kobo (`工房`) Coding Agent Guide
+
+> Concise operational reference for AI coding agents working in the **Kobo (`工房`)** repository.
+> All domain terminology follows [`CONTEXT.md`](./CONTEXT.md) and [`docs/glossary.md`](./docs/glossary.md).
+
+---
+
+## 1. Project Identity & Ubiquitous Language
+
+Kobo is a self-hosted human + AI agent task workshop combining pull-based task coordination with a living _Stardew Valley_-inspired 2D pixel-art workshop.
+
+Use canonical domain terms consistently in code, UI copy, tests, and documentation:
+
+- **Core:** `Kobo`, `Foreman`, `Artisan`, `Craft Archetype` (`blacksmith`, `scribe`, `carpenter`, `alchemist`), `Project`, `Task`, `Subtask`, `Claim`, `Claim Lease`, `Readiness Scheduling`, `Workshop Event Stream`, `Lifecycle Webhook`.
+- **Spaces & Stations:** `Workshop Stage` (`/`), `Atelier` (`/atelier`), `Director Mode`, `Sprite Loupe`, `Scroll Board`, `Workbenches`, `Craft Alcove`, `Review Counter`, `Completed Shelf`, `Tea Hearth`.
+
+---
+
+## 2. Monorepo Layout (`pnpm` Workspaces)
+
+```text
+kobo/
+├── packages/shared/   # @kobo/shared — domain types, 7-state lifecycle, Zod schemas, KOBO_SCHEMA_VERSION
+├── apps/api/          # @kobo/api — NestJS 11 + Express 5 + Mongoose 8 + SSE + HMAC webhooks + unified hosting
+├── apps/mcp/          # @kobo/mcp — @modelcontextprotocol/sdk + axios (stdio & Streamable HTTP)
+├── apps/web/          # @kobo/web — Vite 6 + React 19 + Tailwind CSS v4 + Canvas2D pixel-grid engine + i18next
+├── tests/system/      # Live MongoDB + Express + MCP system seam suite (vitest.system.config.ts)
+└── docs/              # Living specs (SPEC-0001, SPEC-0002), ADRs (0001–0016), glossary, MCP DX analysis
+```
+
+### Module Notes
+
+- **`packages/shared` (`@kobo/shared`):**
+  - `src/domain.ts`: canonical types, enums (`TASK_STATUSES`, `ARTISAN_PRESENCES`, `SPRITE_ARCHETYPES`, `SKIN_TONES`, `HAIR_STYLES`, `ARTISAN_ACCESSORIES`, `WORKSHOP_EVENT_TYPES`), and deterministic `@handle`-seeded `resolveSpriteConfig`.
+  - `src/lifecycle.ts`: 7-state Task transition validators (`isTerminalTaskStatus`, `canTransitionTask`) and `computeSubtaskRollup`.
+  - `src/schemas.ts`: Zod request/query schemas and `KOBO_SCHEMA_VERSION`.
+  - **Build order:** Always run `pnpm --filter @kobo/shared build` after modifying `packages/shared` before building or typechecking downstream packages.
+- **`apps/api` (`@kobo/api`):**
+  - NestJS 11 + Express 5 + Mongoose 8 + `@nestjs/axios` + `@nestjs/event-emitter`.
+  - Owns all MongoDB persistence, readiness scheduling, atomic `findOneAndUpdate` claims, rolling claim leases, `/api/events` SSE stream, HMAC-SHA256 outbound webhooks, optional auth (`KOBO_REQUIRE_AUTH`, `KOBO_ADMIN_TOKEN`), and unified static SPA + `/mcp` hosting (`SERVE_STATIC_DIR`, `ENABLE_UNIFIED_MCP`).
+- **`apps/mcp` (`@kobo/mcp`):**
+  - Thin protocol adapter using `@modelcontextprotocol/sdk` and `axios` (`KoboApiClient`); **never accesses MongoDB directly**.
+  - Dual transports: `stdio` (default, 25s presence heartbeat, automatic session handle & heartbeat rebinding on `upsert_artisan_profile`, bounded retries on transient `GET` network errors) and `Streamable HTTP` (`--http` or `MCP_TRANSPORT=http` on `MCP_HTTP_PORT`, default `3001`, or mounted on `/mcp` in unified hosting).
+  - Exposes **12 tools**: `create_task`, `get_task`, `list_tasks`, `update_task`, `claim_next_task`, `claim_task`, `post_task_status`, `request_review`, `complete_task`, `fail_task`, `release_task`, `upsert_artisan_profile`.
+  - Exposes **7 `kobo://` resources**: `kobo://projects`, `kobo://tasks/ready`, `kobo://projects/{projectId}/tasks/ready`, `kobo://projects/{projectId}/tasks`, `kobo://tasks/{taskId}`, `kobo://artisans`, `kobo://meta`.
+- **`apps/web` (`@kobo/web`):**
+  - Vite 6 + React 19 + TypeScript + Tailwind CSS v4 + HTML5 Canvas2D unified pixel-grid engine (`src/workshop/`), Atelier + Director Mode + Sprite Loupe (`src/atelier/`), Workspace & Modals (`src/workspace/`, `src/components/` including `MarkdownDescription.tsx`), and 4-locale `i18next` (`src/i18n/locales/{en,ja,zh-CN,zh-TW}.ts`).
+  - **No Three.js:** Three.js 3D mesh rendering was removed and superseded by the unified 2D pixel-grid Canvas2D engine (`ADR 0015` and `ADR 0016`).
+
+---
+
+## 3. Commands & Quality Gates
+
+| Command                        | Purpose                                                                            |
+| :----------------------------- | :--------------------------------------------------------------------------------- |
+| `pnpm install`                 | Install workspace dependencies                                                     |
+| `pnpm dev`                     | Build `@kobo/shared` & `@kobo/mcp`, then run `api`, `mcp` (`--http`), and `web`    |
+| `pnpm build`                   | Build `shared`, `api`, `mcp`, and `web` in dependency order                        |
+| `pnpm typecheck`               | Build `@kobo/shared`, then run `tsc --noEmit` across all workspaces                |
+| `pnpm test`                    | Build `@kobo/shared`, run live system seam tests (`test:system`), and `web` tests  |
+| `pnpm test:system`             | Run `vitest.system.config.ts` against live MongoDB + Express + MCP                 |
+| `pnpm --filter @kobo/web test` | Run `@kobo/web` Vitest + Testing Library seam suite                                |
+| `pnpm format`                  | Format repository files with Prettier (`.prettierrc.json`)                         |
+| `pnpm format:check`            | Check Prettier formatting (also enforced by `.husky/pre-commit` via `lint-staged`) |
+
+---
+
+## 4. Architectural & Engineering Invariants
+
+1. **Single API Boundary:** All state mutations, readiness evaluations, atomic claims, SSE emissions, and webhook dispatches live inside `apps/api`. Neither `apps/mcp` nor `apps/web` may bypass the REST API or touch MongoDB directly.
+2. **Shared Contract Versioning:** Changes to `packages/shared/src/schemas.ts` or canonical enums update `KOBO_SCHEMA_VERSION`. Rebuild `@kobo/shared` and `@kobo/mcp` (and restart long-lived `stdio` MCP processes) so Zod schemas stay in sync.
+3. **Unified 2D Pixel-Grid Rendering:** Both `WorkshopStage` (`/`) and `AtelierPage` (`/atelier`) share the Canvas2D palette-indexed atlas compiler (`imageSmoothingEnabled = false`), 4-tone hue-shifted shading ramps, obstacle-aware 4-direction pathfinding, and `@handle`-seeded optional `SpriteConfig` traits. Do not reintroduce Three.js, external binary `.png` sprite packs, or mixed texel scales.
+4. **Internationalization (`i18n`):** Every user-facing string in `apps/web` must be added across all four locales (`en`, `ja`, `zh-CN`, `zh-TW`) in `apps/web/src/i18n/locales/`. The UI always initializes in `'en'` without browser or `localStorage` auto-detection.
+5. **Markdown Task Descriptions (`SPEC-0002`):** Task description Markdown rendering is strictly Dashboard UI-only (`react-markdown` + `remark-gfm` in `apps/web/src/components/MarkdownDescription.tsx`). Keep `Task.description` as a plain string in `@kobo/shared`, MongoDB, REST, and MCP; never enable `rehype-raw`, never mount `<img>` tags for Markdown images, and keep URL schemes restricted to `http:`, `https:`, and `mailto:`.
+6. **High-Level Seam Testing:** Assert observable external behavior at the two existing seams—`tests/system/workshop-system.seam.test.ts` (live MongoDB + Express + MCP) and `apps/web/src/__tests__/dashboard-stage.seam.test.tsx` (`<App />` + deterministic choreography/trait projection)—rather than adding unit tests on internal classes or brittle Canvas pixel-buffer snapshots.
+7. **Prettier & Pre-Commit Hooks:** `.husky/pre-commit` runs `lint-staged` (`prettier --check`). Run `pnpm format:check` before finishing any change.
+8. **Credential Hygiene:** Never commit `.env` or hardcode MongoDB credentials in source files, Dockerfiles, tests, or documentation.
+
+---
+
+## 5. Documentation Sync Rule
+
+Whenever features, MCP tools/resources, API routes, environment variables, or architecture change:
+
+- Update [`README.md`](./README.md) and this `AGENTS.md`.
+- Update [`CONTEXT.md`](./CONTEXT.md) and [`docs/glossary.md`](./docs/glossary.md) only when introducing or revising canonical domain terms.
+- Update [`docs/README.md`](./docs/README.md), relevant specifications in `docs/specs/`, and add new ADRs (or dated addendum sections for minor expansions) in `docs/adr/`.

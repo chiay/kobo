@@ -1080,4 +1080,306 @@ describe('Dashboard & Workshop Stage Seam', () => {
       vi.useRealTimers();
     }
   });
+
+  it('renders GFM task descriptions by default and persists Markdown/Plain toggle in session', async () => {
+    const user = userEvent.setup();
+    const gfmDescription = [
+      '# Forging Spec',
+      '',
+      'Use **tempered steel** with ~~iron~~ and `quench()`.',
+      '',
+      '- [x] Heat ingot',
+      '- [ ] Polish blade',
+      '',
+      '| Step | Temp |',
+      '| :--- | :--- |',
+      '| Forge | 820C |',
+      '',
+      '```ts',
+      'const temp = 820;',
+      '```',
+      '',
+      '[Guide](https://example.com/guide) and [Email](mailto:smith@example.com)',
+    ].join('\n');
+
+    const transport = new FakeWorkshopTransport();
+    await transport.createTask({ title: 'Blade Spec Task', description: gfmDescription });
+    await transport.createTask({
+      title: 'Second Markdown Task',
+      description: '## Secondary Spec',
+    });
+
+    const firstMount = render(<App transport={transport} />);
+    await user.click(await screen.findByText('Blade Spec Task'));
+
+    const dialog = screen.getByRole('dialog');
+    const modeGroup = within(dialog).getByRole('group', { name: /Description display mode/i });
+    const markdownBtn = within(modeGroup).getByRole('button', { name: /^Markdown$/i });
+    const plainBtn = within(modeGroup).getByRole('button', { name: /^Plain$/i });
+    expect(markdownBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(plainBtn).toHaveAttribute('aria-pressed', 'false');
+
+    expect(
+      within(dialog).getByRole('heading', { level: 1, name: 'Forging Spec' }),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText('tempered steel').tagName).toBe('STRONG');
+    expect(within(dialog).getByText('iron').tagName).toBe('DEL');
+    expect(within(dialog).getByText('quench()').tagName).toBe('CODE');
+    expect(within(dialog).getByRole('table')).toBeInTheDocument();
+    expect(within(dialog).getByText('const temp = 820;')).toBeInTheDocument();
+
+    const checkboxes = within(dialog).getAllByRole('checkbox');
+    expect(checkboxes).toHaveLength(2);
+    expect(checkboxes[0]).toBeChecked();
+    expect(checkboxes[0]).toBeDisabled();
+    expect(checkboxes[1]).not.toBeChecked();
+    expect(checkboxes[1]).toBeDisabled();
+
+    const guideLink = within(dialog).getByRole('link', { name: 'Guide' });
+    expect(guideLink).toHaveAttribute('href', 'https://example.com/guide');
+    expect(guideLink).toHaveAttribute('target', '_blank');
+    expect(guideLink).toHaveAttribute('rel', 'noopener noreferrer');
+
+    const mailLink = within(dialog).getByRole('link', { name: 'Email' });
+    expect(mailLink).toHaveAttribute('href', 'mailto:smith@example.com');
+    expect(mailLink).toHaveAttribute('target', '_blank');
+    expect(mailLink).toHaveAttribute('rel', 'noopener noreferrer');
+
+    // Toggle to Plain and verify raw Markdown text is shown
+    await user.click(plainBtn);
+    expect(plainBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(within(dialog).queryByRole('heading', { level: 1, name: 'Forging Spec' })).toBeNull();
+    expect(within(dialog).getByText(/# Forging Spec/)).toBeInTheDocument();
+
+    // Close and open another Task: session preference stays Plain
+    await user.click(within(dialog).getByRole('button', { name: /Close Task:/i }));
+    await user.click(screen.getByText('Second Markdown Task'));
+    const secondDialog = screen.getByRole('dialog');
+    expect(within(secondDialog).getByText('## Secondary Spec')).toBeInTheDocument();
+    expect(within(secondDialog).getByRole('button', { name: /^Plain$/i })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    // Fresh mount resets session preference back to Markdown
+    firstMount.unmount();
+    render(<App transport={transport} />);
+    await user.click(await screen.findByText('Second Markdown Task'));
+    const freshDialog = screen.getByRole('dialog');
+    expect(
+      within(freshDialog).getByRole('heading', { level: 2, name: 'Secondary Spec' }),
+    ).toBeInTheDocument();
+  });
+
+  it('supports Edit, unsaved draft preview, and Save returning to read mode', async () => {
+    const user = userEvent.setup();
+    const transport = new FakeWorkshopTransport();
+    const created = await transport.createTask({
+      title: 'Editable Task',
+      description: 'Initial plain note',
+    });
+
+    render(<App transport={transport} />);
+    await user.click(await screen.findByText('Editable Task'));
+    const dialog = screen.getByRole('dialog');
+
+    expect(within(dialog).queryByRole('textbox', { name: /^Description$/i })).toBeNull();
+    await user.click(within(dialog).getByRole('button', { name: /^Edit$/i }));
+
+    const descInput = within(dialog).getByRole('textbox', { name: /^Description$/i });
+    await user.clear(descInput);
+    await user.type(descInput, '## Unsaved Draft');
+
+    // Toggle back to Markdown to preview unsaved draft before saving
+    await user.click(within(dialog).getByRole('button', { name: /^Markdown$/i }));
+    expect(
+      within(dialog).getByRole('heading', { level: 2, name: 'Unsaved Draft' }),
+    ).toBeInTheDocument();
+    expect(transport.tasks.find((t) => t.id === created.id)?.description).toBe(
+      'Initial plain note',
+    );
+
+    // Re-enter Edit, append text, and Save Changes
+    await user.click(within(dialog).getByRole('button', { name: /^Edit$/i }));
+    await user.type(
+      within(dialog).getByRole('textbox', { name: /^Description$/i }),
+      '\n\nSaved detail.',
+    );
+    await user.click(within(dialog).getByRole('button', { name: /Save Changes/i }));
+
+    expect(transport.tasks.find((t) => t.id === created.id)?.description).toBe(
+      '## Unsaved Draft\n\nSaved detail.',
+    );
+    expect(within(dialog).queryByRole('textbox', { name: /^Description$/i })).toBeNull();
+    expect(
+      within(dialog).getByRole('heading', { level: 2, name: 'Unsaved Draft' }),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText('Saved detail.')).toBeInTheDocument();
+  });
+
+  it('shows empty description placeholder and locks terminal Tasks while keeping failed Tasks editable', async () => {
+    const user = userEvent.setup();
+    const now = '2026-12-01T08:00:00.000Z';
+    const makeSeedTask = (id: string, status: Task['status'], description: string): Task => ({
+      id,
+      projectId: 'proj-default',
+      parentTaskId: null,
+      title: `Seed ${status}`,
+      description,
+      status,
+      priority: 1,
+      tags: [],
+      requiredCapabilities: [],
+      blockedBy: [],
+      scheduledAt: null,
+      requireReview: false,
+      assigneeId: null,
+      leaseDurationSeconds: 900,
+      leaseExpiresAt: null,
+      retryCount: 0,
+      maxRetries: 3,
+      result: null,
+      failureReason: status === 'failed' ? 'Kiln stall' : null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const transport = new FakeWorkshopTransport({
+      tasks: [
+        makeSeedTask('t-empty', 'ready', ''),
+        makeSeedTask('t-done', 'completed', '# Done Summary'),
+        makeSeedTask('t-cancel', 'cancelled', '**Aborted**'),
+        makeSeedTask('t-fail', 'failed', '## Failure Context'),
+      ],
+    });
+
+    render(<App transport={transport} />);
+
+    // Empty description placeholder
+    await user.click(await screen.findByText('Seed ready'));
+    let dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText('No description provided.')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: /Close Task:/i }));
+
+    // Completed task is read-only with Markdown/Plain toggle still active
+    await user.click(screen.getByText('Seed completed'));
+    dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByLabelText(/^Task Title$/i)).toBeDisabled();
+    expect(within(dialog).getByLabelText(/^Priority$/i)).toBeDisabled();
+    expect(within(dialog).queryByRole('button', { name: /^Edit$/i })).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: /Save Changes/i })).toBeNull();
+    expect(
+      within(dialog).getByRole('heading', { level: 1, name: 'Done Summary' }),
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: /^Plain$/i }));
+    expect(within(dialog).getByText('# Done Summary')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: /^Markdown$/i }));
+    await user.click(within(dialog).getByRole('button', { name: /Close Task:/i }));
+
+    // Cancelled task is also terminal/read-only
+    await user.click(screen.getByText('Seed cancelled'));
+    dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByLabelText(/^Task Title$/i)).toBeDisabled();
+    expect(within(dialog).queryByRole('button', { name: /^Edit$/i })).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: /Save Changes/i })).toBeNull();
+    await user.click(within(dialog).getByRole('button', { name: /Close Task:/i }));
+
+    // Failed task remains editable
+    await user.click(screen.getByText('Seed failed'));
+    dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByLabelText(/^Task Title$/i)).not.toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: /^Edit$/i })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Save Changes/i })).toBeInTheDocument();
+  });
+
+  it('supports Write/Preview toggle in CreateTaskModal and submits raw Markdown', async () => {
+    const user = userEvent.setup();
+    const transport = new FakeWorkshopTransport();
+    render(<App transport={transport} />);
+
+    await user.click(await screen.findByRole('button', { name: /New Task/i }));
+    const dialog = screen.getByRole('dialog');
+
+    await user.type(within(dialog).getByLabelText(/Title/i), 'Previewed Craft');
+
+    // Empty preview placeholder
+    await user.click(within(dialog).getByRole('button', { name: /^Preview$/i }));
+    expect(within(dialog).getByText('Nothing to preview yet.')).toBeInTheDocument();
+
+    // Write Markdown and preview it
+    await user.click(within(dialog).getByRole('button', { name: /^Write$/i }));
+    const descField = within(dialog).getByLabelText(/^Description$/i);
+    await user.click(descField);
+    await user.paste('# Create Spec\n\n- Step A\n- Step B');
+
+    await user.click(within(dialog).getByRole('button', { name: /^Preview$/i }));
+    expect(
+      within(dialog).getByRole('heading', { level: 1, name: 'Create Spec' }),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText('Step A')).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: /Create Task/i }));
+    expect(transport.tasks[0]?.description).toBe('# Create Spec\n\n- Step A\n- Step B');
+  });
+
+  it('escapes raw HTML, neutralizes unsafe URLs, and renders Markdown images as safe links', async () => {
+    const user = userEvent.setup();
+    const dangerousDescription = [
+      '<script>window.__xss = true;</script>',
+      '',
+      '<img src="https://evil.example/pixel.png" onerror="alert(1)" />',
+      '',
+      '[Bad Link](javascript:alert(1))',
+      '',
+      '![Forge Diagram](https://example.com/forge.png)',
+      '',
+      '![Unsafe Img](javascript:alert(2))',
+    ].join('\n');
+
+    const transport = new FakeWorkshopTransport();
+    await transport.createTask({ title: 'Untrusted Spec', description: dangerousDescription });
+
+    render(<App transport={transport} />);
+    await user.click(await screen.findByText('Untrusted Spec'));
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.querySelector('script')).toBeNull();
+    expect(dialog.querySelector('img')).toBeNull();
+    expect(within(dialog).getByText(/<script>window\.__xss = true;<\/script>/)).toBeInTheDocument();
+    expect(within(dialog).getByText('Bad Link')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('link', { name: 'Bad Link' })).toBeNull();
+
+    const imageLink = within(dialog).getByRole('link', { name: '[Forge Diagram]' });
+    expect(imageLink).toHaveAttribute('href', 'https://example.com/forge.png');
+    expect(imageLink).toHaveAttribute('target', '_blank');
+    expect(imageLink).toHaveAttribute('rel', 'noopener noreferrer');
+
+    expect(within(dialog).getByText('[Unsafe Img]')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('link', { name: '[Unsafe Img]' })).toBeNull();
+  });
+
+  it('translates Markdown/Plain/Edit and Write/Preview controls in non-English locales', async () => {
+    const user = userEvent.setup();
+    const transport = new FakeWorkshopTransport();
+    await transport.createTask({ title: 'Locale Spec', description: '' });
+
+    render(<App transport={transport} />);
+    const langSelect = await screen.findByLabelText(/Language/i);
+    await user.selectOptions(langSelect, 'ja');
+
+    await user.click(await screen.findByRole('button', { name: /新規タスク/i }));
+    let dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('button', { name: /^編集$/ })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /^プレビュー$/ })).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: /^プレビュー$/ }));
+    expect(within(dialog).getByText('プレビューする内容がありません。')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: /キャンセル/i }));
+
+    await user.click(screen.getByText('Locale Spec'));
+    dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('button', { name: /^Markdown$/ })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /^プレーン$/ })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /^編集$/ })).toBeInTheDocument();
+    expect(within(dialog).getByText('説明はありません。')).toBeInTheDocument();
+  });
 });

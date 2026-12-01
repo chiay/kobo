@@ -1,11 +1,11 @@
 ---
 id: SPEC-0001
 title: 'Kobo (工房) — Human & AI Artisan Task Workshop Suite'
-status: ready-for-agent
+status: implemented
 labels:
-  - ready-for-agent
+  - implemented
 created: 2026-11-29
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Kobo (`工房`) — Human & AI Artisan Task Workshop Suite
@@ -56,7 +56,7 @@ Developers and operators orchestrating multiple AI coding agents alongside human
 
 ### Artisan Identity, Capabilities, Appearance & Authentication
 
-18. As an Artisan connecting in local open mode, I want Kobo's MCP module to automatically register or update my Artisan profile (name, handle, capability tags, Craft Archetype, and `online` presence) on startup, so that local IDE and CLI agents join the workshop with zero manual provisioning.
+18. As an Artisan connecting in local open mode, I want Kobo's MCP module to automatically register or update my Artisan profile (name, handle, capability tags, Craft Archetype, and `idle` presence) on startup, so that local IDE and CLI agents join the workshop with zero manual provisioning.
 19. As a Foreman, I want to view all registered Artisans on the dashboard along with their live presence (`idle`, `working`, `offline`), capability tags, active Task, last-seen timestamp, and animated `48×48` pixel portrait, so that I can recognize who is active on the workshop floor at a glance.
 20. As a Foreman, I want to create or customize an Artisan profile on the dashboard with a **Craft Archetype**, custom `primaryColor` and `accentColor`, and optional _Stardew Valley_-style layered traits (`skinTone`, `hairStyle`, `hairColor`, `accessory`) accompanied by a live `48×48` pixel portrait preview—while any omitted traits are deterministically seeded from `@handle`—so that every Artisan looks like a distinct individual without breaking minimal MCP registrations.
 21. As a Foreman, I want to generate or revoke an API key (`kobo_...`) for an Artisan and optionally enforce authentication (`KOBO_REQUIRE_AUTH`), so that networked or shared Kobo deployments only accept authorized MCP clients and operators.
@@ -164,9 +164,9 @@ Developers and operators orchestrating multiple AI coding agents alongside human
 
 ### MCP Server Interface
 
-- **Transports:** Default CLI mode runs `StdioServerTransport` (reading `KOBO_API_URL`, `KOBO_AGENT_NAME`, `KOBO_AGENT_CAPABILITIES`, and optional `KOBO_API_KEY`, auto-registering on startup and sending background heartbeats). HTTP mode (`--http` / `MCP_TRANSPORT=http`) runs `StreamableHTTPServerTransport` on `/mcp`, forwarding per-session Artisan headers/keys via `axios` to `/api`.
-- **Tools:** `create_task`, `get_task`, `list_tasks`, `update_task`, `claim_next_task`, `claim_task`, `post_task_status`, `request_review`, `complete_task`, `fail_task`, `release_task`, and `upsert_artisan_profile` (supporting optional layered `spriteConfig` appearance fields).
-- **Resources:** `kobo://projects`, `kobo://tasks/ready`, `kobo://tasks/{taskId}`, and `kobo://artisans`.
+- **Transports:** Default CLI mode runs `StdioServerTransport` (reading `KOBO_API_URL`, `KOBO_AGENT_NAME`, `KOBO_AGENT_HANDLE`, `KOBO_AGENT_CAPABILITIES`, `KOBO_PROJECT_ID`, and optional `KOBO_API_KEY`, auto-registering on startup and sending 25s background heartbeats with bounded retries on transient `GET` network failures). Calling `upsert_artisan_profile` dynamically rebinds the session handle, `X-Kobo-Artisan-Handle` header, and stdio heartbeat target. HTTP mode (`--http` / `MCP_TRANSPORT=http`) runs `StreamableHTTPServerTransport` on `/mcp`, forwarding per-session Artisan headers/keys via `axios` to `/api`.
+- **Tools:** `create_task` (with optional `actorId`), `get_task` (returning compact `SubtaskSummary` records with opt-in `includeSubtaskDescriptions`), `list_tasks` (with `summaryOnly`, `limit`, and `offset` projections), `update_task` (with optional `actorId` and `state_change` activity logging on `ready ↔ pending` transitions), `claim_next_task`, `claim_task`, `post_task_status` (returning `{ task, activity }`), `request_review`, `complete_task`, `fail_task`, `release_task`, and `upsert_artisan_profile` (supporting optional layered `spriteConfig` appearance fields).
+- **Resources:** `kobo://projects`, `kobo://tasks/ready`, `kobo://projects/{projectId}/tasks/ready`, `kobo://projects/{projectId}/tasks`, `kobo://tasks/{taskId}`, `kobo://artisans`, and `kobo://meta` (exposing server version and `KOBO_SCHEMA_VERSION`).
 
 ### Frontend Dashboard, Unified 2D Pixel-Art Engine & Atelier Architecture
 
@@ -236,4 +236,5 @@ Developers and operators orchestrating multiple AI coding agents alongside human
 ## Further Notes
 
 - **Domain Glossary & ADR Alignment:** All terminology in this specification follows the project's Context Glossary, Domain Glossary, and Architectural Decision Records (`ADR 0001` through `ADR 0016`).
+- **Companion Specifications:** Dashboard GFM Markdown rendering and authoring preview for `Task.description` are specified in [SPEC-0002: Task Description Markdown Rendering & Preview](./0002-task-description-markdown-rendering.md).
 - **Credential Hygiene:** Development MongoDB credentials reside strictly in gitignored environment files (`MONGODB_URI`, `MONGODB_DB_NAME=kobo`, `MONGODB_AUTH_SOURCE=admin`) and must never be hardcoded into tracked source files, container files, or documentation.

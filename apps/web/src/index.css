@@ -38,6 +38,7 @@
 
   /* Native modal dialog scroll containment & open-scoped display */
   dialog:modal {
+    overflow: hidden;
     overscroll-behavior: contain;
   }
 

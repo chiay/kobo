@@ -17,6 +17,7 @@ import type { WorkshopSceneProjection } from '../workshop/sceneProjection';
 
 export type WorkspaceView = 'split' | 'stage' | 'kanban' | 'table';
 export type WorkshopModalId = 'createTask' | 'createProject' | 'artisans' | 'webhooks';
+export type DescriptionRenderMode = 'markdown' | 'plain';
 
 export interface WorkshopState {
   projects: Project[];
@@ -26,6 +27,7 @@ export interface WorkshopState {
   filteredTasks: Task[];
   artisans: Artisan[];
   viewMode: WorkspaceView;
+  descriptionRenderMode: DescriptionRenderMode;
   streamStatus: 'connected' | 'reconnecting';
   sceneProjection: WorkshopSceneProjection;
   statusFilter: TaskStatus | '';
@@ -38,6 +40,7 @@ export interface WorkshopState {
 export interface WorkshopActions {
   selectProject: (projectId: string) => Promise<void>;
   setViewMode: (mode: WorkspaceView) => void;
+  setDescriptionRenderMode: (mode: DescriptionRenderMode) => void;
   setStatusFilter: (status: TaskStatus | '') => void;
   setSearchText: (text: string) => void;
   dismissError: () => void;

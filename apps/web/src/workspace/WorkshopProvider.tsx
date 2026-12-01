@@ -5,6 +5,7 @@ import type { WorkshopTransport } from '../api/transport';
 import { projectWorkshopScene } from '../workshop/sceneProjection';
 import {
   WorkshopContext,
+  type DescriptionRenderMode,
   type WorkshopActions,
   type WorkshopModalId,
   type WorkspaceView,
@@ -35,6 +36,8 @@ export function WorkshopProvider({
   const [tasks, setTasks] = useState<Task[]>([]);
   const [artisans, setArtisans] = useState<Artisan[]>([]);
   const [viewMode, setViewMode] = useState<WorkspaceView>(initialView);
+  const [descriptionRenderMode, setDescriptionRenderMode] =
+    useState<DescriptionRenderMode>('markdown');
   const [statusFilter, setStatusFilter] = useState<TaskStatus | ''>('');
   const [searchText, setSearchText] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -123,6 +126,7 @@ export function WorkshopProvider({
         await loadWorkspace(projectId);
       },
       setViewMode,
+      setDescriptionRenderMode,
       setStatusFilter,
       setSearchText,
       dismissError: () => setErrorMessage(null),
@@ -258,6 +262,7 @@ export function WorkshopProvider({
         filteredTasks,
         artisans,
         viewMode,
+        descriptionRenderMode,
         streamStatus,
         sceneProjection,
         statusFilter,
@@ -284,6 +289,7 @@ export function WorkshopProvider({
       filteredTasks,
       artisans,
       viewMode,
+      descriptionRenderMode,
       streamStatus,
       sceneProjection,
       statusFilter,

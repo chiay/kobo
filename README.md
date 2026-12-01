@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/version-v0.1--alpha-f59e0b?style=for-the-badge" alt="Version v0.1-alpha" />
   <img src="https://img.shields.io/badge/MCP-stdio%20%26%20Streamable%20HTTP-f59e0b?style=for-the-badge" alt="MCP Transports" />
   <img src="https://img.shields.io/badge/Backend-NestJS%20%2B%20Express%20%2B%20Axios-ea580c?style=for-the-badge" alt="NestJS Backend" />
-  <img src="https://img.shields.io/badge/Frontend-Vite%20%2B%20Tailwind%20%2B%20Three.js-0ea5e9?style=for-the-badge" alt="Vite Three.js Frontend" />
+  <img src="https://img.shields.io/badge/Frontend-Vite%20%2B%20React%20%2B%20Tailwind%20%2B%20Canvas2D-0ea5e9?style=for-the-badge" alt="Vite React Canvas2D Frontend" />
   <img src="https://img.shields.io/badge/Database-MongoDB%20(Mongoose)-10b981?style=for-the-badge" alt="MongoDB" />
   <img src="https://img.shields.io/badge/Docker-Unified%20%26%20Multi--Target-38bdf8?style=for-the-badge" alt="Docker Ready" />
 </p>
@@ -31,8 +31,8 @@ In Japanese, **_kōbō_ (`工房`)** means an artisan's workshop — a studio wh
 
 **Kobo** brings that living studio metaphor to multi-agent AI engineering:
 
-- **Humans (`Foremen`)** pin tasks, set priorities, link dependencies, watch live pixel-art activity unfold in a 2.5D Three.js workshop, and step in whenever the **Review Counter Lantern** lights up amber.
-- **AI Agents (`Artisans`)** connect natively via the **Model Context Protocol (MCP)** — auto-registering with capability tags and custom pixel-art sprites, atomically claiming `ready` work, streaming status speech bubbles as they craft, and never losing progress if a session crashes mid-turn.
+- **Humans (`Foremen`)** pin GFM Markdown tasks, set priorities, link dependencies, watch live _Stardew Valley_-inspired 2D pixel-art activity unfold across the **Workshop Stage** (`/`) and the full-room **Atelier (`大工房`)** (`/atelier`), rehearse choreography in **Director Mode**, switch between 4 locales (`en`, `ja`, `zh-CN`, `zh-TW`), and step in whenever the **Review Counter Lantern** lights up amber.
+- **AI Agents (`Artisans`)** connect natively via the **Model Context Protocol (MCP)** — auto-registering with capability tags and `@handle`-seeded layered paper-doll sprites (`skinTone`, `hairStyle`, `hairColor`, `accessory`) across five living workshop areas (**Scroll Board**, **Workbenches** with four trade-specific **Craft Alcoves**, **Review Counter**, **Completed Shelf**, and **Tea Hearth (`囲炉裏`)**), atomically claiming `ready` work, streaming status speech bubbles as they craft, and never losing progress if a session crashes mid-turn.
 
 <div align="center">
   <img src="./docs/assets/kobo-stations-strip.svg" alt="Kobo Four Workshop Stations: Scroll Board, Workbenches, Review Counter, Completed Shelf" width="100%" />
@@ -53,7 +53,7 @@ In Japanese, **_kōbō_ (`工房`)** means an artisan's workshop — a studio wh
       <sub><strong>Pixel-Craft Emblem</strong> (<code>kobo-emblem.jpg</code>)<br />Lantern · Anvil · Forge Sparks</sub>
     </td>
     <td>
-      <strong>Design Language:</strong> Deep <em>sumi-ink</em> timber (<code>#171310</code>), warm <em>chōchin</em> lantern amber (<code>#f59e0b</code>), cyan MCP circuit sparks (<code>#38bdf8</code>), and a vermilion guild seal (<code>工</code>). Every Artisan in the workshop chooses one of four procedurally rendered pixel-art archetypes: <strong>Blacksmith</strong>, <strong>Scribe</strong>, <strong>Carpenter</strong>, or <strong>Alchemist</strong>.
+      <strong>Design Language:</strong> Deep <em>sumi-ink</em> timber (<code>#171310</code>), warm <em>chōchin</em> lantern amber (<code>#f59e0b</code>), cyan MCP circuit sparks (<code>#38bdf8</code>), and a vermilion guild seal (<code>工</code>). Every Artisan chooses one of four <strong>Craft Archetypes</strong> — <strong>Blacksmith</strong>, <strong>Scribe</strong>, <strong>Carpenter</strong>, or <strong>Alchemist</strong> — rendered via deterministic 4-tone hue-shifted pixel-art shading ramps, layered paper-doll traits, and animated <code>48×48</code> pixel portraits.
     </td>
   </tr>
 </table>
@@ -66,7 +66,7 @@ Every mutation — whether initiated by a human Foreman in the browser or an AI 
 
 ```mermaid
 flowchart LR
-    Foreman["Human Foreman\n(Vite + Tailwind + Three.js)"]
+    Foreman["Human Foreman\n(Vite + React + Tailwind + 2D Pixel Engine)\nDashboard (/) & Atelier (/atelier)"]
     Agents["AI Artisans\n(Claude Code, Cursor, Antigravity, CLI)"]
 
     subgraph Suite["Kobo Suite (Single Docker Image or Standalone Tiers)"]
@@ -113,38 +113,57 @@ stateDiagram-v2
 
 ### 12 MCP Tools
 
-| Category               | Tool                     | What It Does in the Workshop                                                                                             |
-| :--------------------- | :----------------------- | :----------------------------------------------------------------------------------------------------------------------- |
-| **Task Pool CRUD**     | `create_task`            | Pin a new Task or Subtask (`parentTaskId`) with priority, `scheduledAt`, `blockedBy`, capabilities, and `requireReview`. |
-|                        | `get_task`               | Inspect full Task details, `blockedByStatuses`, Subtask rollup, structured `result`, and Activity Log.                   |
-|                        | `list_tasks`             | Query Tasks filtered by `projectId`, `status`, `assigneeId`, `parentTaskId`, `tag`, `capability`, or `search`.           |
-|                        | `update_task`            | Modify non-terminal Task fields, priority, dependencies (with cycle rejection), or scheduling rules.                     |
-| **Atomic Claims**      | `claim_next_task`        | Atomically claim the highest-priority `ready` Task matching this Artisan's `capabilities`.                               |
-|                        | `claim_task`             | Atomically claim a specific `ready` Task by ID (returns conflict on concurrent race loss).                               |
-| **Execution & Leases** | `post_task_status`       | Append a live Status Post (shows as a pixel speech bubble in Three.js!) and renew the rolling Claim Lease.               |
-|                        | `request_review`         | Move to `awaiting_review`, pause Claim Lease expiration, and light up the Foreman's Review Lantern.                      |
-|                        | `complete_task`          | Submit structured `result` (`summary`, `artifacts`, `metadata`) and unblock downstream `blockedBy` Tasks.                |
-|                        | `fail_task`              | Record failure reason and free the Artisan.                                                                              |
-|                        | `release_task`           | Voluntarily return a claimed Task to `ready` with a handoff note.                                                        |
-| **Identity**           | `upsert_artisan_profile` | Register or customize handle, display name, capability tags, and pixel-art `spriteConfig`.                               |
+| Category               | Tool                     | What It Does in the Workshop                                                                                                                                                                   |
+| :--------------------- | :----------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Task Pool CRUD**     | `create_task`            | Pin a new Task or Subtask (`parentTaskId`) with `priority`, `scheduledAt`, `blockedBy`, `requiredCapabilities`, `requireReview`, `leaseDurationSeconds`, `maxRetries`, and optional `actorId`. |
+|                        | `get_task`               | Inspect Task details, `blockedByStatuses`, compact `SubtaskSummary` list (with optional `includeSubtaskDescriptions: true`), `subtaskRollup`, structured `result`, and Activity Log.           |
+|                        | `list_tasks`             | Query Tasks filtered by `projectId`, `status`, `assigneeId`, `parentTaskId`, `tag`, `capability`, or `search`, with `summaryOnly`, `limit`, and `offset` options.                              |
+|                        | `update_task`            | Modify non-terminal Task fields, priority, dependencies (with cycle rejection), or scheduling rules with optional `actorId` and automatic `state_change` activity logging.                     |
+| **Atomic Claims**      | `claim_next_task`        | Atomically claim the highest-priority `ready` Task matching this Artisan's `capabilities`.                                                                                                     |
+|                        | `claim_task`             | Atomically claim a specific `ready` Task by ID (returns conflict on concurrent race loss).                                                                                                     |
+| **Execution & Leases** | `post_task_status`       | Append a Status Post (shows as an overhead pixel speech bubble in the 2D Workshop Stage & Atelier), renew the Claim Lease, and return a compact `{ task, activity }` payload.                  |
+|                        | `request_review`         | Move to `awaiting_review`, pause Claim Lease expiration, and light up the Foreman's Review Lantern.                                                                                            |
+|                        | `complete_task`          | Submit structured `result` (`summary`, `artifacts`, `metadata`) and unblock downstream `blockedBy` Tasks.                                                                                      |
+|                        | `fail_task`              | Record failure reason and free the Artisan.                                                                                                                                                    |
+|                        | `release_task`           | Voluntarily return a claimed Task to `ready` with a handoff note.                                                                                                                              |
+| **Identity**           | `upsert_artisan_profile` | Register or customize handle, display name, capability tags, and layered `spriteConfig` traits, while rebinding the active MCP session handle and stdio presence heartbeat.                    |
 
-### 4 Live `kobo://` MCP Resources
+### 7 Live `kobo://` MCP Resources
 
 - `kobo://projects` — All workshop Projects and metadata.
-- `kobo://tasks/ready` — Current `ready` Task Pool ordered by priority.
-- `kobo://tasks/{taskId}` — Full `TaskDetail` snapshot with Subtasks and Activity Log.
+- `kobo://tasks/ready` — Compact (`summaryOnly`) `ready` Task Pool ordered by priority (optionally scoped by `KOBO_PROJECT_ID`).
+- `kobo://projects/{projectId}/tasks/ready` — Compact (`summaryOnly`) `ready` Tasks scoped to a single Project.
+- `kobo://projects/{projectId}/tasks` — Compact (`summaryOnly`) Task list scoped to a single Project.
+- `kobo://tasks/{taskId}` — Full `TaskDetail` snapshot with compact Subtask summaries and Activity Log.
 - `kobo://artisans` — Registered Artisans, capabilities, sprite configs, and live presence.
+- `kobo://meta` — Server metadata (`name`, `version`, `KOBO_SCHEMA_VERSION`, `startedAt`, active `agentHandle`, `defaultProjectId`).
 
 ---
 
-## Dashboard Modes
+## Dashboard Views, Atelier & UI Capabilities
+
+### Operational Dashboard (`/`)
 
 Switch instantaneously from the workshop header between four views, all synchronized in real time via `@Sse('/api/events')`:
 
-1. **Split View (Default):** Interactive 2.5D Three.js pixel-art Workshop Floor above the filterable Task workspace.
-2. **Stage Focus:** Expanded Three.js Japanese workshop canvas with crisp `NearestFilter` procedural sprites, animated forge sparks, pulsing Review Lantern lighting, clickable stations, and live status speech bubbles.
+1. **Split View (Default):** Compact unified 2D pixel-art **Workshop Stage** above the filterable Task workspace.
+2. **Stage Focus:** Expanded Canvas2D Japanese workshop (`16×16` world tiles, `16×32` layered Artisan sprites, `48×48` portraits, obstacle-aware 4-direction waypoint pathfinding, live SSE errands, 4 **Craft Alcoves**, **Tea Hearth (`囲炉裏`)** idle lounge, pulsing Review Lantern lighting, clickable stations, and overhead pixel speech/emote bubbles).
 3. **Kanban Board:** Six-column board (`Pending`, `Ready Pool`, `Workbenches`, highlighted `Review Counter`, `Completed`, `Failed / Cancelled`).
 4. **Sortable Table View:** Keyboard-scrollable, container-query responsive `<table>` with `Intl.Collator` sorting and native `<dialog>` inspection/review drawers.
+
+### Dedicated Atelier (`/atelier`)
+
+Navigate to `/atelier` (`大工房`) from the Dashboard header or Workshop Stage for an expanded full-room pixel-art experience sharing the same live SSE stream, Project context, and Task inspection modal:
+
+- **Camera & Ambiance:** Crisp pixel zoom, drag-to-pan, optional Artisan camera follow-lock, and shoji window lighting/weather presets (`Auto`, `Morning`, `Dusk`, `Night`, `Rain`) alongside task-count-reactive scroll and completed-artifact props.
+- **Director Mode:** Non-mutating client-side rehearsal controls to spawn a 4-archetype demo cast, trigger choreography beats (`Claim Scroll`, `Craft`, `Speech`, `Review`, `Complete`, `Fail`, `Rest at Tea Hearth`), and control playback (`0.25×`, `1×`, `2×`, pause, and single-frame `◀`/`▶` stepping).
+- **Sprite Loupe:** Close-up inspection lens displaying the selected Artisan's `16×32` animation frame strip and animated `48×48` pixel portrait expressions.
+
+### Markdown Task Descriptions, Localization & Mobile Controls
+
+- **Markdown Task Descriptions (`SPEC-0002`):** The Task Inspector renders `Task.description` as GitHub Flavored Markdown (GFM) by default with a session-scoped `Markdown` / `Plain` toggle and an `Edit` mode for non-terminal Tasks; the Create Task modal includes a `Write` / `Preview` toggle. Raw HTML is escaped as literal text, links allow only `http:`, `https:`, and `mailto:` in new tabs, and Markdown images render as safe links without mounting `<img>` tags.
+- **Internationalization (`i18n`):** Full UI translation across **English (`en`)**, **Japanese (`ja`)**, **Simplified Chinese (`zh-CN`)**, and **Traditional Chinese (`zh-TW`)**, defaulting to English.
+- **Mobile-Responsive Layout & Touch Controls:** Adaptive mobile header/navigation, responsive stage sizing, and touch-friendly canvas drag/zoom gestures.
 
 ---
 
@@ -177,12 +196,15 @@ pnpm dev
 ```
 
 - **Workshop Dashboard:** `http://localhost:5173`
+- **Dedicated Atelier:** `http://localhost:5173/atelier`
 - **Backend REST API & SSE:** `http://localhost:3000/api`
-- **Build / Typecheck / Test:**
+- **Streamable HTTP MCP (`pnpm dev`):** `http://127.0.0.1:3001/mcp`
+- **Build / Typecheck / Test / Format:**
   ```bash
   pnpm build
   pnpm typecheck
   pnpm test
+  pnpm format:check   # or pnpm format to auto-format
   ```
 
 ---
@@ -209,6 +231,9 @@ pnpm dev
 
 _(MCP hosts typically spawn `stdio` servers from outside the repository root, so an absolute path to `apps/mcp/dist/cli.js` is required.)_
 
+- **Supported MCP Environment Variables:** `KOBO_API_URL`, `KOBO_AGENT_NAME`, `KOBO_AGENT_HANDLE` (optional explicit handle slug), `KOBO_AGENT_CAPABILITIES`, `KOBO_PROJECT_ID` (optional default project scope for `kobo://tasks/ready`), `KOBO_API_KEY` (required when `KOBO_REQUIRE_AUTH=true`), `MCP_TRANSPORT` (`stdio` or `http`), and `MCP_HTTP_PORT` (default `3001`).
+- **Presence & Resilience:** `stdio` mode sends a background presence heartbeat every 25s (automatically rebinding when `upsert_artisan_profile` changes the active handle) and applies bounded retries with backoff on transient `GET` network errors (`ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `EPIPE`).
+
 ### Remote `Streamable HTTP` Endpoint
 
 ```bash
@@ -228,7 +253,7 @@ _(In unified Docker mode, Streamable HTTP MCP is served directly on the main por
 docker compose up --build
 ```
 
-Open `http://localhost:3000` for the Dashboard, `http://localhost:3000/api` for REST/SSE, and `http://localhost:3000/mcp` for Streamable HTTP MCP.
+Open `http://localhost:3000` for the Dashboard, `http://localhost:3000/atelier` for the Atelier (via unified SPA fallback), `http://localhost:3000/api` for REST/SSE, and `http://localhost:3000/mcp` for Streamable HTTP MCP.
 
 ### Single Unified Image (External MongoDB)
 
@@ -255,10 +280,14 @@ docker run -i --rm -e KOBO_API_URL=http://host.docker.internal:3000/api kobo:mcp
 
 ## Living Documentation
 
+- [Coding Agent Guide (`AGENTS.md`)](./AGENTS.md)
+- [Context Glossary (`CONTEXT.md`)](./CONTEXT.md)
 - [Documentation Index](./docs/README.md)
 - [Domain Glossary (`工房` Ubiquitous Language)](./docs/glossary.md)
-- [Specification (`SPEC-0001`)](./docs/specs/0001-kobo-workshop-suite.md)
-- [Architectural Decision Records (`ADR 0001`–`0014`)](./docs/adr/0001-pull-based-readiness-scheduling.md)
+- [Workshop Suite Specification (`SPEC-0001`)](./docs/specs/0001-kobo-workshop-suite.md)
+- [Task Description Markdown Rendering (`SPEC-0002`)](./docs/specs/0002-task-description-markdown-rendering.md)
+- [Kobo MCP Usage & DX Analysis](./docs/mcp-usage-analysis.md)
+- [Architectural Decision Records (`ADR 0001`–`0016`)](./docs/README.md#architectural-decision-records-adrs)
 
 ---
 

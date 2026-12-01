@@ -30,3 +30,8 @@ kobo/
 
 - **End-to-End Type Safety:** Updating a task field, status enum, or SSE event payload in `@kobo/shared` immediately type-checks across `apps/api`, `apps/mcp`, and `apps/web`.
 - **Single-Command Developer Experience:** Root `pnpm dev` launches the shared watcher, NestJS API, and Vite frontend concurrently while building `@kobo/mcp` for immediate agent connections.
+
+## Update (2026-12-01)
+
+- **Frontend Evolution:** `apps/web` replaced Three.js with the unified Canvas2D pixel-grid engine and Atelier (`ADR 0015` / `ADR 0016`), adding `i18next` (`en`, `ja`, `zh-CN`, `zh-TW`) and `react-markdown` / `remark-gfm` (`SPEC-0002`).
+- **System Seam & Root Docs:** `tests/system/` hosts the live MongoDB + Express + MCP system seam suite (`vitest.system.config.ts`), root `AGENTS.md` and `CONTEXT.md` provide coding-agent and ubiquitous-language context, and `docs/adr/` spans `0001`–`0016`.

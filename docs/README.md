@@ -1,6 +1,6 @@
 # Kobo (`工房`) — Architecture & Domain Documentation
 
-Documentation produced during the `/grill-with-docs` design session for **Kobo**, a human + AI agent task workshop suite.
+Living architecture, specification, and domain documentation index for **Kobo**, a human + AI agent task workshop suite. See also the top-level [Project README](../README.md) and [Coding Agent Guide (`AGENTS.md`)](../AGENTS.md).
 
 ## Ubiquitous Language
 
@@ -9,8 +9,9 @@ Documentation produced during the `/grill-with-docs` design session for **Kobo**
 
 ## Specifications
 
-- [SPEC-0001: Kobo (`工房`) — Human & AI Artisan Task Workshop Suite](./specs/0001-kobo-workshop-suite.md) (`ready-for-agent`)
-- [Kobo MCP Usage & DX Analysis](./mcp-usage-analysis.md) — Empirical telemetry, payload/ergonomics findings, and prioritized MCP improvement roadmap collected during SPEC-0001 execution.
+- [SPEC-0001: Kobo (`工房`) — Human & AI Artisan Task Workshop Suite](./specs/0001-kobo-workshop-suite.md) (`implemented`)
+- [SPEC-0002: Task Description Markdown Rendering & Preview](./specs/0002-task-description-markdown-rendering.md) (`implemented`)
+- [Kobo MCP Usage & DX Analysis](./mcp-usage-analysis.md) — Empirical telemetry, payload/ergonomics findings, and prioritized MCP improvement roadmap collected during SPEC-0001 execution (P0 and P2 fixes resolved in `b25daf2`).
 
 ## Architectural Decision Records (ADRs)
 
@@ -23,9 +24,9 @@ Documentation produced during the `/grill-with-docs` design session for **Kobo**
 7. [ADR 0007: Server-Sent Events (SSE) for Live Dashboard Synchronization](./adr/0007-sse-realtime-workshop-events.md)
 8. [ADR 0008: Outbound Lifecycle Webhooks (`@nestjs/axios`) and Suite HTTP Clients](./adr/0008-outbound-webhooks-and-axios-clients.md)
 9. [ADR 0009: Standalone MCP Server with Dual `stdio` and `Streamable HTTP` Transports](./adr/0009-mcp-dual-transport.md)
-10. [ADR 0010: MCP CRUD + Explicit Workflow Tools and `kobo://` Resources](./adr/0010-mcp-domain-tools-and-resources.md)
-11. [ADR 0011: Vite + React + TypeScript + Tailwind CSS + Three.js Frontend Stack](./adr/0011-vite-react-tailwind-threejs-frontend.md)
-12. [ADR 0012: Interactive 2.5D Japanese Workshop Stage + Kanban/List Workspace](./adr/0012-workshop-stage-and-kanban-layout.md)
+10. [ADR 0010: MCP CRUD + Explicit Workflow Tools and `kobo://` Resources](./adr/0010-mcp-domain-tools-and-resources.md) _(expanded to 12 tools and 7 resources)_
+11. [ADR 0011: Vite + React + TypeScript + Tailwind CSS + Three.js Frontend Stack](./adr/0011-vite-react-tailwind-threejs-frontend.md) _(Three.js rendering superseded by ADR 0015)_
+12. [ADR 0012: Interactive 2.5D Japanese Workshop Stage + Kanban/List Workspace](./adr/0012-workshop-stage-and-kanban-layout.md) _(Three.js rendering superseded by ADR 0015)_
 13. [ADR 0013: `pnpm` Workspaces Monorepo with `@kobo/shared` Contracts](./adr/0013-pnpm-monorepo-and-shared-contracts.md)
 14. [ADR 0014: Multi-Target Docker Packaging with Unified `kobo` Image and `docker-compose.yml`](./adr/0014-docker-packaging-topology.md)
 15. [ADR 0015: Unified 2D Pixel-Grid Renderer and Dedicated Atelier Space](./adr/0015-unified-2d-pixel-grid-renderer-and-atelier.md)

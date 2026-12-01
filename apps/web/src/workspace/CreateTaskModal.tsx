@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { TASK_PRIORITIES, type TaskPriority } from '@kobo/shared';
+import { MarkdownDescription } from '../components/MarkdownDescription';
 import { ModalDialog } from '../components/ModalDialog';
 import { useWorkshop } from './WorkshopContext';
 
@@ -21,6 +22,7 @@ function CreateTaskForm() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
+  const [descTab, setDescTab] = useState<'write' | 'preview'>('write');
   const [priority, setPriority] = useState<TaskPriority>(1);
   const [tags, setTags] = useState('');
   const [capabilities, setCapabilities] = useState('');
@@ -66,17 +68,60 @@ function CreateTaskForm() {
       </div>
 
       <div className="flex flex-col gap-1">
-        <label htmlFor="create-desc" className="text-sm font-medium text-stone-300">
-          {t('createTaskModal.description')}
-        </label>
-        <textarea
-          id="create-desc"
-          name="description"
-          rows={3}
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
-        />
+        <div className="flex items-center justify-between gap-2">
+          <label
+            htmlFor={descTab === 'write' ? 'create-desc' : undefined}
+            className="text-sm font-medium text-stone-300"
+          >
+            {t('createTaskModal.description')}
+          </label>
+          <div
+            role="group"
+            aria-label={t('createTaskModal.descriptionModeAria')}
+            className="inline-flex rounded-lg border border-stone-700 bg-stone-950 p-0.5 text-xs"
+          >
+            <button
+              type="button"
+              aria-pressed={descTab === 'write'}
+              onClick={() => setDescTab('write')}
+              className={`rounded-md px-2.5 py-1 font-medium transition ${
+                descTab === 'write'
+                  ? 'bg-amber-600 text-stone-950'
+                  : 'text-stone-300 hover:text-stone-100'
+              }`}
+            >
+              {t('createTaskModal.writeTab')}
+            </button>
+            <button
+              type="button"
+              aria-pressed={descTab === 'preview'}
+              onClick={() => setDescTab('preview')}
+              className={`rounded-md px-2.5 py-1 font-medium transition ${
+                descTab === 'preview'
+                  ? 'bg-amber-600 text-stone-950'
+                  : 'text-stone-300 hover:text-stone-100'
+              }`}
+            >
+              {t('createTaskModal.previewTab')}
+            </button>
+          </div>
+        </div>
+        {descTab === 'write' ? (
+          <textarea
+            id="create-desc"
+            name="description"
+            rows={4}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
+          />
+        ) : (
+          <MarkdownDescription
+            content={description}
+            mode="markdown"
+            emptyText={t('createTaskModal.emptyPreview')}
+          />
+        )}
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
