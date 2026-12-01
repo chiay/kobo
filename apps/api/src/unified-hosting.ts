@@ -28,7 +28,7 @@ export function configureUnifiedHosting(
         next(err);
       }
     };
-    expressApp.post('/mcp', express.json(), mcpRoute);
+    expressApp.post('/mcp', express.json({ limit: '1mb' }), mcpRoute);
     expressApp.get('/mcp', mcpRoute);
     expressApp.delete('/mcp', mcpRoute);
   }

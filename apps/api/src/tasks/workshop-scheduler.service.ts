@@ -2,6 +2,7 @@ import { Inject, Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import type { UnblockedTaskSummary } from '@kobo/shared';
 import { CLOCK_TOKEN, type Clock } from '../clock';
 import { ArtisansService } from '../artisans/artisans.service';
 import { TaskModel, type TaskDocument } from './task.schema';
@@ -51,6 +52,11 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
   }
 
   async promoteReadyTasks(candidateIds?: string[]): Promise<number> {
+    const promoted = await this.promoteReadyTasksDetailed(candidateIds);
+    return promoted.length;
+  }
+
+  async promoteReadyTasksDetailed(candidateIds?: string[]): Promise<UnblockedTaskSummary[]> {
     const now = this.clock.now();
     const filter: Record<string, unknown> = {
       status: 'pending',
@@ -61,7 +67,7 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
     }
 
     const pendingTasks = await this.taskModel.find(filter).exec();
-    let promoted = 0;
+    const promoted: UnblockedTaskSummary[] = [];
 
     for (const task of pendingTasks) {
       const satisfied = await this.areDependenciesSatisfied(task.blockedBy);
@@ -74,7 +80,11 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
       );
       if (!updated) continue;
 
-      promoted++;
+      promoted.push({
+        id: updated._id.toString(),
+        title: updated.title,
+        status: 'ready' as const,
+      });
       await this.activityModel.create({
         taskId: updated._id.toString(),
         actorType: 'system',

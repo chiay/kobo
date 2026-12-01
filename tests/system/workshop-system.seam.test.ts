@@ -13,7 +13,12 @@ import type { Connection } from 'mongoose';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { createKoboMcpServer, createKoboMcpHttpApp, KoboApiClient } from '@kobo/mcp';
+import {
+  createKoboMcpServer,
+  createKoboMcpHttpApp,
+  isAllowedMcpOrigin,
+  KoboApiClient,
+} from '@kobo/mcp';
 import { KOBO_SCHEMA_VERSION } from '@kobo/shared';
 import { AppModule, CLOCK_TOKEN, type Clock } from '../../apps/api/src/app.module';
 import { configureUnifiedHosting } from '../../apps/api/src/unified-hosting';
@@ -1343,6 +1348,539 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
         } else {
           process.env.KOBO_ADMIN_TOKEN = prevAdminToken;
         }
+      }
+    });
+  });
+
+  describe('Slice 04: Full MCP Parity, Unblocked Tasks, Annotations & Origin Hardening', () => {
+    it('exposes all 18 tools with annotations, kobo://meta version, and slug-scoped project resources', async () => {
+      const toolsResult = await mcpClient.listTools();
+      const toolMap = new Map(toolsResult.tools.map((t) => [t.name, t]));
+
+      expect(toolsResult.tools).toHaveLength(18);
+      expect([...toolMap.keys()].sort()).toEqual([
+        'assign_task',
+        'cancel_task',
+        'claim_next_task',
+        'claim_task',
+        'complete_task',
+        'create_project',
+        'create_task',
+        'fail_task',
+        'get_task',
+        'heartbeat_artisan',
+        'list_tasks',
+        'post_task_status',
+        'release_task',
+        'request_review',
+        'requeue_task',
+        'resolve_review',
+        'update_task',
+        'upsert_artisan_profile',
+      ]);
+
+      expect(toolMap.get('get_task')?.annotations).toMatchObject({
+        readOnlyHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      });
+      expect(toolMap.get('list_tasks')?.annotations).toMatchObject({
+        readOnlyHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      });
+      expect(toolMap.get('fail_task')?.annotations).toMatchObject({
+        destructiveHint: true,
+        openWorldHint: false,
+      });
+      expect(toolMap.get('cancel_task')?.annotations).toMatchObject({
+        destructiveHint: true,
+        openWorldHint: false,
+      });
+      expect(toolMap.get('upsert_artisan_profile')?.annotations).toMatchObject({
+        idempotentHint: true,
+        openWorldHint: false,
+      });
+      expect(toolMap.get('heartbeat_artisan')?.annotations).toMatchObject({
+        idempotentHint: true,
+        openWorldHint: false,
+      });
+
+      const metaRes = await mcpClient.readResource({ uri: 'kobo://meta' });
+      const meta = JSON.parse(metaRes.contents[0]?.text ?? '{}') as {
+        version: string;
+        schemaVersion: string;
+      };
+      expect(meta.version).toBe('0.2.0-alpha');
+      expect(meta.schemaVersion).toBe(KOBO_SCHEMA_VERSION);
+
+      // Slug-based project resources and listResources discovery
+      const proj = parseToolJson<{ id: string; slug: string }>(
+        (await mcpClient.callTool({
+          name: 'create_project',
+          arguments: {
+            slug: 'slug-resource-proj',
+            name: 'Slug Resource Project',
+            description: 'Verify slug URIs and listResources',
+          },
+        })) as never,
+      );
+      expect(proj.slug).toBe('slug-resource-proj');
+
+      const readyTask = parseToolJson<{ id: string }>(
+        (await mcpClient.callTool({
+          name: 'create_task',
+          arguments: { projectId: proj.slug, title: 'Slug Ready Task' },
+        })) as never,
+      );
+      const activeTask = parseToolJson<{ id: string }>(
+        (await mcpClient.callTool({
+          name: 'create_task',
+          arguments: { projectId: proj.slug, title: 'Slug Active Task' },
+        })) as never,
+      );
+      await mcpClient.callTool({
+        name: 'claim_task',
+        arguments: { taskId: activeTask.id, artisanId: 'artisan-be' },
+      });
+
+      const slugReadyRes = await mcpClient.readResource({
+        uri: 'kobo://projects/slug-resource-proj/tasks/ready',
+      });
+      const slugReadyTasks = JSON.parse(slugReadyRes.contents[0]?.text ?? '[]') as Array<{
+        id: string;
+        title: string;
+      }>;
+      expect(slugReadyTasks.map((t) => t.id)).toEqual([readyTask.id]);
+
+      const slugAllRes = await mcpClient.readResource({
+        uri: 'kobo://projects/slug-resource-proj/tasks',
+      });
+      const slugAllTasks = JSON.parse(slugAllRes.contents[0]?.text ?? '[]') as Array<{
+        id: string;
+      }>;
+      expect(slugAllTasks.map((t) => t.id).sort()).toEqual([activeTask.id, readyTask.id].sort());
+
+      const listedResources = await mcpClient.listResources();
+      const resourceUris = listedResources.resources.map((r) => r.uri);
+      expect(resourceUris).toContain('kobo://projects');
+      expect(resourceUris).toContain('kobo://tasks/ready');
+      expect(resourceUris).toContain('kobo://artisans');
+      expect(resourceUris).toContain('kobo://meta');
+      expect(resourceUris).toContain('kobo://projects/slug-resource-proj/tasks/ready');
+      expect(resourceUris).toContain('kobo://projects/slug-resource-proj/tasks');
+    });
+
+    it('returns unblockedTasks from complete_task and resolve_review and supports fail_task, release_task, heartbeat_artisan, assign_task, cancel_task, requeue_task', async () => {
+      const proj = parseToolJson<{ id: string; slug: string }>(
+        (await mcpClient.callTool({
+          name: 'create_project',
+          arguments: {
+            slug: 'slice04-lifecycle-proj',
+            name: 'Slice 04 Lifecycle Project',
+            description: 'Testing all lifecycle tools and unblockedTasks',
+          },
+        })) as never,
+      );
+
+      // 1. complete_task returns unblockedTasks when downstream dependent promotes to ready
+      const blocker = parseToolJson<{ id: string }>(
+        (await mcpClient.callTool({
+          name: 'create_task',
+          arguments: { projectId: proj.id, title: 'Direct Blocker Task' },
+        })) as never,
+      );
+      const downstream = parseToolJson<{ id: string; title: string }>(
+        (await mcpClient.callTool({
+          name: 'create_task',
+          arguments: {
+            projectId: proj.id,
+            title: 'Unblocked After Complete',
+            blockedBy: [blocker.id],
+          },
+        })) as never,
+      );
+
+      await mcpClient.callTool({
+        name: 'claim_task',
+        arguments: { taskId: blocker.id, artisanId: 'artisan-be' },
+      });
+      const directCompleteRes = await mcpClient.callTool({
+        name: 'complete_task',
+        arguments: {
+          taskId: blocker.id,
+          summary: 'Direct blocker finished',
+          actorId: 'artisan-be',
+        },
+      });
+      expect(directCompleteRes.isError).toBeFalsy();
+      const directCompleted = parseToolJson<{
+        status: string;
+        unblockedTasks: Array<{ id: string; title: string; status: string }>;
+      }>(directCompleteRes as never);
+      expect(directCompleted.status).toBe('completed');
+      expect(directCompleted.unblockedTasks).toEqual([
+        { id: downstream.id, title: 'Unblocked After Complete', status: 'ready' },
+      ]);
+
+      // 2. assign_task + release_task + fail_task + requeue_task + cancel_task
+      const assigned = parseToolJson<{ id: string; status: string; assigneeId: string | null }>(
+        (await mcpClient.callTool({
+          name: 'assign_task',
+          arguments: { taskId: downstream.id, assigneeId: 'artisan-alpha' },
+        })) as never,
+      );
+      expect(assigned.status).toBe('in_progress');
+      expect(assigned.assigneeId).toBe('artisan-alpha');
+
+      const releasedRes = await mcpClient.callTool({
+        name: 'release_task',
+        arguments: {
+          taskId: downstream.id,
+          note: 'Releasing for another artisan',
+          actorId: 'artisan-alpha',
+        },
+      });
+      expect(releasedRes.isError).toBeFalsy();
+      const released = parseToolJson<{ status: string; assigneeId: string | null }>(
+        releasedRes as never,
+      );
+      expect(released.status).toBe('ready');
+      expect(released.assigneeId).toBeNull();
+
+      await mcpClient.callTool({
+        name: 'claim_task',
+        arguments: { taskId: downstream.id, artisanId: 'artisan-be' },
+      });
+      const failedRes = await mcpClient.callTool({
+        name: 'fail_task',
+        arguments: {
+          taskId: downstream.id,
+          reason: 'Simulated build error',
+          actorId: 'artisan-be',
+        },
+      });
+      expect(failedRes.isError).toBeFalsy();
+      const failed = parseToolJson<{ status: string; failureReason: string | null }>(
+        failedRes as never,
+      );
+      expect(failed.status).toBe('failed');
+      expect(failed.failureReason).toBe('Simulated build error');
+
+      const requeuedRes = await mcpClient.callTool({
+        name: 'requeue_task',
+        arguments: { taskId: downstream.id },
+      });
+      expect(requeuedRes.isError).toBeFalsy();
+      expect(parseToolJson<{ status: string }>(requeuedRes as never).status).toBe('ready');
+
+      const cancelledRes = await mcpClient.callTool({
+        name: 'cancel_task',
+        arguments: { taskId: downstream.id },
+      });
+      expect(cancelledRes.isError).toBeFalsy();
+      expect(parseToolJson<{ status: string }>(cancelledRes as never).status).toBe('cancelled');
+
+      const requeuedFromCancel = await mcpClient.callTool({
+        name: 'requeue_task',
+        arguments: { taskId: downstream.id },
+      });
+      expect(requeuedFromCancel.isError).toBeFalsy();
+      expect(parseToolJson<{ status: string }>(requeuedFromCancel as never).status).toBe('ready');
+
+      // 3. resolve_review (request_changes + approve returning unblockedTasks)
+      const gatedTask = parseToolJson<{ id: string }>(
+        (await mcpClient.callTool({
+          name: 'create_task',
+          arguments: {
+            projectId: proj.id,
+            title: 'Gated Review Task',
+            requireReview: true,
+          },
+        })) as never,
+      );
+      const gatedDep = parseToolJson<{ id: string }>(
+        (await mcpClient.callTool({
+          name: 'create_task',
+          arguments: {
+            projectId: proj.id,
+            title: 'Unblocked After Review',
+            blockedBy: [gatedTask.id],
+          },
+        })) as never,
+      );
+
+      await mcpClient.callTool({
+        name: 'claim_task',
+        arguments: { taskId: gatedTask.id, artisanId: 'artisan-be' },
+      });
+      const intercepted = parseToolJson<{
+        status: string;
+        unblockedTasks: Array<unknown>;
+      }>(
+        (await mcpClient.callTool({
+          name: 'complete_task',
+          arguments: {
+            taskId: gatedTask.id,
+            summary: 'Ready for review',
+            actorId: 'artisan-be',
+          },
+        })) as never,
+      );
+      expect(intercepted.status).toBe('awaiting_review');
+      expect(intercepted.unblockedTasks).toEqual([]);
+
+      const reqChangesRes = await mcpClient.callTool({
+        name: 'resolve_review',
+        arguments: {
+          taskId: gatedTask.id,
+          decision: 'request_changes',
+          message: 'Please add edge case check',
+          foremanId: 'foreman',
+        },
+      });
+      expect(reqChangesRes.isError).toBeFalsy();
+      expect(parseToolJson<{ status: string }>(reqChangesRes as never).status).toBe('in_progress');
+
+      await mcpClient.callTool({
+        name: 'request_review',
+        arguments: {
+          taskId: gatedTask.id,
+          message: 'Edge case added, ready to approve',
+          actorId: 'artisan-be',
+        },
+      });
+      const approveRes = await mcpClient.callTool({
+        name: 'resolve_review',
+        arguments: {
+          taskId: gatedTask.id,
+          decision: 'approve',
+          message: 'Looks good',
+          foremanId: 'foreman',
+        },
+      });
+      expect(approveRes.isError).toBeFalsy();
+      const approved = parseToolJson<{
+        status: string;
+        unblockedTasks: Array<{ id: string; title: string; status: string }>;
+      }>(approveRes as never);
+      expect(approved.status).toBe('completed');
+      expect(approved.unblockedTasks).toEqual([
+        { id: gatedDep.id, title: 'Unblocked After Review', status: 'ready' },
+      ]);
+
+      // 4. heartbeat_artisan brings an offline artisan back to idle
+      clock.advanceMs(65_000);
+      const hbRes = await mcpClient.callTool({
+        name: 'heartbeat_artisan',
+        arguments: { artisanId: 'artisan-be' },
+      });
+      expect(hbRes.isError).toBeFalsy();
+      const hbArtisan = parseToolJson<{ handle: string; presenceStatus: string }>(hbRes as never);
+      expect(hbArtisan.handle).toBe('artisan-be');
+      expect(hbArtisan.presenceStatus).toBe('idle');
+    });
+
+    it('enforces Foreman auth on admin MCP tools and forwards X-Kobo-Admin-Token over MCP HTTP', async () => {
+      const artisanRes = await axios.post(`${apiUrl}/artisans/register`, {
+        handle: 'auth-test-smith',
+        name: 'Auth Test Smith',
+        capabilities: ['typescript'],
+      });
+      const artisanId = artisanRes.data.id as string;
+      const keyRes = await axios.post(`${apiUrl}/artisans/${artisanId}/api-key`);
+      const apiKey = keyRes.data.apiKey as string;
+
+      const prevRequireAuth = process.env.KOBO_REQUIRE_AUTH;
+      const prevAdminToken = process.env.KOBO_ADMIN_TOKEN;
+      process.env.KOBO_REQUIRE_AUTH = 'true';
+      process.env.KOBO_ADMIN_TOKEN = 'foreman-slice04-token';
+
+      try {
+        // Artisan Bearer token via Streamable HTTP MCP is rejected (403) on Foreman-only tools
+        const artisanTransport = new StreamableHTTPClientTransport(new URL(httpMcpUrl), {
+          requestInit: { headers: { Authorization: `Bearer ${apiKey}` } },
+        });
+        const artisanHttpClient = new Client({ name: 'artisan-auth-client', version: '1.0.0' });
+        await artisanHttpClient.connect(artisanTransport);
+        try {
+          const deniedProj = await artisanHttpClient.callTool({
+            name: 'create_project',
+            arguments: { slug: 'denied-proj', name: 'Denied Project' },
+          });
+          expect(deniedProj.isError).toBe(true);
+          expect((deniedProj.content[0] as { text?: string })?.text).toMatch(/403/);
+        } finally {
+          await artisanHttpClient.close();
+        }
+
+        // Foreman X-Kobo-Admin-Token forwarded through MCP HTTP succeeds on Foreman-only tools
+        const foremanTransport = new StreamableHTTPClientTransport(new URL(httpMcpUrl), {
+          requestInit: { headers: { 'X-Kobo-Admin-Token': 'foreman-slice04-token' } },
+        });
+        const foremanHttpClient = new Client({ name: 'foreman-auth-client', version: '1.0.0' });
+        await foremanHttpClient.connect(foremanTransport);
+        try {
+          const createdProj = await foremanHttpClient.callTool({
+            name: 'create_project',
+            arguments: { slug: 'foreman-authed-proj', name: 'Foreman Authed Project' },
+          });
+          expect(createdProj.isError).toBeFalsy();
+          const proj = parseToolJson<{ id: string }>(createdProj as never);
+
+          const task = parseToolJson<{ id: string }>(
+            (await foremanHttpClient.callTool({
+              name: 'create_task',
+              arguments: { projectId: proj.id, title: 'Foreman Authed Task', requireReview: true },
+            })) as never,
+          );
+
+          const assigned = await foremanHttpClient.callTool({
+            name: 'assign_task',
+            arguments: { taskId: task.id, assigneeId: 'auth-test-smith' },
+          });
+          expect(assigned.isError).toBeFalsy();
+
+          await foremanHttpClient.callTool({
+            name: 'request_review',
+            arguments: {
+              taskId: task.id,
+              message: 'Ready for foreman auth review',
+              actorId: 'auth-test-smith',
+            },
+          });
+
+          const resolved = await foremanHttpClient.callTool({
+            name: 'resolve_review',
+            arguments: { taskId: task.id, decision: 'approve', foremanId: 'foreman' },
+          });
+          expect(resolved.isError).toBeFalsy();
+
+          const cancellable = parseToolJson<{ id: string }>(
+            (await foremanHttpClient.callTool({
+              name: 'create_task',
+              arguments: { projectId: proj.id, title: 'Foreman Cancel Requeue Task' },
+            })) as never,
+          );
+          const cancelled = await foremanHttpClient.callTool({
+            name: 'cancel_task',
+            arguments: { taskId: cancellable.id },
+          });
+          expect(cancelled.isError).toBeFalsy();
+          const requeued = await foremanHttpClient.callTool({
+            name: 'requeue_task',
+            arguments: { taskId: cancellable.id },
+          });
+          expect(requeued.isError).toBeFalsy();
+        } finally {
+          await foremanHttpClient.close();
+        }
+      } finally {
+        if (prevRequireAuth === undefined) {
+          delete process.env.KOBO_REQUIRE_AUTH;
+        } else {
+          process.env.KOBO_REQUIRE_AUTH = prevRequireAuth;
+        }
+        if (prevAdminToken === undefined) {
+          delete process.env.KOBO_ADMIN_TOKEN;
+        } else {
+          process.env.KOBO_ADMIN_TOKEN = prevAdminToken;
+        }
+      }
+    });
+
+    it('validates Streamable HTTP /mcp Origin headers and retries transient heartbeat network errors', async () => {
+      // Unit-level Origin helper assertions
+      expect(isAllowedMcpOrigin(undefined)).toBe(true);
+      expect(isAllowedMcpOrigin('http://localhost:5173')).toBe(true);
+      expect(isAllowedMcpOrigin('http://127.0.0.1:3000')).toBe(true);
+      expect(isAllowedMcpOrigin('http://[::1]:5173')).toBe(true);
+      expect(isAllowedMcpOrigin('https://evil.example')).toBe(false);
+      expect(isAllowedMcpOrigin('not-a-valid-url')).toBe(false);
+
+      // Disallowed cross-origin rejected with 403
+      const forbiddenRes = await fetch(httpMcpUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          Origin: 'https://evil.example',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+      });
+      expect(forbiddenRes.status).toBe(403);
+
+      // Loopback Origin allowed through Streamable HTTP MCP transport
+      const loopbackTransport = new StreamableHTTPClientTransport(new URL(httpMcpUrl), {
+        requestInit: { headers: { Origin: 'http://localhost:5173' } },
+      });
+      const loopbackClient = new Client({ name: 'loopback-origin-client', version: '1.0.0' });
+      await loopbackClient.connect(loopbackTransport);
+      try {
+        const listed = await loopbackClient.listTools();
+        expect(listed.tools).toHaveLength(18);
+      } finally {
+        await loopbackClient.close();
+      }
+
+      // Missing Origin also allowed
+      const noOriginTransport = new StreamableHTTPClientTransport(new URL(httpMcpUrl));
+      const noOriginClient = new Client({ name: 'no-origin-client', version: '1.0.0' });
+      await noOriginClient.connect(noOriginTransport);
+      try {
+        const listed = await noOriginClient.listTools();
+        expect(listed.tools).toHaveLength(18);
+      } finally {
+        await noOriginClient.close();
+      }
+
+      // KoboApiClient retries POST /artisans/:id/heartbeat on transient socket drop
+      let heartbeatAttempts = 0;
+      const hbServer = http.createServer((req, res) => {
+        if (req.url === '/artisans/artisan-retry/heartbeat' && req.method === 'POST') {
+          heartbeatAttempts += 1;
+          if (heartbeatAttempts === 1) {
+            req.socket.destroy();
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              id: 'artisan-retry',
+              handle: 'artisan-retry',
+              name: 'Retry Smith',
+              capabilities: [],
+              presenceStatus: 'idle',
+              currentTaskId: null,
+              lastSeenAt: new Date().toISOString(),
+              spriteConfig: {
+                archetype: 'blacksmith',
+                primaryColor: '#c2410c',
+                accentColor: '#fbbf24',
+              },
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            }),
+          );
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      await new Promise<void>((resolve) => hbServer.listen(0, '127.0.0.1', () => resolve()));
+      const hbPort = (hbServer.address() as AddressInfo).port;
+      const retryClient = new KoboApiClient({
+        apiUrl: `http://127.0.0.1:${hbPort}`,
+        getRetries: 2,
+        getRetryBaseDelayMs: 10,
+      });
+
+      try {
+        const artisan = await retryClient.heartbeatArtisan('artisan-retry');
+        expect(artisan.presenceStatus).toBe('idle');
+        expect(heartbeatAttempts).toBe(2);
+      } finally {
+        await new Promise<void>((resolve) => hbServer.close(() => resolve()));
       }
     });
   });

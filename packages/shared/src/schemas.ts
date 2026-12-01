@@ -185,13 +185,38 @@ export type GetTaskQuery = z.input<typeof GetTaskQuerySchema>;
 export type ResolveReviewInput = z.input<typeof ResolveReviewSchema>;
 
 function computeSchemaFingerprint(): string {
+  const schemas = {
+    createProject: CreateProjectSchema,
+    updateProject: UpdateProjectSchema,
+    webhookSubscriptionInput: WebhookSubscriptionInputSchema,
+    registerArtisan: RegisterArtisanSchema,
+    updateArtisan: UpdateArtisanSchema,
+    spriteConfig: SpriteConfigSchema,
+    taskResult: TaskResultSchema,
+    createTask: CreateTaskSchema,
+    updateTask: UpdateTaskSchema,
+    listTasksQuery: ListTasksQuerySchema,
+    getTaskQuery: GetTaskQuerySchema,
+    claimNextTask: ClaimNextTaskSchema,
+    claimTask: ClaimTaskSchema,
+    assignTask: AssignTaskSchema,
+    postTaskStatus: PostTaskStatusSchema,
+    requestReview: RequestReviewSchema,
+    resolveReview: ResolveReviewSchema,
+    completeTask: CompleteTaskSchema,
+    failTask: FailTaskSchema,
+    releaseTask: ReleaseTaskSchema,
+  };
+
+  const jsonSchemas = Object.fromEntries(
+    Object.entries(schemas).map(([name, schema]) => [
+      name,
+      z.toJSONSchema(schema, { unrepresentable: 'any' }),
+    ]),
+  );
+
   const descriptor = JSON.stringify({
-    createTask: Object.keys(CreateTaskSchema.shape),
-    updateTask: Object.keys(UpdateTaskSchema.shape),
-    listTasks: Object.keys(ListTasksQuerySchema.shape),
-    getTask: Object.keys(GetTaskQuerySchema.shape),
-    spriteConfig: Object.keys(SpriteConfigSchema.shape),
-    registerArtisan: Object.keys(RegisterArtisanSchema.shape),
+    schemas: jsonSchemas,
     taskStatuses: TASK_STATUSES,
     spriteArchetypes: SPRITE_ARCHETYPES,
     skinTones: SKIN_TONES,

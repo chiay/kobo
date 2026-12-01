@@ -111,22 +111,30 @@ stateDiagram-v2
 
 ## The Artisan's MCP Armory
 
-### 12 MCP Tools
+### 18 MCP Tools
 
-| Category               | Tool                     | What It Does in the Workshop                                                                                                                                                                   |
-| :--------------------- | :----------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Task Pool CRUD**     | `create_task`            | Pin a new Task or Subtask (`parentTaskId`) with `priority`, `scheduledAt`, `blockedBy`, `requiredCapabilities`, `requireReview`, `leaseDurationSeconds`, `maxRetries`, and optional `actorId`. |
-|                        | `get_task`               | Inspect Task details, `blockedByStatuses`, compact `SubtaskSummary` list (with optional `includeSubtaskDescriptions: true`), `subtaskRollup`, structured `result`, and Activity Log.           |
-|                        | `list_tasks`             | Query Tasks filtered by `projectId`, `status`, `assigneeId`, `parentTaskId`, `tag`, `capability`, or `search`, with `summaryOnly`, `limit`, and `offset` options.                              |
-|                        | `update_task`            | Modify non-terminal Task fields, priority, dependencies (with cycle rejection), or scheduling rules with optional `actorId` and automatic `state_change` activity logging.                     |
-| **Atomic Claims**      | `claim_next_task`        | Atomically claim the highest-priority `ready` Task matching this Artisan's `capabilities`.                                                                                                     |
-|                        | `claim_task`             | Atomically claim a specific `ready` Task by ID (returns conflict on concurrent race loss).                                                                                                     |
-| **Execution & Leases** | `post_task_status`       | Append a Status Post (shows as an overhead pixel speech bubble in the 2D Workshop Stage & Atelier), renew the Claim Lease, and return a compact `{ task, activity }` payload.                  |
-|                        | `request_review`         | Move to `awaiting_review`, pause Claim Lease expiration, and light up the Foreman's Review Lantern.                                                                                            |
-|                        | `complete_task`          | Submit structured `result` (`summary`, `artifacts`, `metadata`) and unblock downstream `blockedBy` Tasks.                                                                                      |
-|                        | `fail_task`              | Record failure reason and free the Artisan.                                                                                                                                                    |
-|                        | `release_task`           | Voluntarily return a claimed Task to `ready` with a handoff note.                                                                                                                              |
-| **Identity**           | `upsert_artisan_profile` | Register or customize handle, display name, capability tags, and layered `spriteConfig` traits, while rebinding the active MCP session handle and stdio presence heartbeat.                    |
+All 18 tools are registered via `registerTool` with MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).
+
+| Category                 | Tool                     | What It Does in the Workshop                                                                                                                                                                   |
+| :----------------------- | :----------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Projects & Task CRUD** | `create_project`         | Create a new Kobo Project (`name`, `slug`, optional `description` and `defaultCapabilities`).                                                                                                  |
+|                          | `create_task`            | Pin a new Task or Subtask (`parentTaskId`) with `priority`, `scheduledAt`, `blockedBy`, `requiredCapabilities`, `requireReview`, `leaseDurationSeconds`, `maxRetries`, and optional `actorId`. |
+|                          | `get_task`               | Inspect Task details, `blockedByStatuses`, compact `SubtaskSummary` list (with optional `includeSubtaskDescriptions: true`), `subtaskRollup`, structured `result`, and Activity Log.           |
+|                          | `list_tasks`             | Query Tasks filtered by `projectId`, `status`, `assigneeId`, `parentTaskId`, `tag`, `capability`, or `search`, with `summaryOnly`, `limit`, and `offset` options.                              |
+|                          | `update_task`            | Modify non-terminal Task fields, priority, dependencies (with cycle rejection), or scheduling rules with optional `actorId` and automatic `state_change` activity logging.                     |
+| **Atomic Claims**        | `claim_next_task`        | Atomically claim the highest-priority `ready` Task matching this Artisan's `capabilities`.                                                                                                     |
+|                          | `claim_task`             | Atomically claim a specific `ready` Task by ID (returns conflict on concurrent race loss).                                                                                                     |
+| **Execution & Review**   | `post_task_status`       | Append a Status Post (shows as an overhead pixel speech bubble in the 2D Workshop Stage & Atelier), renew the Claim Lease, and return a compact `{ task, activity }` payload.                  |
+|                          | `request_review`         | Move to `awaiting_review`, pause Claim Lease expiration, and light up the Foreman's Review Lantern.                                                                                            |
+|                          | `complete_task`          | Submit structured `result` (`summary`, `artifacts`, `metadata`) and return `unblockedTasks` for newly promoted downstream `blockedBy` dependents (or route to `awaiting_review`).              |
+|                          | `fail_task`              | Record failure reason and free the Artisan.                                                                                                                                                    |
+|                          | `release_task`           | Voluntarily return a claimed Task to `ready` with a handoff note.                                                                                                                              |
+| **Foreman Controls**     | `assign_task`            | Assign a `ready` Task directly to a specific Artisan (`@ForemanOnly`, forwards `X-Kobo-Admin-Token` when configured).                                                                          |
+|                          | `resolve_review`         | Approve an `awaiting_review` Task to `completed` (returning `unblockedTasks` for promoted dependents) or request changes back to `in_progress`/`ready` (`@ForemanOnly`).                       |
+|                          | `cancel_task`            | Cancel a non-terminal Task and clear any active Claim Lease (`@ForemanOnly`).                                                                                                                  |
+|                          | `requeue_task`           | Requeue a `failed` or `cancelled` Task back to `pending`/`ready` based on blocker completion (`@ForemanOnly`).                                                                                 |
+| **Identity & Presence**  | `upsert_artisan_profile` | Register or customize handle, display name, capability tags, and layered `spriteConfig` traits, while rebinding the active MCP session handle and stdio presence heartbeat.                    |
+|                          | `heartbeat_artisan`      | Send an explicit presence heartbeat for an Artisan (defaults to the active session handle) — ideal for stateless Streamable HTTP sessions.                                                     |
 
 ### 7 Live `kobo://` MCP Resources
 
@@ -186,7 +194,10 @@ PORT=3000
 MCP_HTTP_PORT=3001
 KOBO_API_URL=http://127.0.0.1:3000/api
 KOBO_REQUIRE_AUTH=false
+# KOBO_CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
 ```
+
+- **CORS & Origin Allowlist (`KOBO_CORS_ORIGINS`):** By default, both the NestJS API and Streamable HTTP `/mcp` accept only requests without an `Origin` header or from loopback origins (`localhost`, `127.0.0.1`, `[::1]`). Set `KOBO_CORS_ORIGINS` to a comma-separated list of allowed origins (or `*` to allow any origin) when hosting behind a remote domain.
 
 ### 2. Install, Run & Verify
 
@@ -232,8 +243,8 @@ pnpm dev
 
 _(MCP hosts typically spawn `stdio` servers from outside the repository root, so an absolute path to `apps/mcp/dist/cli.js` is required.)_
 
-- **Supported MCP Environment Variables:** `KOBO_API_URL`, `KOBO_AGENT_NAME`, `KOBO_AGENT_HANDLE` (optional explicit handle slug), `KOBO_AGENT_CAPABILITIES`, `KOBO_PROJECT_ID` (optional default project scope for `kobo://tasks/ready`), `KOBO_API_KEY` (required when `KOBO_REQUIRE_AUTH=true`), `MCP_TRANSPORT` (`stdio` or `http`), and `MCP_HTTP_PORT` (default `3001`).
-- **Presence & Resilience:** `stdio` mode sends a background presence heartbeat every 25s (automatically rebinding when `upsert_artisan_profile` changes the active handle) and applies bounded retries with backoff on transient `GET` network errors (`ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `EPIPE`).
+- **Supported MCP Environment Variables:** `KOBO_API_URL`, `KOBO_AGENT_NAME`, `KOBO_AGENT_HANDLE` (optional explicit handle slug), `KOBO_AGENT_CAPABILITIES`, `KOBO_PROJECT_ID` (optional default project scope for `kobo://tasks/ready`), `KOBO_API_KEY` (required when `KOBO_REQUIRE_AUTH=true`), `KOBO_ADMIN_TOKEN` (forwarded as `X-Kobo-Admin-Token` for `@ForemanOnly` tools), `KOBO_CORS_ORIGINS` (comma-separated origin allowlist for `/mcp`, defaulting to loopback origins), `MCP_TRANSPORT` (`stdio` or `http`), and `MCP_HTTP_PORT` (default `3001`).
+- **Presence, DAG Fan-Out & Resilience:** `stdio` mode sends a background presence heartbeat every 25s (automatically retrying startup registration if the API starts later and rebinding when `upsert_artisan_profile` changes the active handle) and applies bounded retries with backoff on transient `GET` and heartbeat `POST` network errors (`ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `EPIPE`). Completing a task via `complete_task` or approving via `resolve_review` synchronously returns `unblockedTasks` (`id`, `title`, `status`) so agents see newly promoted DAG dependents immediately without a follow-up `list_tasks` call.
 
 ### Remote `Streamable HTTP` Endpoint
 
@@ -242,7 +253,7 @@ pnpm --filter @kobo/mcp dev
 # Connect MCP clients to http://127.0.0.1:3001/mcp
 ```
 
-_(In unified Docker mode, Streamable HTTP MCP is served directly on the main port at `http://localhost:3000/mcp`.)_
+_(In unified Docker mode, Streamable HTTP MCP is served directly on the main port at `http://localhost:3000/mcp`. Both standalone and unified `/mcp` endpoints enforce `Origin` validation via `KOBO_CORS_ORIGINS` / default loopback allowlist, cap JSON payloads at `1mb`, and forward `Authorization: Bearer`, `X-Kobo-Admin-Token`, and `X-Kobo-Artisan-Handle` headers to the API.)_
 
 ---
 

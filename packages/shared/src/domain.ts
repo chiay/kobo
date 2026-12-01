@@ -268,6 +268,16 @@ export interface PostTaskStatusResponse {
   activity: TaskActivity;
 }
 
+export interface UnblockedTaskSummary {
+  id: string;
+  title: string;
+  status: TaskStatus;
+}
+
+export interface TaskCompletionResult extends Task {
+  unblockedTasks?: UnblockedTaskSummary[];
+}
+
 export interface TaskDetail extends Task {
   blockedByStatuses: BlockedBySummary[];
   subtasks: SubtaskSummary[];

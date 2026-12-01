@@ -8,7 +8,9 @@ import type {
   PostTaskStatusResponse,
   Project,
   RegisterArtisanInput,
+  ResolveReviewInput,
   Task,
+  TaskCompletionResult,
   TaskDetail,
   TaskResult,
   TaskSummary,
@@ -35,6 +37,7 @@ export function stripTrailingSlashes(url: string): string {
 export interface KoboApiClientOptions {
   apiUrl: string;
   apiKey?: string;
+  adminToken?: string;
   agentHandle?: string;
   getRetries?: number;
   getRetryBaseDelayMs?: number;
@@ -49,6 +52,9 @@ export class KoboApiClient {
     const headers: Record<string, string> = {};
     if (options.apiKey) {
       headers.Authorization = `Bearer ${options.apiKey}`;
+    }
+    if (options.adminToken) {
+      headers['X-Kobo-Admin-Token'] = options.adminToken;
     }
     if (options.agentHandle) {
       headers['X-Kobo-Artisan-Handle'] = options.agentHandle;
@@ -70,9 +76,15 @@ export class KoboApiClient {
       const method = (config.method ?? 'get').toLowerCase();
       const code = error.code;
       const attempt = (config.__koboRetryCount ?? 0) + 1;
+      const isRetryableMethod =
+        method === 'get' ||
+        (method === 'post' &&
+          typeof config.url === 'string' &&
+          config.url.startsWith('/artisans/') &&
+          config.url.endsWith('/heartbeat'));
 
       if (
-        method !== 'get' ||
+        !isRetryableMethod ||
         !code ||
         !RETRYABLE_NETWORK_CODES.has(code) ||
         attempt > maxGetRetries
@@ -164,14 +176,22 @@ export class KoboApiClient {
     return data;
   }
 
+  async assignTask(taskId: string, assigneeId: string): Promise<Task> {
+    const { data } = await this.http.post<Task>(`/tasks/${encodeURIComponent(taskId)}/assign`, {
+      assigneeId,
+    });
+    return data;
+  }
+
   async postTaskStatus(
     taskId: string,
     message: string,
     actorId?: string,
+    actorType: 'artisan' | 'foreman' | 'system' = 'artisan',
   ): Promise<PostTaskStatusResponse> {
     const { data } = await this.http.post<PostTaskStatusResponse>(
       `/tasks/${encodeURIComponent(taskId)}/status`,
-      { message, actorId, actorType: 'artisan' },
+      { message, actorId, actorType },
     );
     return data;
   }
@@ -184,11 +204,26 @@ export class KoboApiClient {
     return data;
   }
 
-  async completeTask(taskId: string, result: TaskResult, actorId?: string): Promise<Task> {
-    const { data } = await this.http.post<Task>(`/tasks/${encodeURIComponent(taskId)}/complete`, {
-      result,
-      actorId,
-    });
+  async resolveReview(taskId: string, input: ResolveReviewInput): Promise<TaskCompletionResult> {
+    const { data } = await this.http.post<TaskCompletionResult>(
+      `/tasks/${encodeURIComponent(taskId)}/resolve-review`,
+      input,
+    );
+    return data;
+  }
+
+  async completeTask(
+    taskId: string,
+    result: TaskResult,
+    actorId?: string,
+  ): Promise<TaskCompletionResult> {
+    const { data } = await this.http.post<TaskCompletionResult>(
+      `/tasks/${encodeURIComponent(taskId)}/complete`,
+      {
+        result,
+        actorId,
+      },
+    );
     return data;
   }
 
@@ -205,6 +240,16 @@ export class KoboApiClient {
       note,
       actorId,
     });
+    return data;
+  }
+
+  async cancelTask(taskId: string): Promise<Task> {
+    const { data } = await this.http.post<Task>(`/tasks/${encodeURIComponent(taskId)}/cancel`);
+    return data;
+  }
+
+  async requeueTask(taskId: string): Promise<Task> {
+    const { data } = await this.http.post<Task>(`/tasks/${encodeURIComponent(taskId)}/requeue`);
     return data;
   }
 }
