@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import type { Model } from 'mongoose';
+import { Types, type Model } from 'mongoose';
 import { z } from 'zod';
 import {
   RegisterArtisanSchema,
@@ -73,14 +73,16 @@ export class ArtisansService {
   }
 
   async findByIdOrHandle(idOrHandle: string): Promise<ArtisanDocument | null> {
-    const byHandle = await this.artisanModel.findOne({ handle: idOrHandle }).exec();
+    if (typeof idOrHandle !== 'string' || !idOrHandle) return null;
+    const byHandle = await this.artisanModel.findOne({ handle: { $eq: idOrHandle } }).exec();
     if (byHandle) return byHandle;
-    return this.artisanModel.findById(idOrHandle).catch(() => null);
+    if (!Types.ObjectId.isValid(idOrHandle)) return null;
+    return this.artisanModel.findOne({ _id: { $eq: new Types.ObjectId(idOrHandle) } }).exec();
   }
 
   async findByApiKey(rawKey: string): Promise<ArtisanDocument | null> {
     const digest = hashApiKey(rawKey);
-    return this.artisanModel.findOne({ apiKeyHash: digest }).exec();
+    return this.artisanModel.findOne({ apiKeyHash: { $eq: digest } }).exec();
   }
 
   async registerOrUpsert(raw: RegisterArtisanInput): Promise<Artisan> {
@@ -100,7 +102,7 @@ export class ArtisansService {
     }
 
     const doc = await this.artisanModel.findOneAndUpdate(
-      { handle: data.handle },
+      { handle: { $eq: String(data.handle) } },
       {
         $set: update,
         $setOnInsert: {

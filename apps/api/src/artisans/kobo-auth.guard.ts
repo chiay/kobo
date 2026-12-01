@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   CanActivate,
   ExecutionContext,
@@ -22,6 +23,12 @@ export interface KoboAuthenticatedRequest extends Request {
   };
 }
 
+function safeTokenEquals(provided: string, expected: string): boolean {
+  const providedDigest = crypto.createHash('sha256').update(provided).digest();
+  const expectedDigest = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(providedDigest, expectedDigest);
+}
+
 @Injectable()
 export class KoboAuthGuard implements CanActivate {
   constructor(
@@ -44,8 +51,10 @@ export class KoboAuthGuard implements CanActivate {
       : null;
     const adminHeader = req.header('x-kobo-admin-token')?.trim() || null;
     const handleHeader = req.header('x-kobo-artisan-handle')?.trim() || null;
-    const expectedAdminToken = process.env.KOBO_ADMIN_TOKEN || 'kobo-admin-dev';
     const requireAuth = process.env.KOBO_REQUIRE_AUTH === 'true';
+    const expectedAdminToken = requireAuth
+      ? process.env.KOBO_ADMIN_TOKEN?.trim() || null
+      : process.env.KOBO_ADMIN_TOKEN || 'kobo-admin-dev';
     const foremanOnly = this.reflector.getAllAndOverride<boolean>(FOREMAN_ONLY_KEY, [
       context.getHandler(),
       context.getClass(),
@@ -53,8 +62,9 @@ export class KoboAuthGuard implements CanActivate {
 
     // Check admin token first
     if (
-      (adminHeader && adminHeader === expectedAdminToken) ||
-      (bearer && !bearer.startsWith('kobo_') && bearer === expectedAdminToken)
+      expectedAdminToken !== null &&
+      ((adminHeader && safeTokenEquals(adminHeader, expectedAdminToken)) ||
+        (bearer && !bearer.startsWith('kobo_') && safeTokenEquals(bearer, expectedAdminToken)))
     ) {
       req.koboActor = { actorType: 'foreman', actorId: 'foreman' };
       return true;
