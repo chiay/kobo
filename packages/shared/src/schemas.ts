@@ -36,7 +36,7 @@ export const SpriteConfigSchema = z.object({
 });
 
 export const WebhookSubscriptionInputSchema = z.object({
-  url: z.string().url(),
+  url: z.url(),
   secret: z.string().min(4),
   events: z.array(WorkshopEventTypeSchema).min(1),
   enabled: z.boolean().default(true),
@@ -77,7 +77,7 @@ export const UpdateArtisanSchema = z.object({
 export const TaskResultSchema = z.object({
   summary: z.string().min(1).max(4000),
   artifacts: z.array(z.string()).optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const CreateTaskSchema = z.object({
@@ -89,7 +89,7 @@ export const CreateTaskSchema = z.object({
   tags: z.array(z.string().min(1)).default([]),
   requiredCapabilities: z.array(z.string().min(1)).default([]),
   blockedBy: z.array(z.string().min(1)).default([]),
-  scheduledAt: z.string().datetime({ offset: true }).nullable().optional(),
+  scheduledAt: z.iso.datetime({ offset: true }).nullable().optional(),
   requireReview: z.boolean().default(false),
   leaseDurationSeconds: z.number().int().min(10).max(86400).default(900),
   maxRetries: z.number().int().min(0).max(20).default(3),
@@ -104,7 +104,7 @@ export const UpdateTaskSchema = z.object({
   requiredCapabilities: z.array(z.string().min(1)).optional(),
   blockedBy: z.array(z.string().min(1)).optional(),
   parentTaskId: z.string().min(1).nullable().optional(),
-  scheduledAt: z.string().datetime({ offset: true }).nullable().optional(),
+  scheduledAt: z.iso.datetime({ offset: true }).nullable().optional(),
   requireReview: z.boolean().optional(),
   leaseDurationSeconds: z.number().int().min(10).max(86400).optional(),
   maxRetries: z.number().int().min(0).max(20).optional(),

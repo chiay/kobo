@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { BadRequestException, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
+import { z } from 'zod';
 import type {
   Project,
   CreateProjectInput,
@@ -93,7 +94,7 @@ export class ProjectsService implements OnModuleInit {
   async createProject(raw: CreateProjectInput): Promise<Project> {
     const parsed = CreateProjectSchema.safeParse(raw);
     if (!parsed.success) {
-      throw new BadRequestException(parsed.error.flatten());
+      throw new BadRequestException(z.flattenError(parsed.error));
     }
     const existing = await this.projectModel.findOne({ slug: parsed.data.slug }).exec();
     if (existing) {
@@ -111,7 +112,7 @@ export class ProjectsService implements OnModuleInit {
   async updateProject(idOrSlug: string, raw: UpdateProjectInput): Promise<Project> {
     const parsed = UpdateProjectSchema.safeParse(raw);
     if (!parsed.success) {
-      throw new BadRequestException(parsed.error.flatten());
+      throw new BadRequestException(z.flattenError(parsed.error));
     }
     const projectId = await this.resolveProjectId(idOrSlug);
     const doc = await this.projectModel.findById(projectId).exec();
@@ -130,7 +131,7 @@ export class ProjectsService implements OnModuleInit {
   ): Promise<WebhookSubscription> {
     const parsed = WebhookSubscriptionInputSchema.safeParse(raw);
     if (!parsed.success) {
-      throw new BadRequestException(parsed.error.flatten());
+      throw new BadRequestException(z.flattenError(parsed.error));
     }
     const projectId = await this.resolveProjectId(projectIdOrSlug);
     const doc = await this.projectModel.findById(projectId).exec();

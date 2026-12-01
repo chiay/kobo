@@ -8,6 +8,7 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import type { FilterQuery, Model } from 'mongoose';
+import { z } from 'zod';
 import {
   AssignTaskSchema,
   ClaimNextTaskSchema,
@@ -126,7 +127,7 @@ export class TasksService {
   ): Promise<Task> {
     const parsed = CreateTaskSchema.safeParse(raw);
     if (!parsed.success) {
-      throw new BadRequestException(parsed.error.flatten());
+      throw new BadRequestException(z.flattenError(parsed.error));
     }
     const data = parsed.data;
     const projectId = await this.projectsService.resolveProjectId(data.projectId);
@@ -192,7 +193,7 @@ export class TasksService {
     };
     const parsed = ListTasksQuerySchema.safeParse(normalizedQuery);
     if (!parsed.success) {
-      throw new BadRequestException(parsed.error.flatten());
+      throw new BadRequestException(z.flattenError(parsed.error));
     }
     const q = parsed.data;
     const filter: FilterQuery<TaskDocument> = {};
@@ -245,7 +246,7 @@ export class TasksService {
     };
     const parsedQuery = GetTaskQuerySchema.safeParse(normalizedQuery);
     if (!parsedQuery.success) {
-      throw new BadRequestException(parsedQuery.error.flatten());
+      throw new BadRequestException(z.flattenError(parsedQuery.error));
     }
     const includeSubtaskDescriptions = Boolean(parsedQuery.data.includeSubtaskDescriptions);
     const subtaskFields = includeSubtaskDescriptions
@@ -301,7 +302,7 @@ export class TasksService {
   ): Promise<Task> {
     const parsed = UpdateTaskSchema.safeParse(raw);
     if (!parsed.success) {
-      throw new BadRequestException(parsed.error.flatten());
+      throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.taskModel.findById(taskId).catch(() => null);
     if (!doc) {
@@ -423,7 +424,7 @@ export class TasksService {
   async claimTask(taskId: string, raw: unknown, fallbackActorId: string): Promise<Task> {
     const parsed = ClaimTaskSchema.safeParse(raw ?? {});
     if (!parsed.success) {
-      throw new BadRequestException(parsed.error.flatten());
+      throw new BadRequestException(z.flattenError(parsed.error));
     }
     const assigneeId = parsed.data.artisanId || fallbackActorId;
     const exists = await this.taskModel
@@ -443,7 +444,7 @@ export class TasksService {
   async claimNextTask(raw: unknown, fallbackActorId: string): Promise<{ task: Task | null }> {
     const parsed = ClaimNextTaskSchema.safeParse(raw ?? {});
     if (!parsed.success) {
-      throw new BadRequestException(parsed.error.flatten());
+      throw new BadRequestException(z.flattenError(parsed.error));
     }
     const assigneeId = parsed.data.artisanId || fallbackActorId;
     const artisanDoc = await this.artisansService.findByIdOrHandle(assigneeId);
@@ -480,7 +481,7 @@ export class TasksService {
   async assignTask(taskId: string, raw: unknown): Promise<Task> {
     const parsed = AssignTaskSchema.safeParse(raw);
     if (!parsed.success) {
-      throw new BadRequestException(parsed.error.flatten());
+      throw new BadRequestException(z.flattenError(parsed.error));
     }
     const claimed = await this.atomicClaimById(taskId, parsed.data.assigneeId, 'foreman');
     if (!claimed) {
@@ -496,7 +497,7 @@ export class TasksService {
   ): Promise<PostTaskStatusResponse> {
     const parsed = PostTaskStatusSchema.safeParse(raw);
     if (!parsed.success) {
-      throw new BadRequestException(parsed.error.flatten());
+      throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.taskModel.findById(taskId).catch(() => null);
     if (!doc) {
@@ -546,7 +547,7 @@ export class TasksService {
   async releaseTask(taskId: string, raw: unknown, fallbackActorId: string): Promise<Task> {
     const parsed = ReleaseTaskSchema.safeParse(raw ?? {});
     if (!parsed.success) {
-      throw new BadRequestException(parsed.error.flatten());
+      throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.taskModel.findById(taskId).catch(() => null);
     if (!doc) {
@@ -586,7 +587,7 @@ export class TasksService {
   async completeTask(taskId: string, raw: unknown, fallbackActorId: string): Promise<Task> {
     const parsed = CompleteTaskSchema.safeParse(raw);
     if (!parsed.success) {
-      throw new BadRequestException(parsed.error.flatten());
+      throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.taskModel.findById(taskId).catch(() => null);
     if (!doc) {
@@ -665,7 +666,7 @@ export class TasksService {
   async requestReview(taskId: string, raw: unknown, fallbackActorId: string): Promise<Task> {
     const parsed = RequestReviewSchema.safeParse(raw);
     if (!parsed.success) {
-      throw new BadRequestException(parsed.error.flatten());
+      throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.taskModel.findById(taskId).catch(() => null);
     if (!doc) {
@@ -704,7 +705,7 @@ export class TasksService {
   async resolveReview(taskId: string, raw: unknown): Promise<Task> {
     const parsed = ResolveReviewSchema.safeParse(raw);
     if (!parsed.success) {
-      throw new BadRequestException(parsed.error.flatten());
+      throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.taskModel.findById(taskId).catch(() => null);
     if (!doc) {
@@ -775,7 +776,7 @@ export class TasksService {
   async failTask(taskId: string, raw: unknown, fallbackActorId: string): Promise<Task> {
     const parsed = FailTaskSchema.safeParse(raw);
     if (!parsed.success) {
-      throw new BadRequestException(parsed.error.flatten());
+      throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.taskModel.findById(taskId).catch(() => null);
     if (!doc) {

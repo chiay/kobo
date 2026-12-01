@@ -3,6 +3,7 @@ import { BadRequestException, Inject, Injectable, NotFoundException } from '@nes
 import { InjectModel } from '@nestjs/mongoose';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import type { Model } from 'mongoose';
+import { z } from 'zod';
 import {
   RegisterArtisanSchema,
   UpdateArtisanSchema,
@@ -85,7 +86,7 @@ export class ArtisansService {
   async registerOrUpsert(raw: RegisterArtisanInput): Promise<Artisan> {
     const parsed = RegisterArtisanSchema.safeParse(raw);
     if (!parsed.success) {
-      throw new BadRequestException(parsed.error.flatten());
+      throw new BadRequestException(z.flattenError(parsed.error));
     }
     const now = this.clock.now();
     const data = parsed.data;
@@ -135,7 +136,7 @@ export class ArtisansService {
   async updateArtisan(idOrHandle: string, raw: UpdateArtisanInput): Promise<Artisan> {
     const parsed = UpdateArtisanSchema.safeParse(raw);
     if (!parsed.success) {
-      throw new BadRequestException(parsed.error.flatten());
+      throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.findByIdOrHandle(idOrHandle);
     if (!doc) {

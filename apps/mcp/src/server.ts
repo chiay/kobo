@@ -178,7 +178,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       taskId: z.string().min(1),
       summary: z.string().min(1),
       artifacts: z.array(z.string()).optional(),
-      metadata: z.record(z.unknown()).optional(),
+      metadata: z.record(z.string(), z.unknown()).optional(),
       actorId: z.string().optional(),
     },
     async ({ taskId, summary, artifacts, metadata, actorId }) =>
