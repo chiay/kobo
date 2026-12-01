@@ -15,7 +15,7 @@ interface WorkshopStageProps {
 }
 
 const MIN_ZOOM = 1;
-const MAX_ZOOM = 3;
+const MAX_ZOOM = 4;
 
 export function WorkshopStage({
   projection,
@@ -30,11 +30,11 @@ export function WorkshopStage({
   const [pan, setPan] = useState({ x: 0, y: 0 });
 
   const handleZoomIn = () => {
-    setZoom((prev) => Math.min(MAX_ZOOM, Number((prev + 0.35).toFixed(2))));
+    setZoom((prev) => Math.min(MAX_ZOOM, Number((prev + 0.5).toFixed(2))));
   };
 
   const handleZoomOut = () => {
-    setZoom((prev) => Math.max(MIN_ZOOM, Number((prev - 0.35).toFixed(2))));
+    setZoom((prev) => Math.max(MIN_ZOOM, Number((prev - 0.5).toFixed(2))));
   };
 
   const handleResetCamera = () => {

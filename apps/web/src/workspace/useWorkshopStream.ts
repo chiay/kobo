@@ -3,6 +3,7 @@ import type { Artisan, Task, TaskActivity, TaskDetail } from '@kobo/shared';
 import type { WorkshopTransport } from '../api/transport';
 import type {
   CelebrationRecord,
+  ErrandTransitionRecord,
   FailureRecord,
   StatusBubbleRecord,
 } from '../workshop/sceneProjection';
@@ -45,10 +46,39 @@ export function useWorkshopStream({
   const [bubbles, setBubbles] = useState<StatusBubbleRecord[]>([]);
   const [celebrations, setCelebrations] = useState<CelebrationRecord[]>([]);
   const [failures, setFailures] = useState<FailureRecord[]>([]);
+  const [errands, setErrands] = useState<ErrandTransitionRecord[]>([]);
+  const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
 
   useEffect(() => {
     if (!activeProjectId) return;
-    return transport.subscribeEvents(
+    const timers = timersRef.current;
+
+    const scheduleTimer = (delayMs: number, fn: () => void) => {
+      const handle = setTimeout(() => {
+        timers.delete(handle);
+        fn();
+      }, delayMs);
+      timers.add(handle);
+    };
+
+    const setArtisanErrand = (
+      artisanHandle: string,
+      taskId: string,
+      phase: ErrandTransitionRecord['phase'],
+      durationMs: number,
+    ) => {
+      const expiresAtMs = Date.now() + durationMs;
+      setErrands((prev) => [
+        ...prev.filter((e) => e.artisanHandle !== artisanHandle && e.expiresAtMs > Date.now()),
+        { artisanHandle, taskId, phase, expiresAtMs },
+      ]);
+      scheduleTimer(durationMs + 20, () => {
+        const now = Date.now();
+        setErrands((prev) => prev.filter((e) => e.expiresAtMs > now));
+      });
+    };
+
+    const unsubscribe = transport.subscribeEvents(
       activeProjectId,
       (envelope) => {
         const payload = envelope.payload as {
@@ -69,11 +99,21 @@ export function useWorkshopStream({
                 : prev.activities;
             return { ...prev, ...incomingTask, activities: nextActivities };
           });
+          if (envelope.type === 'task.claimed' && incomingTask.assigneeId) {
+            const handle = incomingTask.assigneeId;
+            setArtisanErrand(handle, incomingTask.id, 'pluck_scroll', 1400);
+            scheduleTimer(1400, () => {
+              setArtisanErrand(handle, incomingTask.id, 'carry_to_alcove', 2000);
+            });
+          }
+          if (envelope.type === 'task.awaiting_review' && incomingTask.assigneeId) {
+            setArtisanErrand(incomingTask.assigneeId, incomingTask.id, 'carry_to_review', 2000);
+          }
           if (envelope.type === 'task.status_posted' && payload.activity) {
             const actorHandle = payload.activity.actorId || incomingTask.assigneeId;
             if (actorHandle) {
               setBubbles((prev) => [
-                ...prev.slice(-15),
+                ...prev.filter((b) => b.expiresAtMs > Date.now()).slice(-15),
                 {
                   artisanHandle: actorHandle,
                   taskId: incomingTask.id,
@@ -81,25 +121,39 @@ export function useWorkshopStream({
                   expiresAtMs: Date.now() + 10_000,
                 },
               ]);
+              scheduleTimer(10_050, () => {
+                const now = Date.now();
+                setBubbles((prev) => prev.filter((b) => b.expiresAtMs > now));
+              });
             }
           }
           if (envelope.type === 'task.completed' && incomingTask.assigneeId) {
+            const handle = incomingTask.assigneeId;
             setCelebrations((prev) => [
-              ...prev.slice(-10),
-              { artisanHandle: incomingTask.assigneeId!, expiresAtMs: Date.now() + 6_000 },
+              ...prev.filter((c) => c.expiresAtMs > Date.now()).slice(-10),
+              { artisanHandle: handle, expiresAtMs: Date.now() + 7_500 },
             ]);
+            setArtisanErrand(handle, incomingTask.id, 'carry_to_shelf', 1800);
+            scheduleTimer(7_550, () => {
+              const now = Date.now();
+              setCelebrations((prev) => prev.filter((c) => c.expiresAtMs > now));
+            });
           }
           if (envelope.type === 'task.failed') {
             const actorHandle = payload.activity?.actorId || incomingTask.assigneeId;
             if (actorHandle) {
               setFailures((prev) => [
-                ...prev.slice(-10),
+                ...prev.filter((f) => f.expiresAtMs > Date.now()).slice(-10),
                 {
                   artisanHandle: actorHandle,
                   taskId: incomingTask.id,
                   expiresAtMs: Date.now() + 6_000,
                 },
               ]);
+              scheduleTimer(6_050, () => {
+                const now = Date.now();
+                setFailures((prev) => prev.filter((f) => f.expiresAtMs > now));
+              });
             }
           }
         }
@@ -116,7 +170,15 @@ export function useWorkshopStream({
         }
       },
     );
+
+    return () => {
+      unsubscribe();
+      for (const handle of timers) {
+        clearTimeout(handle);
+      }
+      timers.clear();
+    };
   }, [transport, activeProjectId, onReconnect, setTasks, setArtisans, setSelectedTask]);
 
-  return { streamStatus, bubbles, celebrations, failures };
+  return { streamStatus, bubbles, celebrations, failures, errands };
 }

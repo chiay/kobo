@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import i18n from '../i18n';
@@ -16,7 +16,7 @@ import { computeSubtaskRollup, resolveSpriteConfig } from '@kobo/shared';
 import { App } from '../App';
 import type { WorkshopTransport } from '../api/transport';
 import { projectWorkshopScene } from '../workshop/sceneProjection';
-import { isObstacleTile } from '../workshop/choreography';
+import { buildLifecycleErrandWaypoints, isObstacleTile } from '../workshop/choreography';
 
 class FakeWorkshopTransport implements WorkshopTransport {
   projects: Project[];
@@ -875,5 +875,209 @@ describe('Dashboard & Workshop Stage Seam', () => {
     await user.click(directorToggle);
     expect(directorToggle).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByText(/Artisans in Atelier \(0\)/i)).toBeInTheDocument();
+  });
+
+  it('switches across Kanban/Table/Split views and resets TaskInspectorModal inputs when switching selected tasks', async () => {
+    const user = userEvent.setup();
+    const transport = new FakeWorkshopTransport();
+    const parent = await transport.createTask({ title: 'Parent Lantern Craft' });
+    await transport.createTask({ title: 'Child Brass Handle', parentTaskId: parent.id });
+
+    render(<App transport={transport} />);
+    expect(await screen.findByRole('table')).toBeInTheDocument();
+
+    const navDock = screen.getByRole('group', { name: /Workspace view/i });
+    await user.click(within(navDock).getByRole('button', { name: /Kanban/i }));
+    expect(await screen.findByLabelText(/Workshop Kanban Board/i)).toBeInTheDocument();
+
+    await user.click(screen.getByText('Parent Lantern Craft'));
+    expect(await screen.findByLabelText(/^Task Title$/i)).toHaveValue('Parent Lantern Craft');
+
+    // Click subtask inside inspector drawer to switch selectedTask IDs cleanly
+    const dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: /Child Brass Handle/i }));
+    expect(await screen.findByLabelText(/^Task Title$/i)).toHaveValue('Child Brass Handle');
+
+    await user.click(screen.getByRole('button', { name: /Close Task:/i }));
+    await user.click(within(navDock).getByRole('button', { name: /^Table$/i }));
+    expect(await screen.findByRole('table')).toBeInTheDocument();
+  });
+
+  it('projects multi-stage errand phases and computes obstacle-avoiding Atelier 28×16 BFS waypoints', () => {
+    const now = '2026-12-01T08:00:00.000Z';
+    const alch: Artisan = {
+      id: 'art-alch',
+      handle: 'alch-1',
+      name: 'Alchemist',
+      capabilities: ['alchemy'],
+      spriteConfig: { archetype: 'alchemist', primaryColor: '#4338ca', accentColor: '#38bdf8' },
+      presenceStatus: 'working',
+      currentTaskId: 't-1',
+      hasApiKey: false,
+      lastSeenAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const inProgressTask: Task = {
+      id: 't-1',
+      projectId: 'proj-default',
+      parentTaskId: null,
+      title: 'Distill phosphor ink',
+      description: '',
+      status: 'in_progress',
+      priority: 2,
+      tags: [],
+      requiredCapabilities: [],
+      blockedBy: [],
+      scheduledAt: null,
+      requireReview: false,
+      assigneeId: 'alch-1',
+      leaseDurationSeconds: 900,
+      leaseExpiresAt: null,
+      retryCount: 0,
+      maxRetries: 3,
+      result: null,
+      failureReason: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const pluckProj = projectWorkshopScene({
+      tasks: [inProgressTask],
+      artisans: [alch],
+      errands: [
+        { artisanHandle: 'alch-1', taskId: 't-1', phase: 'pluck_scroll', expiresAtMs: 5000 },
+      ],
+      nowMs: 1000,
+    });
+    expect(pluckProj.artisans[0]).toMatchObject({
+      station: 'scroll_board',
+      animationState: 'walking',
+      errandPhase: 'pluck_scroll',
+    });
+
+    const carryProj = projectWorkshopScene({
+      tasks: [inProgressTask],
+      artisans: [alch],
+      errands: [
+        { artisanHandle: 'alch-1', taskId: 't-1', phase: 'carry_to_alcove', expiresAtMs: 5000 },
+      ],
+      nowMs: 1000,
+    });
+    expect(carryProj.artisans[0]).toMatchObject({
+      station: 'workbenches',
+      animationState: 'walking',
+      errandPhase: 'carry_to_alcove',
+    });
+
+    const reviewTask: Task = { ...inProgressTask, status: 'awaiting_review' };
+    const reviewCarryProj = projectWorkshopScene({
+      tasks: [reviewTask],
+      artisans: [alch],
+      errands: [
+        { artisanHandle: 'alch-1', taskId: 't-1', phase: 'carry_to_review', expiresAtMs: 5000 },
+      ],
+      nowMs: 1000,
+    });
+    expect(reviewCarryProj.artisans[0]).toMatchObject({
+      station: 'review_counter',
+      animationState: 'walking',
+      errandPhase: 'carry_to_review',
+    });
+
+    for (const zone of [
+      'workbenches',
+      'review_counter',
+      'completed_shelf',
+      'tea_hearth',
+    ] as const) {
+      const path = buildLifecycleErrandWaypoints(zone, 'alchemy', 'atelier');
+      expect(path.length).toBeGreaterThan(1);
+      for (let i = 1; i < path.length; i++) {
+        const prev = path[i - 1];
+        const curr = path[i];
+        expect(Math.abs(curr.col - prev.col) + Math.abs(curr.row - prev.row)).toBe(1);
+        expect(isObstacleTile(curr.col, curr.row, 'atelier')).toBe(false);
+      }
+    }
+  });
+
+  it('transitions live Artisan choreography through pluck_scroll, carry, craft, review, and celebrate on SSE lifecycle events', async () => {
+    const transport = new FakeWorkshopTransport();
+    await transport.registerArtisan({
+      handle: 'tetsu-smith',
+      name: 'Tetsu Smith',
+      capabilities: ['forge'],
+    });
+    const task = await transport.createTask({ title: 'Forge temple bell', requireReview: true });
+
+    render(<App transport={transport} />);
+    expect(await screen.findByText('Tetsu Smith')).toBeInTheDocument();
+    // Flush React passive effects so useWorkshopStream subscribes before emitting SSE events
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    expect(screen.getByText(/\[idle\]/i)).toBeInTheDocument();
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      // task.claimed -> pluck_scroll (walking) -> carry_to_alcove (walking) -> crafting
+      act(() => {
+        transport.emit({
+          eventId: 'evt-claim-1',
+          type: 'task.claimed',
+          projectId: task.projectId,
+          timestamp: new Date().toISOString(),
+          payload: { task: { ...task, status: 'in_progress', assigneeId: 'tetsu-smith' } },
+        });
+      });
+      expect(screen.getByText(/\[walking\]/i)).toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(1450);
+      });
+      expect(screen.getByText(/\[walking\]/i)).toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(2100);
+      });
+      expect(screen.getByText(/\[crafting\]/i)).toBeInTheDocument();
+
+      // task.awaiting_review -> carry_to_review (walking) -> waiting_review
+      act(() => {
+        transport.emit({
+          eventId: 'evt-review-1',
+          type: 'task.awaiting_review',
+          projectId: task.projectId,
+          timestamp: new Date().toISOString(),
+          payload: { task: { ...task, status: 'awaiting_review', assigneeId: 'tetsu-smith' } },
+        });
+      });
+      expect(screen.getByText(/\[walking\]/i)).toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(2100);
+      });
+      expect(screen.getByText(/\[waiting_review\]/i)).toBeInTheDocument();
+
+      // task.completed -> carry_to_shelf (walking) -> celebrating
+      act(() => {
+        transport.emit({
+          eventId: 'evt-done-1',
+          type: 'task.completed',
+          projectId: task.projectId,
+          timestamp: new Date().toISOString(),
+          payload: { task: { ...task, status: 'completed', assigneeId: 'tetsu-smith' } },
+        });
+      });
+      expect(screen.getByText(/\[walking\]/i)).toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(screen.getByText(/\[celebrating\]/i)).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

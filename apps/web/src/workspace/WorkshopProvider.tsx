@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Artisan, Project, Task, TaskDetail, TaskStatus, WorkshopStation } from '@kobo/shared';
 import type { WorkshopTransport } from '../api/transport';
@@ -40,14 +40,17 @@ export function WorkshopProvider({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [selectedTask, setSelectedTask] = useState<TaskDetail | null>(null);
   const [activeModal, setActiveModal] = useState<WorkshopModalId | null>(null);
+  const activeProjectIdRef = useRef(activeProjectId);
+  activeProjectIdRef.current = activeProjectId;
 
   const loadWorkspace = useCallback(
     async (projectId?: string) => {
       try {
         const projList = await transport.listProjects();
         setProjects(projList);
-        const resolvedId = projectId || activeProjectId || projList[0]?.id || '';
-        if (resolvedId && resolvedId !== activeProjectId) {
+        const currentProjectId = activeProjectIdRef.current;
+        const resolvedId = projectId || currentProjectId || projList[0]?.id || '';
+        if (resolvedId && resolvedId !== currentProjectId) {
           setActiveProjectId(resolvedId);
         }
         const [taskList, artisanList] = await Promise.all([
@@ -60,14 +63,14 @@ export function WorkshopProvider({
         setErrorMessage(err instanceof Error ? err.message : t('errors.loadWorkshop'));
       }
     },
-    [transport, activeProjectId, t],
+    [transport, t],
   );
 
   useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
 
-  const { streamStatus, bubbles, celebrations, failures } = useWorkshopStream({
+  const { streamStatus, bubbles, celebrations, failures, errands } = useWorkshopStream({
     transport,
     activeProjectId,
     onReconnect: useCallback((projectId: string) => void loadWorkspace(projectId), [loadWorkspace]),
@@ -90,8 +93,8 @@ export function WorkshopProvider({
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
 
   const sceneProjection = useMemo(
-    () => projectWorkshopScene({ tasks, artisans, bubbles, celebrations, failures }),
-    [tasks, artisans, bubbles, celebrations, failures],
+    () => projectWorkshopScene({ tasks, artisans, bubbles, celebrations, failures, errands }),
+    [tasks, artisans, bubbles, celebrations, failures, errands],
   );
 
   const openTask = useCallback(

@@ -4,4 +4,5 @@ build
 coverage
 pnpm-lock.yaml
 .scratch
+.codegraph
 *.tsbuildinfo
