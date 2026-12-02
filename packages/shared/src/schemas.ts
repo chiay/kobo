@@ -1,14 +1,17 @@
 import { z } from 'zod';
 import {
+  ARCHIVABLE_TASK_STATUSES,
   ARTISAN_ACCESSORIES,
   HAIR_STYLES,
   SKIN_TONES,
   SPRITE_ARCHETYPES,
+  TASK_ARCHIVE_FILTERS,
   TASK_STATUSES,
   WORKSHOP_EVENT_TYPES,
 } from './domain.js';
 
 export const TaskStatusSchema = z.enum(TASK_STATUSES);
+export const TaskArchiveFilterSchema = z.enum(TASK_ARCHIVE_FILTERS);
 export const TaskPrioritySchema = z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]);
 export const SpriteArchetypeSchema = z.enum(SPRITE_ARCHETYPES);
 export const SkinToneSchema = z.enum(SKIN_TONES);
@@ -114,6 +117,7 @@ export const UpdateTaskSchema = z.object({
 export const ListTasksQuerySchema = z.object({
   projectId: z.string().optional(),
   status: TaskStatusSchema.optional(),
+  archived: TaskArchiveFilterSchema.optional(),
   assigneeId: z.string().optional(),
   parentTaskId: z.string().optional(),
   tag: z.string().optional(),
@@ -173,6 +177,10 @@ export const ReleaseTaskSchema = z.object({
   actorId: z.string().optional(),
 });
 
+export const ArchiveCompletedTasksSchema = z.object({
+  projectId: z.string().min(1).optional(),
+});
+
 export type CreateProjectInput = z.input<typeof CreateProjectSchema>;
 export type UpdateProjectInput = z.input<typeof UpdateProjectSchema>;
 export type WebhookSubscriptionInput = z.input<typeof WebhookSubscriptionInputSchema>;
@@ -183,6 +191,7 @@ export type UpdateTaskInput = z.input<typeof UpdateTaskSchema>;
 export type ListTasksQuery = z.input<typeof ListTasksQuerySchema>;
 export type GetTaskQuery = z.input<typeof GetTaskQuerySchema>;
 export type ResolveReviewInput = z.input<typeof ResolveReviewSchema>;
+export type ArchiveCompletedTasksInput = z.input<typeof ArchiveCompletedTasksSchema>;
 
 function computeSchemaFingerprint(): string {
   const schemas = {
@@ -206,6 +215,7 @@ function computeSchemaFingerprint(): string {
     completeTask: CompleteTaskSchema,
     failTask: FailTaskSchema,
     releaseTask: ReleaseTaskSchema,
+    archiveCompletedTasks: ArchiveCompletedTasksSchema,
   };
 
   const jsonSchemas = Object.fromEntries(
@@ -218,6 +228,8 @@ function computeSchemaFingerprint(): string {
   const descriptor = JSON.stringify({
     schemas: jsonSchemas,
     taskStatuses: TASK_STATUSES,
+    archivableTaskStatuses: ARCHIVABLE_TASK_STATUSES,
+    taskArchiveFilters: TASK_ARCHIVE_FILTERS,
     spriteArchetypes: SPRITE_ARCHETYPES,
     skinTones: SKIN_TONES,
     hairStyles: HAIR_STYLES,

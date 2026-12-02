@@ -2,17 +2,23 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import i18n from '../i18n';
-import type {
-  Artisan,
-  CreateProjectInput,
-  CreateTaskInput,
-  Project,
-  Task,
-  TaskDetail,
-  UpdateTaskInput,
-  WorkshopEventEnvelope,
+import {
+  computeSubtaskRollup,
+  evaluateClearShelf,
+  resolveSpriteConfig,
+  type ArchiveCompletedResult,
+  type ArchiveTaskResult,
+  type Artisan,
+  type CreateProjectInput,
+  type CreateTaskInput,
+  type ListTasksQuery,
+  type Project,
+  type Task,
+  type TaskDetail,
+  type UnarchiveTaskResult,
+  type UpdateTaskInput,
+  type WorkshopEventEnvelope,
 } from '@kobo/shared';
-import { computeSubtaskRollup, resolveSpriteConfig } from '@kobo/shared';
 import { App } from '../App';
 import type { WorkshopTransport } from '../api/transport';
 import { projectWorkshopScene } from '../workshop/sceneProjection';
@@ -61,12 +67,11 @@ class FakeWorkshopTransport implements WorkshopTransport {
     return project;
   }
 
-  async listTasks(query?: {
-    projectId?: string;
-    status?: string;
-    search?: string;
-  }): Promise<Task[]> {
+  async listTasks(query?: ListTasksQuery): Promise<Task[]> {
+    const archivedScope = query?.archived ?? 'active';
     return this.tasks.filter((t) => {
+      if (archivedScope === 'active' && t.archivedAt !== null) return false;
+      if (archivedScope === 'archived' && t.archivedAt === null) return false;
       if (query?.projectId && t.projectId !== query.projectId) return false;
       if (query?.status && t.status !== query.status) return false;
       if (query?.search && !t.title.toLowerCase().includes(query.search.toLowerCase()))
@@ -79,26 +84,30 @@ class FakeWorkshopTransport implements WorkshopTransport {
     const task = this.tasks.find((t) => t.id === taskId);
     if (!task) throw new Error('Not found');
     const subtasks = this.tasks.filter((t) => t.parentTaskId === taskId);
+    const activities: TaskDetail['activities'] = [
+      {
+        id: `act-${task.id}-1`,
+        taskId: task.id,
+        actorType: 'foreman',
+        actorId: 'foreman',
+        kind: 'created',
+        message: 'Task created',
+        fromStatus: null,
+        toStatus: task.status,
+        createdAt: task.createdAt,
+      },
+      ...(this.extraActivities.get(task.id) ?? []),
+    ];
     return {
       ...task,
       blockedByStatuses: [],
       subtasks,
       subtaskRollup: computeSubtaskRollup(subtasks.map((s) => s.status)),
-      activities: [
-        {
-          id: `act-${task.id}-1`,
-          taskId: task.id,
-          actorType: 'foreman',
-          actorId: 'foreman',
-          kind: 'created',
-          message: 'Task created',
-          fromStatus: null,
-          toStatus: task.status,
-          createdAt: task.createdAt,
-        },
-      ],
+      activities,
     };
   }
+
+  private extraActivities = new Map<string, TaskDetail['activities']>();
 
   async createTask(input: CreateTaskInput): Promise<Task> {
     const now = new Date().toISOString();
@@ -123,6 +132,7 @@ class FakeWorkshopTransport implements WorkshopTransport {
       maxRetries: input.maxRetries ?? 3,
       result: null,
       failureReason: null,
+      archivedAt: null,
       createdAt: now,
       updatedAt: now,
     };
@@ -219,6 +229,100 @@ class FakeWorkshopTransport implements WorkshopTransport {
     if (!t) throw new Error('Not found');
     t.status = input.decision === 'approve' ? 'completed' : 'in_progress';
     return { ...t };
+  }
+
+  async archiveTask(taskId: string): Promise<ArchiveTaskResult> {
+    const target = this.tasks.find((item) => item.id === taskId);
+    if (!target) throw new Error('Not found');
+    const children = this.tasks.filter((item) => item.parentTaskId === taskId);
+    const blocking = [target, ...children].filter(
+      (item) =>
+        !item.archivedAt &&
+        item.status !== 'completed' &&
+        item.status !== 'cancelled' &&
+        item.status !== 'failed',
+    );
+    if (blocking.length > 0) {
+      throw new Error(
+        `409 Conflict: Cannot archive task "${target.title}" while active descendants exist (${blocking.map((b) => b.title).join(', ')})`,
+      );
+    }
+    const now = '2026-12-02T10:00:00.000Z';
+    const archivedIds: string[] = [];
+    for (const node of [target, ...children]) {
+      if (!node.archivedAt) {
+        node.archivedAt = now;
+        node.updatedAt = now;
+        archivedIds.push(node.id);
+        const list = this.extraActivities.get(node.id) ?? [];
+        list.push({
+          id: `act-${node.id}-arch-${list.length + 1}`,
+          taskId: node.id,
+          actorType: 'foreman',
+          actorId: 'foreman',
+          kind: 'archived',
+          message: 'Task archived by Foreman',
+          fromStatus: node.status,
+          toStatus: node.status,
+          createdAt: now,
+        });
+        this.extraActivities.set(node.id, list);
+      }
+    }
+    return { task: { ...target }, archivedIds };
+  }
+
+  async unarchiveTask(taskId: string): Promise<UnarchiveTaskResult> {
+    const target = this.tasks.find((item) => item.id === taskId);
+    if (!target) throw new Error('Not found');
+    const now = '2026-12-02T10:05:00.000Z';
+    const unarchivedIds: string[] = [];
+    const nodes = [
+      target,
+      ...this.tasks.filter((item) => item.parentTaskId === taskId),
+      ...(target.parentTaskId ? this.tasks.filter((item) => item.id === target.parentTaskId) : []),
+    ];
+    for (const node of nodes) {
+      if (node.archivedAt) {
+        node.archivedAt = null;
+        node.updatedAt = now;
+        unarchivedIds.push(node.id);
+        const list = this.extraActivities.get(node.id) ?? [];
+        list.push({
+          id: `act-${node.id}-unarch-${list.length + 1}`,
+          taskId: node.id,
+          actorType: 'foreman',
+          actorId: 'foreman',
+          kind: 'unarchived',
+          message: 'Task unarchived by Foreman',
+          fromStatus: node.status,
+          toStatus: node.status,
+          createdAt: now,
+        });
+        this.extraActivities.set(node.id, list);
+      }
+    }
+    return { task: { ...target }, unarchivedIds };
+  }
+
+  async archiveCompleted(projectId?: string): Promise<ArchiveCompletedResult> {
+    const scoped = projectId ? this.tasks.filter((t) => t.projectId === projectId) : this.tasks;
+    const evaluation = evaluateClearShelf(scoped);
+    const now = '2026-12-02T10:30:00.000Z';
+    const targetSet = new Set(evaluation.archiveTargetIds);
+    const archivedIds: string[] = [];
+    for (const task of scoped) {
+      if (targetSet.has(task.id) && !task.archivedAt) {
+        task.archivedAt = now;
+        task.updatedAt = now;
+        archivedIds.push(task.id);
+      }
+    }
+    return {
+      archivedCount: archivedIds.length,
+      archivedIds,
+      skippedActiveParentCount: evaluation.skippedActiveParentCount,
+    };
   }
 
   subscribeEvents(
@@ -350,11 +454,13 @@ describe('Dashboard & Workshop Stage Seam', () => {
     expect(screen.queryByText(/Awaiting Foreman Review/i)).not.toBeInTheDocument();
   });
 
-  it('updates the Kanban Board live when Workshop Event Stream envelopes arrive', async () => {
+  it('updates the Kanban Board live on /tasks when Workshop Event Stream envelopes arrive', async () => {
     const user = userEvent.setup();
     const transport = new FakeWorkshopTransport();
     render(<App transport={transport} />);
 
+    await user.click(await screen.findByRole('link', { name: /^Tasks$/i }));
+    expect(window.location.pathname).toBe('/tasks');
     await user.click(await screen.findByRole('button', { name: /Kanban/i }));
     expect(screen.getByLabelText(/Workshop Kanban Board/i)).toBeInTheDocument();
 
@@ -379,6 +485,7 @@ describe('Dashboard & Workshop Stage Seam', () => {
       maxRetries: 3,
       result: null,
       failureReason: null,
+      archivedAt: null,
       createdAt: now,
       updatedAt: now,
     };
@@ -419,6 +526,7 @@ describe('Dashboard & Workshop Stage Seam', () => {
       maxRetries: 3,
       result: null,
       failureReason: null,
+      archivedAt: null,
       createdAt: now,
       updatedAt: now,
     };
@@ -660,6 +768,7 @@ describe('Dashboard & Workshop Stage Seam', () => {
       maxRetries: 3,
       result: null,
       failureReason: status === 'failed' ? 'Kiln overheated' : null,
+      archivedAt: null,
       createdAt: now,
       updatedAt: now,
     });
@@ -877,7 +986,7 @@ describe('Dashboard & Workshop Stage Seam', () => {
     expect(screen.getByText(/Artisans in Atelier \(0\)/i)).toBeInTheDocument();
   });
 
-  it('switches across Kanban/Table/Split views and resets TaskInspectorModal inputs when switching selected tasks', async () => {
+  it('streamlines Home to Split/Stage, switches Kanban/Table on /tasks, and resets TaskInspectorModal inputs when switching selected tasks', async () => {
     const user = userEvent.setup();
     const transport = new FakeWorkshopTransport();
     const parent = await transport.createTask({ title: 'Parent Lantern Craft' });
@@ -887,7 +996,20 @@ describe('Dashboard & Workshop Stage Seam', () => {
     expect(await screen.findByRole('table')).toBeInTheDocument();
 
     const navDock = screen.getByRole('group', { name: /Workspace view/i });
-    await user.click(within(navDock).getByRole('button', { name: /Kanban/i }));
+    expect(within(navDock).getByRole('button', { name: /Split/i })).toBeInTheDocument();
+    expect(within(navDock).getByRole('button', { name: /Stage/i })).toBeInTheDocument();
+    expect(within(navDock).queryByRole('button', { name: /Kanban/i })).toBeNull();
+    expect(within(navDock).queryByRole('button', { name: /^Table$/i })).toBeNull();
+
+    await user.click(within(navDock).getByRole('button', { name: /Stage/i }));
+    expect(screen.queryByRole('table')).toBeNull();
+    await user.click(within(navDock).getByRole('button', { name: /Split/i }));
+    expect(await screen.findByRole('table')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('link', { name: /^Tasks$/i }));
+    expect(window.location.pathname).toBe('/tasks');
+
+    await user.click(await screen.findByRole('button', { name: /Kanban/i }));
     expect(await screen.findByLabelText(/Workshop Kanban Board/i)).toBeInTheDocument();
 
     await user.click(screen.getByText('Parent Lantern Craft'));
@@ -899,7 +1021,7 @@ describe('Dashboard & Workshop Stage Seam', () => {
     expect(await screen.findByLabelText(/^Task Title$/i)).toHaveValue('Child Brass Handle');
 
     await user.click(screen.getByRole('button', { name: /Close Task:/i }));
-    await user.click(within(navDock).getByRole('button', { name: /^Table$/i }));
+    await user.click(screen.getByRole('button', { name: /^Table$/i }));
     expect(await screen.findByRole('table')).toBeInTheDocument();
   });
 
@@ -938,6 +1060,7 @@ describe('Dashboard & Workshop Stage Seam', () => {
       maxRetries: 3,
       result: null,
       failureReason: null,
+      archivedAt: null,
       createdAt: now,
       updatedAt: now,
     };
@@ -1240,6 +1363,7 @@ describe('Dashboard & Workshop Stage Seam', () => {
       maxRetries: 3,
       result: null,
       failureReason: status === 'failed' ? 'Kiln stall' : null,
+      archivedAt: null,
       createdAt: now,
       updatedAt: now,
     });
@@ -1381,5 +1505,990 @@ describe('Dashboard & Workshop Stage Seam', () => {
     expect(within(dialog).getByRole('button', { name: /^プレーン$/ })).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: /^編集$/ })).toBeInTheDocument();
     expect(within(dialog).getByText('説明はありません。')).toBeInTheDocument();
+  });
+
+  it('excludes archived Tasks from Scene Projection and resets Completed Shelf stackedArtifactCount', () => {
+    const now = '2026-12-02T09:00:00.000Z';
+    const makeStageTask = (
+      id: string,
+      status: Task['status'],
+      archivedAt: string | null,
+    ): Task => ({
+      id,
+      projectId: 'proj-default',
+      parentTaskId: null,
+      title: `Stage ${id}`,
+      description: '',
+      status,
+      priority: 1,
+      tags: [],
+      requiredCapabilities: [],
+      blockedBy: [],
+      scheduledAt: null,
+      requireReview: false,
+      assigneeId: status === 'in_progress' || status === 'awaiting_review' ? 'smith-1' : null,
+      leaseDurationSeconds: 900,
+      leaseExpiresAt: null,
+      retryCount: 0,
+      maxRetries: 3,
+      result: null,
+      failureReason: null,
+      archivedAt,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const projection = projectWorkshopScene({
+      tasks: [
+        makeStageTask('active-ready', 'ready', null),
+        makeStageTask('archived-ready', 'ready', now),
+        makeStageTask('active-wip', 'in_progress', null),
+        makeStageTask('archived-review', 'awaiting_review', now),
+        makeStageTask('active-done', 'completed', null),
+        makeStageTask('archived-done-1', 'completed', now),
+        makeStageTask('archived-done-2', 'completed', now),
+      ],
+      artisans: [],
+    });
+
+    expect(projection.stations.scroll_board.taskIds).toEqual(['active-ready']);
+    expect(projection.stations.workbenches.taskIds).toEqual(['active-wip']);
+    expect(projection.stations.review_counter.taskIds).toEqual([]);
+    expect(projection.stations.completed_shelf.taskIds).toEqual(['active-done']);
+    expect(projection.stations.completed_shelf.count).toBe(1);
+    expect(projection.stackedArtifactCount).toBe(1);
+
+    const clearedProjection = projectWorkshopScene({
+      tasks: [
+        makeStageTask('archived-done-1', 'completed', now),
+        makeStageTask('archived-done-2', 'completed', now),
+      ],
+      artisans: [],
+    });
+    expect(clearedProjection.stations.completed_shelf.count).toBe(0);
+    expect(clearedProjection.stackedArtifactCount).toBe(0);
+  });
+
+  it('supports Task Inspector Archive/Unarchive, inline 409 Conflict errors, read-only archived lock, live SSE reactivity, and 4-locale i18n', async () => {
+    const user = userEvent.setup();
+    const now = '2026-12-02T09:30:00.000Z';
+    const makeItem = (
+      id: string,
+      title: string,
+      status: Task['status'],
+      parentTaskId: string | null = null,
+      archivedAt: string | null = null,
+    ): Task => ({
+      id,
+      projectId: 'proj-default',
+      parentTaskId,
+      title,
+      description: '## Craft Notes',
+      status,
+      priority: 2,
+      tags: [],
+      requiredCapabilities: [],
+      blockedBy: [],
+      scheduledAt: null,
+      requireReview: false,
+      assigneeId: null,
+      leaseDurationSeconds: 900,
+      leaseExpiresAt: null,
+      retryCount: 0,
+      maxRetries: 3,
+      result: null,
+      failureReason: status === 'failed' ? 'Kiln stall' : null,
+      archivedAt,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const parentTask = makeItem('t-parent', 'Completed Parent With Active Child', 'completed');
+    const activeChild = makeItem('t-child-ready', 'Active Child Subtask', 'ready', 't-parent');
+    const archivableDone = makeItem('t-done-clean', 'Clean Completed Scroll', 'completed');
+    const archivedFailed = makeItem(
+      't-archived-fail',
+      'Archived Failed Task',
+      'failed',
+      null,
+      '2026-12-02T08:00:00.000Z',
+    );
+    const sseDone = makeItem('t-sse-done', 'SSE Shelf Artifact', 'completed');
+
+    const transport = new FakeWorkshopTransport({
+      tasks: [parentTask, activeChild, archivableDone, archivedFailed, sseDone],
+    });
+
+    render(<App transport={transport} />);
+
+    // Completed Shelf starts with 3 unarchived completed tasks
+    expect(await screen.findByText('Clean Completed Scroll')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Completed Shelf.*3/i })).toBeInTheDocument();
+    // Pre-archived failed task is excluded from active list
+    expect(screen.queryByText('Archived Failed Task')).toBeNull();
+
+    // Attempting to archive parent with active child shows inline 409 Conflict alert
+    await user.click(screen.getByText('Completed Parent With Active Child'));
+    let dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: /^Archive$/i }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(/409 Conflict/i);
+    await user.click(within(dialog).getByRole('button', { name: /Close Task:/i }));
+
+    // Archiving clean completed task removes it from active list, drops Completed Shelf count,
+    // displays archived banner, locks controls, and exposes Unarchive
+    await user.click(screen.getByText('Clean Completed Scroll'));
+    dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: /^Archive$/i }));
+
+    expect(await within(dialog).findByText('Archived — Read-only')).toBeInTheDocument();
+    expect(within(dialog).getByText(/\(archived\)/i)).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/^Task Title$/i)).toBeDisabled();
+    expect(within(dialog).getByLabelText(/^Priority$/i)).toBeDisabled();
+    expect(within(dialog).queryByRole('button', { name: /^Edit$/i })).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: /Save Changes/i })).toBeNull();
+    expect(within(dialog).getByLabelText(/New Subtask Title/i)).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: /Add Subtask/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Completed Shelf.*2/i })).toBeInTheDocument();
+
+    // Unarchive restores the task to active list and Completed Shelf
+    await user.click(within(dialog).getByRole('button', { name: /^Unarchive$/i }));
+    await within(dialog).findByRole('button', { name: /^Archive$/i });
+    expect(within(dialog).queryByText('Archived — Read-only')).toBeNull();
+    expect(within(dialog).getByText(/\(unarchived\)/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Completed Shelf.*3/i })).toBeInTheDocument();
+
+    // Live SSE task.archived removes SSE Shelf Artifact from active list and updates shelf
+    const archivedSseTask: Task = { ...sseDone, archivedAt: '2026-12-02T10:15:00.000Z' };
+    act(() => {
+      transport.emit({
+        eventId: 'evt-arch-1',
+        type: 'task.archived',
+        projectId: 'proj-default',
+        timestamp: '2026-12-02T10:15:00.000Z',
+        payload: { task: archivedSseTask, archivedIds: [sseDone.id] },
+      });
+    });
+    expect(screen.queryByText('SSE Shelf Artifact')).toBeNull();
+    expect(screen.getByRole('button', { name: /Completed Shelf.*2/i })).toBeInTheDocument();
+
+    // Live SSE task.unarchived restores SSE Shelf Artifact to active list and shelf
+    act(() => {
+      transport.emit({
+        eventId: 'evt-unarch-1',
+        type: 'task.unarchived',
+        projectId: 'proj-default',
+        timestamp: '2026-12-02T10:16:00.000Z',
+        payload: { task: { ...sseDone, archivedAt: null }, unarchivedIds: [sseDone.id] },
+      });
+    });
+    expect(await screen.findByText('SSE Shelf Artifact')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Completed Shelf.*3/i })).toBeInTheDocument();
+
+    // Close modal and verify archived failed task lock via Unarchive SSE / direct open + 4 locales
+    await user.click(within(dialog).getByRole('button', { name: /Close Task:/i }));
+    // Emit task.unarchived then task.archived on archivedFailed while open? Instead emit task.archived on Clean Completed Scroll while open and check ja / zh-CN / zh-TW translations
+    await user.click(screen.getByText('Clean Completed Scroll'));
+    dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: /^Archive$/i }));
+    await within(dialog).findByText('Archived — Read-only');
+
+    const langSelect = screen.getByLabelText(/Language/i);
+    await user.selectOptions(langSelect, 'ja');
+    expect(within(dialog).getByText('アーカイブ済み — 読み取り専用')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /^アーカイブ解除$/ })).toBeInTheDocument();
+
+    await user.selectOptions(langSelect, 'zh-CN');
+    expect(within(dialog).getByText('已归档 — 只读')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /^取消归档$/ })).toBeInTheDocument();
+
+    await user.selectOptions(langSelect, 'zh-TW');
+    expect(within(dialog).getByText('已封存 — 唯讀')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /^取消封存$/ })).toBeInTheDocument();
+
+    // Reset to English and verify archiving a failed task locks Re-queue & Cancel Task
+    await user.selectOptions(langSelect, 'en');
+    await user.click(within(dialog).getByRole('button', { name: /Close Task:/i }));
+    await transport.unarchiveTask(archivedFailed.id);
+    act(() => {
+      transport.emit({
+        eventId: 'evt-unarch-fail',
+        type: 'task.unarchived',
+        projectId: 'proj-default',
+        timestamp: '2026-12-02T10:17:00.000Z',
+        payload: {
+          task: { ...archivedFailed, archivedAt: null },
+          unarchivedIds: [archivedFailed.id],
+        },
+      });
+    });
+    await user.click(await screen.findByText('Archived Failed Task'));
+    dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: /^Archive$/i }));
+    expect(await within(dialog).findByText('Archived — Read-only')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Re-queue/i })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: /Cancel Task/i })).toBeDisabled();
+  });
+
+  it('shows Clear Shelf only when eligible completed work exists, clears shelf across Stage and Atelier, and reports skipped subtasks under active parents in all 4 locales', async () => {
+    const user = userEvent.setup();
+    const now = '2026-12-02T11:00:00.000Z';
+    const makeItem = (
+      id: string,
+      title: string,
+      status: Task['status'],
+      parentTaskId: string | null = null,
+    ): Task => ({
+      id,
+      projectId: 'proj-default',
+      parentTaskId,
+      title,
+      description: '',
+      status,
+      priority: 1,
+      tags: [],
+      requiredCapabilities: [],
+      blockedBy: [],
+      scheduledAt: null,
+      requireReview: false,
+      assigneeId: status === 'in_progress' ? 'smith-1' : null,
+      leaseDurationSeconds: 900,
+      leaseExpiresAt: null,
+      retryCount: 0,
+      maxRetries: 3,
+      result: null,
+      failureReason: null,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    // Case A: only an active parent with a completed subtask -> Clear Shelf hidden
+    const activeParentOnly = new FakeWorkshopTransport({
+      tasks: [
+        makeItem('t-active-p', 'Active Parent', 'in_progress'),
+        makeItem('t-done-sub', 'Completed Subtask Under Active', 'completed', 't-active-p'),
+      ],
+    });
+    const firstRender = render(<App transport={activeParentOnly} />);
+    expect(await screen.findByText('Completed Subtask Under Active')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Clear Shelf/i })).toBeNull();
+    firstRender.unmount();
+
+    // Case B: eligible completed root + completed subtask under active parent
+    const mixedTransport = new FakeWorkshopTransport({
+      tasks: [
+        makeItem('t-clean-1', 'Clean Completed One', 'completed'),
+        makeItem('t-clean-2', 'Clean Completed Two', 'completed'),
+        makeItem('t-wip-parent', 'WIP Parent', 'in_progress'),
+        makeItem('t-skipped-sub', 'Skipped Subtask', 'completed', 't-wip-parent'),
+      ],
+    });
+    const secondRender = render(<App transport={mixedTransport} />);
+    expect(await screen.findByRole('button', { name: /Completed Shelf.*3/i })).toBeInTheDocument();
+    const clearBtn = screen.getByRole('button', { name: /Clear Shelf/i });
+    await user.click(clearBtn);
+
+    // Eligible completed tasks archived; skipped subtask remains on Completed Shelf
+    const stageSection = screen.getByRole('region', { name: /Kobo Pixel-Art Workshop Stage/i });
+    const notice = await within(stageSection).findByRole('status');
+    expect(notice).toHaveTextContent(
+      /Cleared 2 completed task\(s\) into the archive \(1 completed subtask\(s\) under active parents were kept on the floor\)/i,
+    );
+    expect(screen.getByRole('button', { name: /Completed Shelf.*1/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Clear Shelf/i })).toBeNull();
+
+    // Notice localizes across ja, zh-CN, zh-TW and dismisses cleanly
+    const langSelect = screen.getByLabelText(/Language/i);
+    await user.selectOptions(langSelect, 'ja');
+    const jaStage = screen.getByRole('region', { name: /Kobo ピクセルアート工房ステージ/i });
+    expect(within(jaStage).getByRole('status')).toHaveTextContent(
+      /完了タスク 2 件をアーカイブへ整理しました/,
+    );
+
+    await user.selectOptions(langSelect, 'zh-CN');
+    const zhCnStage = screen.getByRole('region', { name: /Kobo 像素风工坊舞台/i });
+    expect(within(zhCnStage).getByRole('status')).toHaveTextContent(/已归档 2 个已完成任务/);
+
+    await user.selectOptions(langSelect, 'zh-TW');
+    const zhTwStage = screen.getByRole('region', { name: /Kobo 像素風工坊舞台/i });
+    expect(within(zhTwStage).getByRole('status')).toHaveTextContent(/已封存 2 個已完成任務/);
+
+    await user.selectOptions(langSelect, 'en');
+    const enStage = screen.getByRole('region', { name: /Kobo Pixel-Art Workshop Stage/i });
+    await user.click(
+      within(within(enStage).getByRole('status')).getByRole('button', { name: /Dismiss/i }),
+    );
+    expect(within(enStage).queryByRole('status')).toBeNull();
+    secondRender.unmount();
+
+    // Case C: clearing all completed tasks resets shelf to 0 across Stage and live Atelier
+    const cleanTransport = new FakeWorkshopTransport({
+      tasks: [
+        makeItem('t-shelf-1', 'Shelf Item 1', 'completed'),
+        makeItem('t-shelf-2', 'Shelf Item 2', 'completed'),
+      ],
+    });
+    render(<App transport={cleanTransport} />);
+    expect(await screen.findByRole('button', { name: /Completed Shelf.*2/i })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Clear Shelf/i }));
+
+    const cleanStage = screen.getByRole('region', { name: /Kobo Pixel-Art Workshop Stage/i });
+    expect(await within(cleanStage).findByRole('status')).toHaveTextContent(
+      /Cleared 2 completed task\(s\) from the shelf into the archive/i,
+    );
+    expect(screen.getByRole('button', { name: /Completed Shelf.*0/i })).toBeInTheDocument();
+
+    // Navigate to /atelier and verify live Atelier Completed Shelf is also 0
+    await user.click(screen.getByRole('button', { name: /Open Atelier/i }));
+    expect(await screen.findByRole('button', { name: /Completed Shelf.*0/i })).toBeInTheDocument();
+  });
+
+  it('supports unified /, /tasks, /atelier navigation with aria-current, popstate, preserved Project/Modal/SSE state, and Completed Shelf inspection on Home', async () => {
+    const user = userEvent.setup();
+    const now = '2026-12-02T12:00:00.000Z';
+    const transport = new FakeWorkshopTransport({
+      tasks: [
+        {
+          id: 't-home-ready',
+          projectId: 'proj-default',
+          parentTaskId: null,
+          title: 'Active Home Scroll',
+          description: '',
+          status: 'ready',
+          priority: 1,
+          tags: [],
+          requiredCapabilities: [],
+          blockedBy: [],
+          scheduledAt: null,
+          requireReview: false,
+          assigneeId: null,
+          leaseDurationSeconds: 900,
+          leaseExpiresAt: null,
+          retryCount: 0,
+          maxRetries: 3,
+          result: null,
+          failureReason: null,
+          archivedAt: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          id: 't-home-done',
+          projectId: 'proj-default',
+          parentTaskId: null,
+          title: 'Unarchived Shelf Finish',
+          description: '',
+          status: 'completed',
+          priority: 1,
+          tags: [],
+          requiredCapabilities: [],
+          blockedBy: [],
+          scheduledAt: null,
+          requireReview: false,
+          assigneeId: null,
+          leaseDurationSeconds: 900,
+          leaseExpiresAt: null,
+          retryCount: 0,
+          maxRetries: 3,
+          result: null,
+          failureReason: null,
+          archivedAt: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    });
+    const guildProject = await transport.createProject({
+      slug: 'guild-nav',
+      name: 'Guild Nav Hall',
+      description: '',
+    });
+    const guildTask = await transport.createTask({
+      projectId: guildProject.id,
+      title: 'Guild Hall Beam',
+    });
+
+    // Direct load at /tasks
+    render(<App transport={transport} initialPath="/tasks" />);
+    expect(window.location.pathname).toBe('/tasks');
+    expect(screen.queryByRole('group', { name: /Workspace view/i })).toBeNull();
+
+    const nav = await screen.findByRole('navigation', { name: /Primary workspace navigation/i });
+    const tasksLink = within(nav).getByRole('link', { name: /^Tasks$/i });
+    const workshopLink = within(nav).getByRole('link', { name: /^Workshop$/i });
+    const atelierLink = within(nav).getByRole('link', { name: /^Atelier$/i });
+    expect(tasksLink).toHaveAttribute('aria-current', 'page');
+    expect(workshopLink).not.toHaveAttribute('aria-current');
+    expect(atelierLink).not.toHaveAttribute('aria-current');
+
+    // Switch project on /tasks and open TaskInspectorModal before navigating to /
+    await user.selectOptions(screen.getByLabelText(/Active Project/i), guildProject.id);
+    await user.click(await screen.findByText(guildTask.title));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+
+    await user.click(workshopLink);
+    expect(window.location.pathname).toBe('/');
+    expect(
+      within(screen.getByRole('navigation', { name: /Primary workspace navigation/i })).getByRole(
+        'link',
+        { name: /^Workshop$/i },
+      ),
+    ).toHaveAttribute('aria-current', 'page');
+    // Active Project and open TaskInspectorModal stay intact across route change
+    expect(screen.getByLabelText(/Active Project/i)).toHaveValue(guildProject.id);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Close Task:/i }));
+
+    // Switch back to default project on Home and verify Completed Shelf inspection filters Home list
+    await user.selectOptions(screen.getByLabelText(/Active Project/i), 'proj-default');
+    expect(await screen.findByText('Active Home Scroll')).toBeInTheDocument();
+    expect(screen.getByText('Unarchived Shelf Finish')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Completed Shelf.*1/i }));
+    const homeTable = screen.getByRole('table');
+    expect(within(homeTable).getByText('Unarchived Shelf Finish')).toBeInTheDocument();
+    expect(within(homeTable).queryByText('Active Home Scroll')).toBeNull();
+
+    // Navigate to /atelier via header nav link
+    await user.click(
+      within(screen.getByRole('navigation', { name: /Primary workspace navigation/i })).getByRole(
+        'link',
+        { name: /^Atelier$/i },
+      ),
+    );
+    expect(window.location.pathname).toBe('/atelier');
+    expect(await screen.findByLabelText(/Kobo Grand Atelier/i)).toBeInTheDocument();
+    expect(
+      within(screen.getByRole('navigation', { name: /Primary workspace navigation/i })).getByRole(
+        'link',
+        { name: /^Atelier$/i },
+      ),
+    ).toHaveAttribute('aria-current', 'page');
+
+    // Browser popstate back to /tasks
+    act(() => {
+      window.history.pushState({}, '', '/tasks');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    expect(await screen.findByRole('main', { name: /Workshop Tasks Page/i })).toBeInTheDocument();
+  });
+
+  it('supports Active/Archived/All scopes, Project switching, empty states, live archive/unarchive SSE sync, and 4-locale i18n on /tasks', async () => {
+    const user = userEvent.setup();
+    const now = '2026-12-02T12:30:00.000Z';
+    const makeScopedTask = (
+      id: string,
+      projectId: string,
+      title: string,
+      status: Task['status'],
+      archivedAt: string | null = null,
+    ): Task => ({
+      id,
+      projectId,
+      parentTaskId: null,
+      title,
+      description: '',
+      status,
+      priority: 1,
+      tags: [],
+      requiredCapabilities: [],
+      blockedBy: [],
+      scheduledAt: null,
+      requireReview: false,
+      assigneeId: null,
+      leaseDurationSeconds: 900,
+      leaseExpiresAt: null,
+      retryCount: 0,
+      maxRetries: 3,
+      result: null,
+      failureReason: null,
+      archivedAt,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const activeDefault = makeScopedTask('t-act-1', 'proj-default', 'Active Blade Forge', 'ready');
+    const archivedDefault = makeScopedTask(
+      't-arc-1',
+      'proj-default',
+      'Archived Kiln Run',
+      'completed',
+      '2026-12-02T11:00:00.000Z',
+    );
+    const archivedGuild = makeScopedTask(
+      't-arc-2',
+      'proj-2',
+      'Archived Guild Seal',
+      'cancelled',
+      '2026-12-02T11:15:00.000Z',
+    );
+
+    const transport = new FakeWorkshopTransport({
+      tasks: [activeDefault, archivedDefault, archivedGuild],
+    });
+    await transport.createProject({ slug: 'guild-tasks', name: 'Guild Tasks', description: '' });
+    const emptyProj = await transport.createProject({
+      slug: 'empty-forge',
+      name: 'Empty Forge',
+      description: '',
+    });
+
+    render(<App transport={transport} initialPath="/tasks" />);
+
+    const scopeTabs = await screen.findByRole('tablist', { name: /Archive scope/i });
+    const activeTab = within(scopeTabs).getByRole('tab', { name: /^Active$/i });
+    const archivedTab = within(scopeTabs).getByRole('tab', { name: /^Archived$/i });
+    const allTab = within(scopeTabs).getByRole('tab', { name: /^All$/i });
+
+    expect(activeTab).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByText('Active Blade Forge')).toBeInTheDocument();
+    expect(screen.queryByText('Archived Kiln Run')).toBeNull();
+
+    // Switch to Archived scope -> loads archivedDefault, hides activeDefault
+    await user.click(archivedTab);
+    expect(archivedTab).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByText('Archived Kiln Run')).toBeInTheDocument();
+    expect(screen.queryByText('Active Blade Forge')).toBeNull();
+
+    // Navigating back to Home (/) keeps WorkshopStage active tasks intact
+    await user.click(
+      within(screen.getByRole('navigation', { name: /Primary workspace navigation/i })).getByRole(
+        'link',
+        { name: /^Workshop$/i },
+      ),
+    );
+    expect(await screen.findByText('Active Blade Forge')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Scroll Board.*1/i })).toBeInTheDocument();
+    expect(screen.queryByText('Archived Kiln Run')).toBeNull();
+
+    // Return to /tasks (still Archived) and verify SSE task.archived / task.unarchived reactivity
+    await user.click(
+      within(screen.getByRole('navigation', { name: /Primary workspace navigation/i })).getByRole(
+        'link',
+        { name: /^Tasks$/i },
+      ),
+    );
+    expect(await screen.findByText('Archived Kiln Run')).toBeInTheDocument();
+
+    act(() => {
+      transport.emit({
+        eventId: 'evt-tasks-arch-1',
+        type: 'task.archived',
+        projectId: 'proj-default',
+        timestamp: '2026-12-02T12:35:00.000Z',
+        payload: {
+          task: { ...activeDefault, status: 'completed', archivedAt: '2026-12-02T12:35:00.000Z' },
+          archivedIds: [activeDefault.id],
+        },
+      });
+    });
+    expect(await screen.findByText('Active Blade Forge')).toBeInTheDocument();
+
+    act(() => {
+      transport.emit({
+        eventId: 'evt-tasks-unarch-1',
+        type: 'task.unarchived',
+        projectId: 'proj-default',
+        timestamp: '2026-12-02T12:36:00.000Z',
+        payload: {
+          task: { ...archivedDefault, archivedAt: null },
+          unarchivedIds: [archivedDefault.id],
+        },
+      });
+    });
+    expect(screen.queryByText('Archived Kiln Run')).toBeNull();
+
+    // Switch to All scope
+    await user.click(screen.getByRole('tab', { name: /^All$/i }));
+    expect(screen.getByRole('tab', { name: /^All$/i })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByText('Active Blade Forge')).toBeInTheDocument();
+
+    // Switch Project on /tasks -> refreshes scoped list and shows empty states cleanly
+    await user.selectOptions(screen.getByLabelText(/Active Project/i), 'proj-2');
+    expect(await screen.findByText('Archived Guild Seal')).toBeInTheDocument();
+    expect(screen.queryByText('Active Blade Forge')).toBeNull();
+
+    // Active scope on proj-2 has 0 tasks -> localized Active empty state
+    await user.click(screen.getByRole('tab', { name: /^Active$/i }));
+    expect(
+      await screen.findByText(
+        /No active tasks in this project yet\. Create a task to get started\./i,
+      ),
+    ).toBeInTheDocument();
+
+    // Empty Archived scope in a brand-new project -> localized Archived empty state
+    await user.selectOptions(screen.getByLabelText(/Active Project/i), emptyProj.id);
+    await user.click(screen.getByRole('tab', { name: /^Archived$/i }));
+    expect(await screen.findByText(/No archived tasks in this project yet\./i)).toBeInTheDocument();
+
+    // 4-locale i18n verification on /tasks (ja, zh-CN, zh-TW, en)
+    const langSelect = screen.getByLabelText(/Language/i);
+    await user.selectOptions(langSelect, 'ja');
+    expect(screen.getByRole('link', { name: /^工房$/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /^タスク$/ })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('tab', { name: /^アクティブ$/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^アーカイブ済み$/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^すべて$/ })).toBeInTheDocument();
+    expect(
+      screen.getByText('このプロジェクトにアーカイブ済みのタスクはまだありません。'),
+    ).toBeInTheDocument();
+
+    await user.selectOptions(langSelect, 'zh-CN');
+    expect(screen.getByRole('link', { name: /^工坊$/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /^任务$/ })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('tab', { name: /^活跃$/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^已归档$/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^全部$/ })).toBeInTheDocument();
+    expect(screen.getByText('此项目中暂无已归档任务。')).toBeInTheDocument();
+
+    await user.selectOptions(langSelect, 'zh-TW');
+    expect(screen.getByRole('link', { name: /^工坊$/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /^任務$/ })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('tab', { name: /^活躍$/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^已封存$/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^全部$/ })).toBeInTheDocument();
+    expect(screen.getByText('此專案中尚無已封存任務。')).toBeInTheDocument();
+  });
+
+  it('defaults /tasks to recursive Tree view with multi-level rollups, Expand/Collapse All, and out-of-scope orphan root promotion', async () => {
+    const user = userEvent.setup();
+    const now = '2026-12-02T13:00:00.000Z';
+    const makeNode = (
+      id: string,
+      title: string,
+      status: Task['status'],
+      parentTaskId: string | null = null,
+      archivedAt: string | null = null,
+    ): Task => ({
+      id,
+      projectId: 'proj-default',
+      parentTaskId,
+      title,
+      description: '',
+      status,
+      priority: 1,
+      tags: [],
+      requiredCapabilities: [],
+      blockedBy: [],
+      scheduledAt: null,
+      requireReview: false,
+      assigneeId: status === 'in_progress' ? 'smith-1' : null,
+      leaseDurationSeconds: 900,
+      leaseExpiresAt: null,
+      retryCount: 0,
+      maxRetries: 3,
+      result: null,
+      failureReason: null,
+      archivedAt,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const transport = new FakeWorkshopTransport({
+      tasks: [
+        makeNode('n-root', 'Root Epic', 'in_progress', null),
+        makeNode('n-mid-a', 'Mid Stage A', 'in_progress', 'n-root'),
+        makeNode('n-mid-b', 'Mid Stage B', 'completed', 'n-root'),
+        makeNode('n-leaf-done', 'Leaf Done', 'completed', 'n-mid-a'),
+        makeNode('n-leaf-ready', 'Leaf Ready', 'ready', 'n-mid-a'),
+        makeNode('n-grand-done', 'Grandchild Done', 'completed', 'n-mid-b'),
+        makeNode(
+          'n-orphan-arch',
+          'Orphan Archived Leaf',
+          'completed',
+          'n-root',
+          '2026-12-02T12:00:00.000Z',
+        ),
+      ],
+    });
+
+    render(<App transport={transport} initialPath="/tasks" />);
+
+    const treeBtn = await screen.findByRole('button', { name: /^Tree$/i });
+    expect(treeBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('tab', { name: /^Active$/i })).toHaveAttribute('aria-selected', 'true');
+
+    const treeSection = screen.getByRole('region', { name: /Hierarchical task tree/i });
+    expect(within(treeSection).getByText('Root Epic')).toBeInTheDocument();
+    expect(within(treeSection).getByText('Leaf Done')).toBeInTheDocument();
+    expect(within(treeSection).getByText('Grandchild Done')).toBeInTheDocument();
+
+    // Recursive descendant rollups across all depths
+    expect(within(treeSection).getByText('3/5 done')).toBeInTheDocument();
+    expect(within(treeSection).getByText('1/2 done')).toBeInTheDocument();
+    expect(within(treeSection).getByText('1/1 done')).toBeInTheDocument();
+    expect(
+      within(treeSection).getByRole('progressbar', {
+        name: /3 of 5 descendant tasks completed/i,
+      }),
+    ).toBeInTheDocument();
+
+    // Per-node collapse & expand
+    const collapseMidA = within(treeSection).getByRole('button', { name: /Collapse Mid Stage A/i });
+    expect(collapseMidA).toHaveAttribute('aria-expanded', 'true');
+    await user.click(collapseMidA);
+    expect(
+      within(treeSection).getByRole('button', { name: /Expand Mid Stage A/i }),
+    ).toHaveAttribute('aria-expanded', 'false');
+    expect(within(treeSection).queryByText('Leaf Done')).toBeNull();
+
+    await user.click(within(treeSection).getByRole('button', { name: /Expand Mid Stage A/i }));
+    expect(within(treeSection).getByText('Leaf Done')).toBeInTheDocument();
+
+    // Collapse All & Expand All
+    await user.click(within(treeSection).getByRole('button', { name: /Collapse All/i }));
+    expect(within(treeSection).queryByText('Mid Stage A')).toBeNull();
+    expect(within(treeSection).queryByText('Grandchild Done')).toBeNull();
+
+    await user.click(within(treeSection).getByRole('button', { name: /Expand All/i }));
+    expect(within(treeSection).getByText('Mid Stage A')).toBeInTheDocument();
+    expect(within(treeSection).getByText('Grandchild Done')).toBeInTheDocument();
+
+    // Out-of-scope orphan promotion in Archived tab
+    await user.click(screen.getByRole('tab', { name: /^Archived$/i }));
+    expect(await within(treeSection).findByText('Orphan Archived Leaf')).toBeInTheDocument();
+    expect(within(treeSection).queryByText('Root Epic')).toBeNull();
+  });
+
+  it('supports muted-ancestor filtering, inline + Subtask, row Archive/Unarchive with 409 feedback, and 4-locale i18n in TaskTree', async () => {
+    const user = userEvent.setup();
+    const now = '2026-12-02T13:30:00.000Z';
+    const makeNode = (
+      id: string,
+      title: string,
+      status: Task['status'],
+      parentTaskId: string | null = null,
+    ): Task => ({
+      id,
+      projectId: 'proj-default',
+      parentTaskId,
+      title,
+      description: '',
+      status,
+      priority: 2,
+      tags: [],
+      requiredCapabilities: [],
+      blockedBy: [],
+      scheduledAt: null,
+      requireReview: false,
+      assigneeId: null,
+      leaseDurationSeconds: 900,
+      leaseExpiresAt: null,
+      retryCount: 0,
+      maxRetries: 3,
+      result: null,
+      failureReason: null,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const transport = new FakeWorkshopTransport({
+      tasks: [
+        makeNode('r-1', 'Parent Lantern', 'in_progress', null),
+        makeNode('c-1', 'Branch Frame', 'in_progress', 'r-1'),
+        makeNode('g-1', 'Target Copper Pin', 'ready', 'c-1'),
+        makeNode('c-2', 'Clean Completed Finial', 'completed', 'r-1'),
+        makeNode('r-blocked', 'Blocked Done Root', 'completed', null),
+        makeNode('c-active-block', 'Active Blocker Child', 'ready', 'r-blocked'),
+      ],
+    });
+
+    render(<App transport={transport} initialPath="/tasks" />);
+    const treeSection = await screen.findByRole('region', { name: /Hierarchical task tree/i });
+    expect(await within(treeSection).findByText('Target Copper Pin')).toBeInTheDocument();
+
+    // Collapse all, then search for Target Copper Pin -> auto-expands muted ancestors
+    await user.click(within(treeSection).getByRole('button', { name: /Collapse All/i }));
+    expect(within(treeSection).queryByText('Target Copper Pin')).toBeNull();
+
+    const searchInput = screen.getByLabelText(/Search tasks/i);
+    await user.type(searchInput, 'Target Copper Pin');
+    expect(await within(treeSection).findByText('Target Copper Pin')).toBeInTheDocument();
+    expect(within(treeSection).queryByText('Clean Completed Finial')).toBeNull();
+
+    const parentCard = within(treeSection)
+      .getByText('Parent Lantern')
+      .closest('[data-muted-ancestor]');
+    const branchCard = within(treeSection)
+      .getByText('Branch Frame')
+      .closest('[data-muted-ancestor]');
+    const targetCard = within(treeSection)
+      .getByText('Target Copper Pin')
+      .closest('[data-muted-ancestor]');
+    expect(parentCard).toHaveAttribute('data-muted-ancestor', 'true');
+    expect(branchCard).toHaveAttribute('data-muted-ancestor', 'true');
+    expect(targetCard).toBeNull();
+
+    await user.clear(searchInput);
+
+    // Status filter also renders non-matching ancestors muted
+    const statusSelect = screen.getByLabelText(/^Status$/i);
+    await user.selectOptions(statusSelect, 'ready');
+    expect(
+      within(treeSection).getByText('Parent Lantern').closest('[data-muted-ancestor]'),
+    ).toHaveAttribute('data-muted-ancestor', 'true');
+    expect(within(treeSection).getByText('Target Copper Pin')).toBeInTheDocument();
+    expect(within(treeSection).queryByText('Clean Completed Finial')).toBeNull();
+    await user.selectOptions(statusSelect, '');
+
+    // Inline + Subtask on Branch Frame (without popping open TaskInspectorModal)
+    await user.click(
+      within(treeSection).getByRole('button', { name: /Add subtask under Branch Frame/i }),
+    );
+    const subtaskInput = within(treeSection).getByLabelText(/New subtask title for Branch Frame/i);
+    await user.type(subtaskInput, 'Polish Brass Rivet');
+    await user.click(within(treeSection).getByRole('button', { name: /^Add$/i }));
+    expect(await within(treeSection).findByText('Polish Brass Rivet')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    // Row-level Archive on Blocked Done Root displays inline 409 Conflict alert
+    await user.click(
+      within(treeSection).getByRole('button', { name: /Archive Blocked Done Root/i }),
+    );
+    expect(await within(treeSection).findByRole('alert')).toHaveTextContent(/409 Conflict/i);
+
+    // Row-level Archive on Clean Completed Finial removes from Active tree; Unarchive in All scope restores
+    await user.click(
+      within(treeSection).getByRole('button', { name: /Archive Clean Completed Finial/i }),
+    );
+    expect(within(treeSection).queryByText('Clean Completed Finial')).toBeNull();
+
+    await user.click(screen.getByRole('tab', { name: /^All$/i }));
+    expect(await within(treeSection).findByText('Clean Completed Finial')).toBeInTheDocument();
+    expect(
+      within(treeSection).queryByRole('button', {
+        name: /Add subtask under Clean Completed Finial/i,
+      }),
+    ).toBeNull();
+    expect(
+      within(treeSection).getByRole('button', { name: /Unarchive Clean Completed Finial/i }),
+    ).toBeInTheDocument();
+    await user.click(
+      within(treeSection).getByRole('button', { name: /Unarchive Clean Completed Finial/i }),
+    );
+    expect(
+      await within(treeSection).findByRole('button', {
+        name: /Add subtask under Clean Completed Finial/i,
+      }),
+    ).toBeInTheDocument();
+
+    // 4-locale i18n for Tree view controls (ja, zh-CN, zh-TW)
+    const langSelect = screen.getByLabelText(/Language/i);
+    await user.selectOptions(langSelect, 'ja');
+    expect(screen.getByRole('button', { name: /^ツリー$/ })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByRole('button', { name: /すべて展開/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /すべて折りたたむ/ })).toBeInTheDocument();
+
+    await user.selectOptions(langSelect, 'zh-CN');
+    expect(screen.getByRole('button', { name: /^树形$/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: /全部展开/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /全部折叠/ })).toBeInTheDocument();
+
+    await user.selectOptions(langSelect, 'zh-TW');
+    expect(screen.getByRole('button', { name: /^樹狀$/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: /全部展開/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /全部收合/ })).toBeInTheDocument();
+  });
+
+  it('deduplicates archived listTasks fetch on project switch and caps TaskTree visual depth at 12rem', async () => {
+    const user = userEvent.setup();
+    const now = '2026-12-02T14:00:00.000Z';
+    const makeDeepNode = (
+      id: string,
+      projectId: string,
+      title: string,
+      parentTaskId: string | null,
+      archivedAt: string | null = null,
+    ): Task => ({
+      id,
+      projectId,
+      parentTaskId,
+      title,
+      description: '',
+      status: archivedAt ? 'completed' : 'ready',
+      priority: 1,
+      tags: [],
+      requiredCapabilities: [],
+      blockedBy: [],
+      scheduledAt: null,
+      requireReview: false,
+      assigneeId: null,
+      leaseDurationSeconds: 900,
+      leaseExpiresAt: null,
+      retryCount: 0,
+      maxRetries: 3,
+      result: null,
+      failureReason: null,
+      archivedAt,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const deepChain: Task[] = [];
+    for (let i = 0; i < 10; i++) {
+      deepChain.push(
+        makeDeepNode(
+          `deep-${i}`,
+          'proj-default',
+          `Depth Level ${i}`,
+          i === 0 ? null : `deep-${i - 1}`,
+        ),
+      );
+    }
+
+    const transport = new FakeWorkshopTransport({
+      projects: [
+        {
+          id: 'proj-default',
+          slug: 'default',
+          name: 'Default Workshop',
+          description: '',
+          webhooks: [],
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          id: 'proj-2',
+          slug: 'second',
+          name: 'Second Guild',
+          description: '',
+          webhooks: [],
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      tasks: [
+        ...deepChain,
+        makeDeepNode('arch-p2', 'proj-2', 'Archived Guild Item', null, '2026-12-02T13:00:00.000Z'),
+      ],
+    });
+    const listTasksSpy = vi.spyOn(transport, 'listTasks');
+
+    render(<App transport={transport} initialPath="/tasks" />);
+    const treeSection = await screen.findByRole('region', { name: /Hierarchical task tree/i });
+    expect(await within(treeSection).findByText('Depth Level 9')).toBeInTheDocument();
+
+    const depth8Card = within(treeSection)
+      .getByText('Depth Level 8')
+      .closest('div[style]') as HTMLElement;
+    const depth9Card = within(treeSection)
+      .getByText('Depth Level 9')
+      .closest('div[style]') as HTMLElement;
+    expect(depth8Card.style.marginLeft).toBe('12rem');
+    expect(depth9Card.style.marginLeft).toBe('12rem');
+
+    await user.click(screen.getByRole('tab', { name: /^Archived$/i }));
+    listTasksSpy.mockClear();
+
+    await user.selectOptions(screen.getByLabelText(/Active Project/i), 'proj-2');
+    expect(await within(treeSection).findByText('Archived Guild Item')).toBeInTheDocument();
+
+    const archivedCallsForProj2 = listTasksSpy.mock.calls.filter(
+      ([q]) => q?.projectId === 'proj-2' && q?.archived === 'archived',
+    );
+    expect(archivedCallsForProj2).toHaveLength(1);
   });
 });

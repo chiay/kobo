@@ -60,6 +60,7 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
     const now = this.clock.now();
     const filter: Record<string, unknown> = {
       status: 'pending',
+      archivedAt: null,
       $or: [{ scheduledAt: null }, { scheduledAt: { $lte: now } }],
     };
     if (candidateIds && candidateIds.length > 0) {
@@ -74,7 +75,7 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
       if (!satisfied) continue;
 
       const updated = await this.taskModel.findOneAndUpdate(
-        { _id: task._id, status: 'pending' },
+        { _id: task._id, status: 'pending', archivedAt: null },
         { $set: { status: 'ready' } },
         { returnDocument: 'after' },
       );
@@ -109,6 +110,7 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
     const expiredTasks = await this.taskModel
       .find({
         status: 'in_progress',
+        archivedAt: null,
         leaseExpiresAt: { $ne: null, $lte: now },
       })
       .exec();
@@ -124,6 +126,7 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
         {
           _id: task._id,
           status: 'in_progress',
+          archivedAt: null,
           leaseExpiresAt: task.leaseExpiresAt,
         },
         {

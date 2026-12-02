@@ -1,12 +1,14 @@
 import { createContext, use, useEffect, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  isArchivableTaskStatus,
   isTerminalTaskStatus,
   TASK_PRIORITIES,
   type TaskDetail,
   type TaskPriority,
 } from '@kobo/shared';
-import { CheckCircle2 } from 'lucide-react';
+import { Archive, CheckCircle2 } from 'lucide-react';
+import { getWorkshopErrorMessage } from '../api/transport';
 import { MarkdownDescription } from '../components/MarkdownDescription';
 import { WideModalDialog } from '../components/ModalDialog';
 import {
@@ -24,93 +26,188 @@ function useInspectedTask(): TaskDetail {
   return task;
 }
 
+function TaskInspectorArchivedBanner() {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage || 'en';
+  const task = useInspectedTask();
+  if (!task.archivedAt) return null;
+
+  return (
+    <div
+      role="status"
+      className="flex items-start gap-2.5 rounded-lg border border-amber-700/60 bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-100"
+    >
+      <Archive className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+      <div className="space-y-0.5">
+        <p className="font-semibold text-amber-200">{t('taskDetail.archivedBannerTitle')}</p>
+        <p className="text-amber-100/80">
+          {t('taskDetail.archivedBannerAtPrefix')}{' '}
+          <time dateTime={task.archivedAt}>{new Date(task.archivedAt).toLocaleString(locale)}</time>
+          {t('taskDetail.archivedBannerAtSuffix')}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 function TaskInspectorStatusBar() {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage || 'en';
   const task = useInspectedTask();
   const {
     state: { artisans },
-    actions: { assignTask, cancelTask, requeueTask },
+    actions: { assignTask, cancelTask, requeueTask, archiveTask, unarchiveTask },
     meta: { capabilities },
   } = useWorkshop();
   const [assignTarget, setAssignTarget] = useState('');
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const isArchived = Boolean(task.archivedAt);
+  const canArchive =
+    !isArchived && isArchivableTaskStatus(task.status) && capabilities.canArchiveTask;
+  const canUnarchive = isArchived && capabilities.canUnarchiveTask;
+
+  useEffect(() => {
+    setActionError(null);
+  }, [task.id, task.archivedAt, task.status]);
+
+  const handleArchive = async () => {
+    setActionError(null);
+    setArchiveBusy(true);
+    try {
+      await archiveTask(task.id);
+    } catch (err) {
+      setActionError(getWorkshopErrorMessage(err, t('errors.archiveTask')));
+    } finally {
+      setArchiveBusy(false);
+    }
+  };
+
+  const handleUnarchive = async () => {
+    setActionError(null);
+    setArchiveBusy(true);
+    try {
+      await unarchiveTask(task.id);
+    } catch (err) {
+      setActionError(getWorkshopErrorMessage(err, t('errors.unarchiveTask')));
+    } finally {
+      setArchiveBusy(false);
+    }
+  };
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-800 bg-stone-950/70 px-3 py-2 text-xs">
-      <div className="flex flex-wrap items-center gap-3">
-        <span className="font-mono uppercase text-amber-300">{t(`status.${task.status}`)}</span>
-        <span className="text-stone-400">
-          {t('taskDetail.assignee')}{' '}
-          <strong className="text-stone-200">{task.assigneeId ?? t('common.unassigned')}</strong>
-        </span>
-        {task.leaseExpiresAt ? (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-800 bg-stone-950/70 px-3 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="font-mono uppercase text-amber-300">{t(`status.${task.status}`)}</span>
           <span className="text-stone-400">
-            {t('taskDetail.leaseUntil')}{' '}
-            <time dateTime={task.leaseExpiresAt}>
-              {new Date(task.leaseExpiresAt).toLocaleTimeString(locale)}
-            </time>
+            {t('taskDetail.assignee')}{' '}
+            <strong className="text-stone-200">{task.assigneeId ?? t('common.unassigned')}</strong>
           </span>
-        ) : null}
-      </div>
+          {task.leaseExpiresAt ? (
+            <span className="text-stone-400">
+              {t('taskDetail.leaseUntil')}{' '}
+              <time dateTime={task.leaseExpiresAt}>
+                {new Date(task.leaseExpiresAt).toLocaleTimeString(locale)}
+              </time>
+            </span>
+          ) : null}
+        </div>
 
-      <div className="flex flex-wrap items-center gap-2">
-        {task.status === 'ready' && capabilities.canAssignTask ? (
-          <div className="flex items-center gap-1">
-            <label htmlFor="assign-artisan-select" className="visually-hidden">
-              {t('taskDetail.assignLabel')}
-            </label>
-            <select
-              id="assign-artisan-select"
-              value={assignTarget}
-              onChange={(e) => setAssignTarget(e.target.value)}
-              className="rounded border border-stone-700 bg-stone-900 px-2 py-1 text-xs text-stone-200"
-            >
-              <option value="">{t('taskDetail.assignPlaceholder')}</option>
-              <option value="foreman">{t('taskDetail.foreman')}</option>
-              {artisans.map((a) => (
-                <option key={a.id} value={a.handle}>
-                  @{a.handle}
-                </option>
-              ))}
-            </select>
+        <div className="flex flex-wrap items-center gap-2">
+          {task.status === 'ready' && capabilities.canAssignTask ? (
+            <div className="flex items-center gap-1">
+              <label htmlFor="assign-artisan-select" className="visually-hidden">
+                {t('taskDetail.assignLabel')}
+              </label>
+              <select
+                id="assign-artisan-select"
+                disabled={isArchived}
+                value={assignTarget}
+                onChange={(e) => setAssignTarget(e.target.value)}
+                className="rounded border border-stone-700 bg-stone-900 px-2 py-1 text-xs text-stone-200 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <option value="">{t('taskDetail.assignPlaceholder')}</option>
+                <option value="foreman">{t('taskDetail.foreman')}</option>
+                {artisans.map((a) => (
+                  <option key={a.id} value={a.handle}>
+                    @{a.handle}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={!assignTarget || isArchived}
+                onClick={async () => {
+                  if (!assignTarget || isArchived) return;
+                  await assignTask(task.id, assignTarget);
+                  setAssignTarget('');
+                }}
+                className="rounded bg-sky-700 px-2 py-1 text-xs text-white hover:bg-sky-600 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {t('taskDetail.assignBtn')}
+              </button>
+            </div>
+          ) : null}
+
+          {(task.status === 'failed' || task.status === 'cancelled') &&
+          capabilities.canRequeueTask ? (
             <button
               type="button"
-              disabled={!assignTarget}
-              onClick={async () => {
-                if (!assignTarget) return;
-                await assignTask(task.id, assignTarget);
-                setAssignTarget('');
-              }}
-              className="rounded bg-sky-700 px-2 py-1 text-xs text-white hover:bg-sky-600 disabled:opacity-40"
+              disabled={isArchived}
+              onClick={() => void requeueTask(task.id)}
+              className="rounded bg-emerald-700 px-2.5 py-1 text-xs text-white hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              {t('taskDetail.assignBtn')}
+              {t('taskDetail.requeueBtn')}
             </button>
-          </div>
-        ) : null}
+          ) : null}
 
-        {(task.status === 'failed' || task.status === 'cancelled') &&
-        capabilities.canRequeueTask ? (
-          <button
-            type="button"
-            onClick={() => void requeueTask(task.id)}
-            className="rounded bg-emerald-700 px-2.5 py-1 text-xs text-white hover:bg-emerald-600"
-          >
-            {t('taskDetail.requeueBtn')}
-          </button>
-        ) : null}
+          {task.status !== 'completed' &&
+          task.status !== 'cancelled' &&
+          capabilities.canCancelTask ? (
+            <button
+              type="button"
+              disabled={isArchived}
+              onClick={() => void cancelTask(task.id)}
+              className="rounded border border-rose-800 px-2.5 py-1 text-xs text-rose-300 hover:bg-rose-950/50 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {t('taskDetail.cancelBtn')}
+            </button>
+          ) : null}
 
-        {task.status !== 'completed' &&
-        task.status !== 'cancelled' &&
-        capabilities.canCancelTask ? (
-          <button
-            type="button"
-            onClick={() => void cancelTask(task.id)}
-            className="rounded border border-rose-800 px-2.5 py-1 text-xs text-rose-300 hover:bg-rose-950/50"
-          >
-            {t('taskDetail.cancelBtn')}
-          </button>
-        ) : null}
+          {canArchive ? (
+            <button
+              type="button"
+              disabled={archiveBusy}
+              onClick={() => void handleArchive()}
+              className="rounded border border-amber-700/70 bg-amber-950/40 px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-amber-900/50 disabled:opacity-40"
+            >
+              {archiveBusy ? t('taskDetail.archivingBtn') : t('taskDetail.archiveBtn')}
+            </button>
+          ) : null}
+
+          {canUnarchive ? (
+            <button
+              type="button"
+              disabled={archiveBusy}
+              onClick={() => void handleUnarchive()}
+              className="rounded bg-amber-600 px-2.5 py-1 text-xs font-semibold text-stone-950 hover:bg-amber-500 disabled:opacity-40"
+            >
+              {archiveBusy ? t('taskDetail.unarchivingBtn') : t('taskDetail.unarchiveBtn')}
+            </button>
+          ) : null}
+        </div>
       </div>
+
+      {actionError ? (
+        <div
+          role="alert"
+          className="rounded-lg border border-rose-800/80 bg-rose-950/40 px-3 py-2 text-xs text-rose-200"
+        >
+          {actionError}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -191,7 +288,7 @@ function TaskInspectorEditForm() {
     actions: { updateTask, setDescriptionRenderMode },
   } = useWorkshop();
 
-  const isTerminal = isTerminalTaskStatus(task.status);
+  const isReadOnly = isTerminalTaskStatus(task.status) || Boolean(task.archivedAt);
   const [editTitle, setEditTitle] = useState(task.title);
   const [editDescription, setEditDescription] = useState(task.description);
   const [editPriority, setEditPriority] = useState<TaskPriority>(task.priority);
@@ -206,11 +303,11 @@ function TaskInspectorEditForm() {
     }
   }, [task.title, task.description, task.priority, isDirty]);
 
-  const showDescriptionEditor = isEditingDescription && !isTerminal;
+  const showDescriptionEditor = isEditingDescription && !isReadOnly;
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
-    if (isTerminal) return;
+    if (isReadOnly) return;
     await updateTask(task.id, {
       title: editTitle.trim(),
       description: editDescription.trim(),
@@ -231,7 +328,7 @@ function TaskInspectorEditForm() {
           name="title"
           type="text"
           required
-          disabled={isTerminal}
+          disabled={isReadOnly}
           value={editTitle}
           onChange={(e) => {
             setEditTitle(e.target.value);
@@ -284,7 +381,7 @@ function TaskInspectorEditForm() {
             >
               {t('taskDetail.plainMode')}
             </button>
-            {!isTerminal ? (
+            {!isReadOnly ? (
               <button
                 type="button"
                 aria-pressed={showDescriptionEditor}
@@ -329,7 +426,7 @@ function TaskInspectorEditForm() {
           <select
             id="edit-priority"
             name="priority"
-            disabled={isTerminal}
+            disabled={isReadOnly}
             value={editPriority}
             onChange={(e) => {
               setEditPriority(Number(e.target.value) as TaskPriority);
@@ -345,7 +442,7 @@ function TaskInspectorEditForm() {
           </select>
         </div>
 
-        {!isTerminal ? (
+        {!isReadOnly ? (
           <button
             type="submit"
             className="rounded-lg bg-amber-600 px-3.5 py-2 text-sm font-medium text-stone-950 hover:bg-amber-500"
@@ -378,6 +475,7 @@ export function TaskInspectorModal() {
       {selectedTask ? (
         <TaskInspectorContext value={selectedTask}>
           <div key={selectedTask.id} className="space-y-5">
+            <TaskInspectorArchivedBanner />
             <TaskInspectorStatusBar />
             <TaskInspectorReviewGate />
             <TaskOutcomeCallouts task={selectedTask} />

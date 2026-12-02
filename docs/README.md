@@ -11,6 +11,7 @@ Living architecture, specification, and domain documentation index for **Kobo**,
 
 - [SPEC-0001: Kobo (`工房`) — Human & AI Artisan Task Workshop Suite](./specs/0001-kobo-workshop-suite.md) (`implemented`)
 - [SPEC-0002: Task Description Markdown Rendering & Preview](./specs/0002-task-description-markdown-rendering.md) (`implemented`)
+- [SPEC-0003: Task Archiving, Completed Shelf Clearing & Dedicated Tasks Tree](./specs/0003-task-archiving-shelf-clearing-and-tasks-tree.md) (`implemented`)
 - [Kobo MCP Usage & DX Analysis](./mcp-usage-analysis.md) — Empirical telemetry, payload/ergonomics findings, and prioritized MCP improvement roadmap collected during SPEC-0001 execution (P0 and P2 fixes resolved in `b25daf2`).
 
 ## Architectural Decision Records (ADRs)
@@ -31,3 +32,4 @@ Living architecture, specification, and domain documentation index for **Kobo**,
 14. [ADR 0014: Multi-Target Docker Packaging with Unified `kobo` Image and `docker-compose.yml`](./adr/0014-docker-packaging-topology.md)
 15. [ADR 0015: Unified 2D Pixel-Grid Renderer and Dedicated Atelier Space](./adr/0015-unified-2d-pixel-grid-renderer-and-atelier.md)
 16. [ADR 0016: Palette-Indexed Paper-Doll Pixel Atlases and Handle-Seeded Artisan Traits](./adr/0016-palette-indexed-paper-doll-sprites-and-artisan-traits.md)
+17. [ADR 0017: Orthogonal Task Archiving, Reactive Shelf Clearing, and Dedicated Tasks Tree Page](./adr/0017-orthogonal-task-archiving-and-tasks-tree-page.md)

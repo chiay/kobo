@@ -1,5 +1,7 @@
 import { createContext, use } from 'react';
 import type {
+  ArchiveCompletedResult,
+  ArchiveTaskResult,
   Artisan,
   CreateProjectInput,
   CreateTaskInput,
@@ -7,17 +9,25 @@ import type {
   RegisterArtisanInput,
   ResolveReviewInput,
   Task,
+  TaskArchiveFilter,
   TaskDetail,
   TaskStatus,
+  UnarchiveTaskResult,
   UpdateTaskInput,
   WebhookSubscriptionInput,
   WorkshopStation,
 } from '@kobo/shared';
 import type { WorkshopSceneProjection } from '../workshop/sceneProjection';
 
-export type WorkspaceView = 'split' | 'stage' | 'kanban' | 'table';
+export type WorkspaceView = 'split' | 'stage';
+export type TasksPageView = 'tree' | 'kanban' | 'table';
 export type WorkshopModalId = 'createTask' | 'createProject' | 'artisans' | 'webhooks';
 export type DescriptionRenderMode = 'markdown' | 'plain';
+
+export interface ClearShelfNotice {
+  archivedCount: number;
+  skippedActiveParentCount: number;
+}
 
 export interface WorkshopState {
   projects: Project[];
@@ -25,6 +35,10 @@ export interface WorkshopState {
   activeProject: Project | undefined;
   tasks: Task[];
   filteredTasks: Task[];
+  archiveScope: TaskArchiveFilter;
+  tasksPageTasks: Task[];
+  filteredTasksPageTasks: Task[];
+  tasksPageView: TasksPageView;
   artisans: Artisan[];
   viewMode: WorkspaceView;
   descriptionRenderMode: DescriptionRenderMode;
@@ -35,11 +49,16 @@ export interface WorkshopState {
   errorMessage: string | null;
   selectedTask: TaskDetail | null;
   activeModal: WorkshopModalId | null;
+  canClearShelf: boolean;
+  isClearingShelf: boolean;
+  clearShelfNotice: ClearShelfNotice | null;
 }
 
 export interface WorkshopActions {
   selectProject: (projectId: string) => Promise<void>;
   setViewMode: (mode: WorkspaceView) => void;
+  setArchiveScope: (scope: TaskArchiveFilter) => void;
+  setTasksPageView: (mode: TasksPageView) => void;
   setDescriptionRenderMode: (mode: DescriptionRenderMode) => void;
   setStatusFilter: (status: TaskStatus | '') => void;
   setSearchText: (text: string) => void;
@@ -58,6 +77,10 @@ export interface WorkshopActions {
   cancelTask: (taskId: string) => Promise<void>;
   requeueTask: (taskId: string) => Promise<void>;
   resolveReview: (taskId: string, input: ResolveReviewInput) => Promise<void>;
+  archiveTask: (taskId: string) => Promise<ArchiveTaskResult | null>;
+  unarchiveTask: (taskId: string) => Promise<UnarchiveTaskResult | null>;
+  clearCompletedShelf: () => Promise<ArchiveCompletedResult | null>;
+  dismissClearShelfNotice: () => void;
   addWebhook: (projectId: string, input: WebhookSubscriptionInput) => Promise<void>;
   deleteWebhook: (projectId: string, webhookId: string) => Promise<void>;
   registerArtisan: (input: RegisterArtisanInput) => Promise<void>;
@@ -71,6 +94,9 @@ export interface WorkshopMeta {
     canCancelTask: boolean;
     canRequeueTask: boolean;
     canResolveReview: boolean;
+    canArchiveTask: boolean;
+    canUnarchiveTask: boolean;
+    canClearShelf: boolean;
   };
 }
 
@@ -78,6 +104,18 @@ export interface WorkshopContextValue {
   state: WorkshopState;
   actions: WorkshopActions;
   meta: WorkshopMeta;
+}
+
+export function matchesTaskFilter(
+  task: Task,
+  normalizedQuery: string,
+  statusFilter: TaskStatus | '',
+): boolean {
+  if (statusFilter && task.status !== statusFilter) return false;
+  if (!normalizedQuery) return true;
+  const hay =
+    `${task.title} ${task.description} ${task.tags.join(' ')} ${task.requiredCapabilities.join(' ')}`.toLowerCase();
+  return hay.includes(normalizedQuery);
 }
 
 export const WorkshopContext = createContext<WorkshopContextValue | null>(null);

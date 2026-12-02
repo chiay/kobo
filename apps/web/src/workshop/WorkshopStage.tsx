@@ -1,14 +1,20 @@
 import { useState } from 'react';
-import { Maximize2, Minus, Plus, RotateCcw } from 'lucide-react';
+import { Archive, Maximize2, Minus, Plus, RotateCcw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { WorkshopStation } from '@kobo/shared';
 import { ArtisanPortrait } from '../components/ArtisanPortrait';
+import type { ClearShelfNotice } from '../workspace/WorkshopContext';
 import type { WorkshopSceneProjection } from './sceneProjection';
 import { WorkshopCanvas2D } from './WorkshopCanvas2D';
 
 interface WorkshopStageProps {
   projection: WorkshopSceneProjection;
   expanded?: boolean;
+  canClearShelf?: boolean;
+  isClearingShelf?: boolean;
+  clearShelfNotice?: ClearShelfNotice | null;
+  onClearShelf?: () => void;
+  onDismissClearShelfNotice?: () => void;
   onSelectStation: (station: WorkshopStation) => void;
   onSelectArtisan: (artisanId: string, activeTaskId: string | null) => void;
   onOpenAtelier?: () => void;
@@ -20,6 +26,11 @@ const MAX_ZOOM = 4;
 export function WorkshopStage({
   projection,
   expanded = false,
+  canClearShelf = false,
+  isClearingShelf = false,
+  clearShelfNotice = null,
+  onClearShelf,
+  onDismissClearShelfNotice,
   onSelectStation,
   onSelectArtisan,
   onOpenAtelier,
@@ -83,6 +94,17 @@ export function WorkshopStage({
               : <strong className="font-mono">{st.count}</strong>
             </button>
           ))}
+          {canClearShelf && onClearShelf && (
+            <button
+              type="button"
+              disabled={isClearingShelf}
+              onClick={onClearShelf}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-teal-600/70 bg-teal-950/60 px-2.5 py-1 text-xs font-medium text-teal-200 hover:bg-teal-900/60 focus-visible:outline-2 focus-visible:outline-amber-400 disabled:opacity-40"
+            >
+              <Archive className="h-3 w-3" aria-hidden="true" />
+              {isClearingShelf ? t('stage.clearingShelf') : t('stage.clearShelf')}
+            </button>
+          )}
           {onOpenAtelier && (
             <button
               type="button"
@@ -95,6 +117,31 @@ export function WorkshopStage({
           )}
         </div>
       </div>
+
+      {clearShelfNotice && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-teal-800/60 bg-teal-950/35 px-3 py-2 text-xs text-teal-100 sm:px-4"
+        >
+          <span>
+            {clearShelfNotice.skippedActiveParentCount > 0
+              ? t('stage.clearShelfNoticeWithSkipped', {
+                  count: clearShelfNotice.archivedCount,
+                  skippedCount: clearShelfNotice.skippedActiveParentCount,
+                })
+              : t('stage.clearShelfNotice', { count: clearShelfNotice.archivedCount })}
+          </span>
+          {onDismissClearShelfNotice && (
+            <button
+              type="button"
+              onClick={onDismissClearShelfNotice}
+              className="text-xs text-teal-200 underline hover:text-white"
+            >
+              {t('common.dismiss')}
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="relative">
         <WorkshopCanvas2D

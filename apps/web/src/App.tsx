@@ -6,6 +6,7 @@ import { WebhooksModal } from './components/WebhooksModal';
 import { CreateProjectModal } from './workspace/CreateProjectModal';
 import { CreateTaskModal } from './workspace/CreateTaskModal';
 import { TaskInspectorModal } from './workspace/TaskInspectorModal';
+import { TasksPage } from './workspace/TasksPage';
 import { usePathnameRoute, type KoboRoute } from './workspace/usePathnameRoute';
 import { useWorkshop, type WorkspaceView } from './workspace/WorkshopContext';
 import { WorkshopProvider } from './workspace/WorkshopProvider';
@@ -59,14 +60,17 @@ export function App({
   return (
     <WorkshopProvider transport={transport} initialView={initialView}>
       {route === '/atelier' ? (
-        <AtelierPage onBackToDashboard={() => navigate('/')} />
+        <AtelierPage onBackToDashboard={() => navigate('/')} onNavigate={navigate} />
+      ) : route === '/tasks' ? (
+        <TasksPage onNavigate={navigate} />
       ) : (
         <div className="min-h-dvh bg-stone-950 text-stone-100">
           <WorkspaceHeader.Root>
             <WorkspaceHeader.TopBar>
               <WorkspaceHeader.Brand />
-              <WorkspaceHeader.PrimaryActions onOpenAtelier={() => navigate('/atelier')} />
+              <WorkspaceHeader.PrimaryActions />
             </WorkspaceHeader.TopBar>
+            <WorkspaceHeader.Nav currentRoute="/" onNavigate={navigate} />
             <WorkspaceHeader.Controls>
               <WorkspaceHeader.ViewSwitcher />
               <WorkspaceHeader.ProjectSwitcher />

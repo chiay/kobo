@@ -27,6 +27,12 @@ export class TasksController {
     return this.tasksService.claimNextTask(body, actorId);
   }
 
+  @Post('archive-completed')
+  @ForemanOnly()
+  async archiveCompletedTasks(@Body() body: unknown) {
+    return this.tasksService.archiveCompletedTasks(body);
+  }
+
   @Get(':id')
   async getTask(@Param('id') id: string, @Query() query: Record<string, unknown>) {
     return this.tasksService.getTask(id, query);
@@ -124,5 +130,17 @@ export class TasksController {
   @ForemanOnly()
   async requeueTask(@Param('id') id: string) {
     return this.tasksService.requeueTask(id);
+  }
+
+  @Post(':id/archive')
+  @ForemanOnly()
+  async archiveTask(@Param('id') id: string) {
+    return this.tasksService.archiveTask(id);
+  }
+
+  @Post(':id/unarchive')
+  @ForemanOnly()
+  async unarchiveTask(@Param('id') id: string) {
+    return this.tasksService.unarchiveTask(id);
   }
 }

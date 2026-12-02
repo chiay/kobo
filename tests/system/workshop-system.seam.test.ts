@@ -1884,4 +1884,700 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       }
     });
   });
+
+  describe('SPEC-0003 Slice 01: Orthogonal Task Archiving, Subtree Cascade & Read-Only Guard', () => {
+    it('excludes archived tasks by default in REST/MCP, enforces subtree archive/unarchive, read-only 409 guards, parent integrity, @ForemanOnly auth, and SSE/webhook events', async () => {
+      const receivedWebhooks: Array<{ event: string; signature: string; rawBody: string }> = [];
+      const webhookSecret = 'kobo-archive-secret-99';
+      const sinkServer = http.createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+          receivedWebhooks.push({
+            event: String(req.headers['x-kobo-event'] || ''),
+            signature: String(req.headers['x-kobo-signature'] || ''),
+            rawBody: Buffer.concat(chunks).toString('utf8'),
+          });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+        });
+      });
+      await new Promise<void>((resolve) => sinkServer.listen(0, '127.0.0.1', () => resolve()));
+      const sinkPort = (sinkServer.address() as AddressInfo).port;
+
+      try {
+        const projRes = await axios.post(`${apiUrl}/projects`, {
+          slug: 'archive-slice01-proj',
+          name: 'Archive Slice 01 Project',
+        });
+        const projectId = projRes.data.id as string;
+
+        const otherProjRes = await axios.post(`${apiUrl}/projects`, {
+          slug: 'archive-other-proj',
+          name: 'Other Project',
+        });
+        const otherProjectId = otherProjRes.data.id as string;
+
+        await axios.post(`${apiUrl}/projects/${projectId}/webhooks`, {
+          url: `http://127.0.0.1:${sinkPort}/hook`,
+          secret: webhookSecret,
+          events: ['task.archived', 'task.unarchived'],
+          enabled: true,
+        });
+
+        // Verify MCP does NOT expose archive/unarchive tools
+        const toolsList = await mcpClient.listTools();
+        const toolNames = toolsList.tools.map((t) => t.name);
+        expect(toolNames).not.toContain('archive_task');
+        expect(toolNames).not.toContain('unarchive_task');
+        expect(toolNames).not.toContain('archive_completed_tasks');
+
+        // Build 3-level hierarchy: parent -> childA (completed), childB (ready) -> grandchild (cancelled)
+        const parent = (await axios.post(`${apiUrl}/tasks`, { projectId, title: 'Parent Epic' }))
+          .data as { id: string };
+        const childA = (
+          await axios.post(`${apiUrl}/tasks`, {
+            projectId,
+            parentTaskId: parent.id,
+            title: 'Child A Done',
+          })
+        ).data as { id: string };
+        const childB = (
+          await axios.post(`${apiUrl}/tasks`, {
+            projectId,
+            parentTaskId: parent.id,
+            title: 'Child B Active',
+          })
+        ).data as { id: string };
+        const grandchild = (
+          await axios.post(`${apiUrl}/tasks`, {
+            projectId,
+            parentTaskId: childB.id,
+            title: 'Grandchild Cancelled',
+          })
+        ).data as { id: string };
+
+        // Complete childA, cancel grandchild
+        await axios.post(`${apiUrl}/tasks/${childA.id}/claim`, { artisanId: 'artisan-be' });
+        await axios.post(`${apiUrl}/tasks/${childA.id}/complete`, {
+          result: { summary: 'Child A complete' },
+        });
+        await axios.post(`${apiUrl}/tasks/${grandchild.id}/cancel`);
+
+        // Downstream task blocked by childA remains pending until childA completed, then becomes ready
+        const downstream = (
+          await axios.post(`${apiUrl}/tasks`, {
+            projectId,
+            title: 'Downstream After Child A',
+            blockedBy: [childA.id],
+          })
+        ).data as { id: string; status: string };
+        expect(downstream.status).toBe('ready');
+
+        // Archiving non-archivable active task fails with 409 Conflict
+        await expect(axios.post(`${apiUrl}/tasks/${childB.id}/archive`)).rejects.toMatchObject({
+          response: { status: 409 },
+        });
+
+        // Archiving completed parent while childB is ready fails with 409 listing blocking childB
+        await axios.post(`${apiUrl}/tasks/${parent.id}/claim`, { artisanId: 'artisan-be' });
+        await axios.post(`${apiUrl}/tasks/${parent.id}/complete`, {
+          result: { summary: 'Parent finished' },
+        });
+        await expect(axios.post(`${apiUrl}/tasks/${parent.id}/archive`)).rejects.toMatchObject({
+          response: {
+            status: 409,
+            data: { message: expect.stringContaining(childB.id) },
+          },
+        });
+
+        // Transition childB to failed -> entire subtree is now archivable
+        await axios.post(`${apiUrl}/tasks/${childB.id}/claim`, { artisanId: 'artisan-be' });
+        await axios.post(`${apiUrl}/tasks/${childB.id}/fail`, { reason: 'Temporary failure' });
+
+        // Capture SSE events on /api/events
+        const sseEvents: Array<{ type: string; payload: Record<string, unknown> }> = [];
+        const sseAbort = new AbortController();
+        const ssePromise = fetch(`${apiUrl}/events?projectId=${encodeURIComponent(projectId)}`, {
+          signal: sseAbort.signal,
+        })
+          .then(async (res) => {
+            const reader = res.body?.getReader();
+            if (!reader) return;
+            const decoder = new TextDecoder();
+            let buf = '';
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              buf += decoder.decode(value, { stream: true });
+              const frames = buf.split('\n\n');
+              buf = frames.pop() ?? '';
+              for (const frame of frames) {
+                const dataLine = frame.split('\n').find((line) => line.startsWith('data: '));
+                if (!dataLine) continue;
+                try {
+                  const parsed = JSON.parse(dataLine.slice(6)) as {
+                    type?: string;
+                    payload?: Record<string, unknown>;
+                  };
+                  if (parsed.type === 'task.archived' || parsed.type === 'task.unarchived') {
+                    sseEvents.push({ type: parsed.type, payload: parsed.payload ?? {} });
+                  }
+                } catch {
+                  // Ignore keep-alive
+                }
+              }
+            }
+          })
+          .catch(() => {});
+
+        await new Promise((r) => setTimeout(r, 100));
+
+        // Archive parent subtree -> cascades to parent, childA, childB, grandchild
+        const archRes = await axios.post<{
+          task: { id: string; status: string; archivedAt: string | null };
+          archivedIds: string[];
+        }>(`${apiUrl}/tasks/${parent.id}/archive`);
+        expect(archRes.status).toBe(201);
+        expect(archRes.data.task.status).toBe('completed');
+        expect(archRes.data.task.archivedAt).toBeTruthy();
+        expect(archRes.data.archivedIds.sort()).toEqual(
+          [parent.id, childA.id, childB.id, grandchild.id].sort(),
+        );
+
+        // Idempotent repeat archive returns empty archivedIds without changing archivedAt
+        const idempotentRes = await axios.post<{
+          task: { archivedAt: string | null };
+          archivedIds: string[];
+        }>(`${apiUrl}/tasks/${parent.id}/archive`);
+        expect(idempotentRes.data.archivedIds).toEqual([]);
+        expect(idempotentRes.data.task.archivedAt).toBe(archRes.data.task.archivedAt);
+
+        // Activity log records 'archived'
+        const parentDetail = (await axios.get(`${apiUrl}/tasks/${parent.id}`)).data as {
+          activities: Array<{ kind: string }>;
+          subtasks: Array<{ id: string; archivedAt: string | null }>;
+        };
+        expect(parentDetail.activities.some((a) => a.kind === 'archived')).toBe(true);
+        expect(parentDetail.subtasks.every((s) => s.archivedAt !== null)).toBe(true);
+
+        // Default GET /api/tasks, MCP list_tasks, and kobo://projects/{id}/tasks exclude archived
+        const activeHttp = (
+          await axios.get<Array<{ id: string }>>(`${apiUrl}/tasks`, { params: { projectId } })
+        ).data;
+        expect(activeHttp.map((t) => t.id)).toEqual([downstream.id]);
+
+        const activeMcp = parseToolJson<Array<{ id: string }>>(
+          (await mcpClient.callTool({
+            name: 'list_tasks',
+            arguments: { projectId },
+          })) as never,
+        );
+        expect(activeMcp.map((t) => t.id)).toEqual([downstream.id]);
+
+        const projectResource = await mcpClient.readResource({
+          uri: `kobo://projects/${projectId}/tasks`,
+        });
+        const resourceTasks = JSON.parse(projectResource.contents[0]?.text ?? '[]') as Array<{
+          id: string;
+        }>;
+        expect(resourceTasks.map((t) => t.id)).toEqual([downstream.id]);
+
+        // archived=archived and archived=all return expected subsets
+        const archivedOnlyMcp = parseToolJson<Array<{ id: string }>>(
+          (await mcpClient.callTool({
+            name: 'list_tasks',
+            arguments: { projectId, archived: 'archived' },
+          })) as never,
+        );
+        expect(archivedOnlyMcp.map((t) => t.id).sort()).toEqual(
+          [parent.id, childA.id, childB.id, grandchild.id].sort(),
+        );
+
+        const allTasksHttp = (
+          await axios.get<Array<{ id: string }>>(`${apiUrl}/tasks`, {
+            params: { projectId, archived: 'all' },
+          })
+        ).data;
+        expect(allTasksHttp).toHaveLength(5);
+
+        // New pending task blockedBy archived completed childA satisfies dependency immediately
+        const blockedByArchived = (
+          await axios.post(`${apiUrl}/tasks`, {
+            projectId,
+            title: 'Blocked By Archived Completed',
+            blockedBy: [childA.id],
+          })
+        ).data as { id: string; status: string };
+        expect(blockedByArchived.status).toBe('ready');
+
+        // Read-only 409 guards on archived tasks (using archived failed childB and completed parent)
+        await expect(
+          axios.patch(`${apiUrl}/tasks/${childB.id}`, { title: 'Mutate archived' }),
+        ).rejects.toMatchObject({ response: { status: 409 } });
+        await expect(
+          axios.post(`${apiUrl}/tasks/${childB.id}/claim`, { artisanId: 'artisan-be' }),
+        ).rejects.toMatchObject({ response: { status: 409 } });
+        await expect(
+          axios.post(`${apiUrl}/tasks/${childB.id}/assign`, { assigneeId: 'artisan-be' }),
+        ).rejects.toMatchObject({ response: { status: 409 } });
+        await expect(
+          axios.post(`${apiUrl}/tasks/${childB.id}/status`, { message: 'nope' }),
+        ).rejects.toMatchObject({ response: { status: 409 } });
+        await expect(
+          axios.post(`${apiUrl}/tasks/${childB.id}/request-review`, { message: 'nope' }),
+        ).rejects.toMatchObject({ response: { status: 409 } });
+        await expect(
+          axios.post(`${apiUrl}/tasks/${childB.id}/resolve-review`, {
+            decision: 'approve',
+            message: 'nope',
+          }),
+        ).rejects.toMatchObject({ response: { status: 409 } });
+        await expect(
+          axios.post(`${apiUrl}/tasks/${childB.id}/complete`, { result: { summary: 'nope' } }),
+        ).rejects.toMatchObject({ response: { status: 409 } });
+        await expect(
+          axios.post(`${apiUrl}/tasks/${childB.id}/fail`, { reason: 'nope' }),
+        ).rejects.toMatchObject({ response: { status: 409 } });
+        await expect(
+          axios.post(`${apiUrl}/tasks/${childB.id}/release`, { note: 'nope' }),
+        ).rejects.toMatchObject({ response: { status: 409 } });
+        await expect(axios.post(`${apiUrl}/tasks/${childB.id}/cancel`)).rejects.toMatchObject({
+          response: { status: 409 },
+        });
+        await expect(axios.post(`${apiUrl}/tasks/${childB.id}/requeue`)).rejects.toMatchObject({
+          response: { status: 409 },
+        });
+
+        // Creating or reparenting subtask under archived parent fails with 409 Conflict
+        await expect(
+          axios.post(`${apiUrl}/tasks`, {
+            projectId,
+            parentTaskId: parent.id,
+            title: 'Child under archived',
+          }),
+        ).rejects.toMatchObject({ response: { status: 409 } });
+        await expect(
+          axios.patch(`${apiUrl}/tasks/${downstream.id}`, { parentTaskId: parent.id }),
+        ).rejects.toMatchObject({ response: { status: 409 } });
+
+        // parentTaskId same-project and cycle validation
+        await expect(
+          axios.post(`${apiUrl}/tasks`, {
+            projectId: otherProjectId,
+            parentTaskId: downstream.id,
+            title: 'Cross project child',
+          }),
+        ).rejects.toMatchObject({ response: { status: 400 } });
+
+        const cycA = (await axios.post(`${apiUrl}/tasks`, { projectId, title: 'Cyc A' })).data as {
+          id: string;
+        };
+        const cycB = (
+          await axios.post(`${apiUrl}/tasks`, { projectId, parentTaskId: cycA.id, title: 'Cyc B' })
+        ).data as { id: string };
+        await expect(
+          axios.patch(`${apiUrl}/tasks/${cycA.id}`, { parentTaskId: cycB.id }),
+        ).rejects.toMatchObject({ response: { status: 400 } });
+
+        // Unarchiving grandchild auto-restores archived ancestors (childB and parent)
+        const unarchGrandchild = await axios.post<{
+          task: { id: string; archivedAt: string | null };
+          unarchivedIds: string[];
+        }>(`${apiUrl}/tasks/${grandchild.id}/unarchive`);
+        expect(unarchGrandchild.data.task.archivedAt).toBeNull();
+        expect(unarchGrandchild.data.unarchivedIds.sort()).toEqual(
+          [parent.id, childB.id, grandchild.id].sort(),
+        );
+        // childA remains archived because it's a sibling, not an ancestor/descendant of grandchild
+        const childADetail = (await axios.get(`${apiUrl}/tasks/${childA.id}`)).data as {
+          archivedAt: string | null;
+        };
+        expect(childADetail.archivedAt).not.toBeNull();
+
+        // Re-archive parent (picks up unarchived parent, childB, grandchild) then unarchive parent (restores entire subtree including childA)
+        await axios.post(`${apiUrl}/tasks/${parent.id}/archive`);
+        const unarchParent = await axios.post<{
+          task: { id: string; archivedAt: string | null };
+          unarchivedIds: string[];
+        }>(`${apiUrl}/tasks/${parent.id}/unarchive`);
+        expect(unarchParent.data.unarchivedIds.sort()).toEqual(
+          [parent.id, childA.id, childB.id, grandchild.id].sort(),
+        );
+
+        const parentAfterUnarch = (await axios.get(`${apiUrl}/tasks/${parent.id}`)).data as {
+          activities: Array<{ kind: string }>;
+        };
+        expect(parentAfterUnarch.activities.some((a) => a.kind === 'unarchived')).toBe(true);
+
+        // Wait briefly for SSE and webhook deliveries
+        await new Promise((r) => setTimeout(r, 250));
+        sseAbort.abort();
+        await ssePromise;
+
+        expect(sseEvents.some((e) => e.type === 'task.archived')).toBe(true);
+        expect(sseEvents.some((e) => e.type === 'task.unarchived')).toBe(true);
+        expect(receivedWebhooks.some((w) => w.event === 'task.archived')).toBe(true);
+        expect(receivedWebhooks.some((w) => w.event === 'task.unarchived')).toBe(true);
+        for (const wh of receivedWebhooks) {
+          const expectedSig = `sha256=${crypto.createHmac('sha256', webhookSecret).update(wh.rawBody).digest('hex')}`;
+          expect(wh.signature).toBe(expectedSig);
+        }
+
+        // @ForemanOnly() enforcement when KOBO_REQUIRE_AUTH=true
+        const regRes = await axios.post(`${apiUrl}/artisans/register`, {
+          handle: 'archive-auth-artisan',
+          name: 'Auth Artisan',
+        });
+        const keyRes = await axios.post(`${apiUrl}/artisans/${regRes.data.id}/api-key`);
+        const artisanKey = keyRes.data.apiKey as string;
+
+        const prevAuth = process.env.KOBO_REQUIRE_AUTH;
+        const prevToken = process.env.KOBO_ADMIN_TOKEN;
+        process.env.KOBO_REQUIRE_AUTH = 'true';
+        process.env.KOBO_ADMIN_TOKEN = 'foreman-archive-secret';
+        try {
+          await expect(axios.post(`${apiUrl}/tasks/${parent.id}/archive`)).rejects.toMatchObject({
+            response: { status: 401 },
+          });
+
+          await expect(
+            axios.post(
+              `${apiUrl}/tasks/${parent.id}/archive`,
+              {},
+              { headers: { Authorization: `Bearer ${artisanKey}` } },
+            ),
+          ).rejects.toMatchObject({ response: { status: 403 } });
+
+          await expect(
+            axios.post(
+              `${apiUrl}/tasks/${parent.id}/unarchive`,
+              {},
+              { headers: { Authorization: `Bearer ${artisanKey}` } },
+            ),
+          ).rejects.toMatchObject({ response: { status: 403 } });
+
+          const authedArch = await axios.post(
+            `${apiUrl}/tasks/${parent.id}/archive`,
+            {},
+            { headers: { 'X-Kobo-Admin-Token': 'foreman-archive-secret' } },
+          );
+          expect(authedArch.status).toBe(201);
+
+          const authedUnarch = await axios.post(
+            `${apiUrl}/tasks/${parent.id}/unarchive`,
+            {},
+            { headers: { 'X-Kobo-Admin-Token': 'foreman-archive-secret' } },
+          );
+          expect(authedUnarch.status).toBe(201);
+        } finally {
+          if (prevAuth === undefined) delete process.env.KOBO_REQUIRE_AUTH;
+          else process.env.KOBO_REQUIRE_AUTH = prevAuth;
+          if (prevToken === undefined) delete process.env.KOBO_ADMIN_TOKEN;
+          else process.env.KOBO_ADMIN_TOKEN = prevToken;
+        }
+      } finally {
+        await new Promise<void>((resolve) => sinkServer.close(() => resolve()));
+      }
+    });
+  });
+
+  describe('SPEC-0003 Slice 02: Reactive Completed Shelf & Clear Shelf Sweep', () => {
+    it('archives eligible completed root trees, skips completed subtasks under active parents with skippedActiveParentCount, enforces @ForemanOnly(), and emits task.archived SSE/webhooks', async () => {
+      const receivedWebhooks: Array<{ event: string; signature: string; rawBody: string }> = [];
+      const webhookSecret = 'kobo-clear-shelf-secret-77';
+      const sinkServer = http.createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+          receivedWebhooks.push({
+            event: String(req.headers['x-kobo-event'] || ''),
+            signature: String(req.headers['x-kobo-signature'] || ''),
+            rawBody: Buffer.concat(chunks).toString('utf8'),
+          });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+        });
+      });
+      await new Promise<void>((resolve) => sinkServer.listen(0, '127.0.0.1', () => resolve()));
+      const sinkPort = (sinkServer.address() as AddressInfo).port;
+
+      try {
+        const projRes = await axios.post(`${apiUrl}/projects`, {
+          slug: 'clear-shelf-proj',
+          name: 'Clear Shelf Project',
+        });
+        const projectId = projRes.data.id as string;
+
+        await axios.post(`${apiUrl}/projects/${projectId}/webhooks`, {
+          url: `http://127.0.0.1:${sinkPort}/hook`,
+          secret: webhookSecret,
+          events: ['task.archived'],
+          enabled: true,
+        });
+
+        // 1) Completed root with archivable children (completed + failed) -> all 3 eligible
+        const rootTree = (
+          await axios.post(`${apiUrl}/tasks`, { projectId, title: 'Completed Root Tree' })
+        ).data as { id: string };
+        const treeChildDone = (
+          await axios.post(`${apiUrl}/tasks`, {
+            projectId,
+            parentTaskId: rootTree.id,
+            title: 'Tree Child Done',
+          })
+        ).data as { id: string };
+        const treeChildFailed = (
+          await axios.post(`${apiUrl}/tasks`, {
+            projectId,
+            parentTaskId: rootTree.id,
+            title: 'Tree Child Failed',
+          })
+        ).data as { id: string };
+
+        for (const id of [rootTree.id, treeChildDone.id]) {
+          await axios.post(`${apiUrl}/tasks/${id}/claim`, { artisanId: 'artisan-be' });
+          await axios.post(`${apiUrl}/tasks/${id}/complete`, { result: { summary: 'Done' } });
+        }
+        await axios.post(`${apiUrl}/tasks/${treeChildFailed.id}/claim`, {
+          artisanId: 'artisan-be',
+        });
+        await axios.post(`${apiUrl}/tasks/${treeChildFailed.id}/fail`, {
+          reason: 'Subtask failed',
+        });
+
+        // 2) Standalone completed root -> eligible
+        const standaloneDone = (
+          await axios.post(`${apiUrl}/tasks`, { projectId, title: 'Standalone Done' })
+        ).data as { id: string };
+        await axios.post(`${apiUrl}/tasks/${standaloneDone.id}/claim`, { artisanId: 'artisan-be' });
+        await axios.post(`${apiUrl}/tasks/${standaloneDone.id}/complete`, {
+          result: { summary: 'Done' },
+        });
+
+        // 3) Completed parent with an active child -> NOT eligible (active descendant)
+        const doneParentActiveChild = (
+          await axios.post(`${apiUrl}/tasks`, { projectId, title: 'Done Parent Active Child' })
+        ).data as { id: string };
+        const activeChild = (
+          await axios.post(`${apiUrl}/tasks`, {
+            projectId,
+            parentTaskId: doneParentActiveChild.id,
+            title: 'Active Child',
+          })
+        ).data as { id: string };
+        await axios.post(`${apiUrl}/tasks/${doneParentActiveChild.id}/claim`, {
+          artisanId: 'artisan-be',
+        });
+        await axios.post(`${apiUrl}/tasks/${doneParentActiveChild.id}/complete`, {
+          result: { summary: 'Parent done early' },
+        });
+
+        // 4) Active parent with completed subtask -> skippedActiveParentCount += 1
+        const activeParent = (
+          await axios.post(`${apiUrl}/tasks`, { projectId, title: 'Active Parent' })
+        ).data as { id: string };
+        await axios.post(`${apiUrl}/tasks/${activeParent.id}/claim`, { artisanId: 'artisan-be' });
+        const doneUnderActive = (
+          await axios.post(`${apiUrl}/tasks`, {
+            projectId,
+            parentTaskId: activeParent.id,
+            title: 'Done Under Active Parent',
+          })
+        ).data as { id: string };
+        await axios.post(`${apiUrl}/tasks/${doneUnderActive.id}/claim`, {
+          artisanId: 'artisan-be',
+        });
+        await axios.post(`${apiUrl}/tasks/${doneUnderActive.id}/complete`, {
+          result: { summary: 'Subtask done' },
+        });
+
+        // 5) Standalone failed -> not completed, stays unarchived
+        const standaloneFailed = (
+          await axios.post(`${apiUrl}/tasks`, { projectId, title: 'Standalone Failed' })
+        ).data as { id: string };
+        await axios.post(`${apiUrl}/tasks/${standaloneFailed.id}/claim`, {
+          artisanId: 'artisan-be',
+        });
+        await axios.post(`${apiUrl}/tasks/${standaloneFailed.id}/fail`, { reason: 'Failed' });
+
+        // Capture SSE task.archived
+        const sseEvents: Array<{ type: string; payload: { archivedIds?: string[] } }> = [];
+        const sseAbort = new AbortController();
+        const ssePromise = fetch(`${apiUrl}/events?projectId=${encodeURIComponent(projectId)}`, {
+          signal: sseAbort.signal,
+        })
+          .then(async (res) => {
+            const reader = res.body?.getReader();
+            if (!reader) return;
+            const decoder = new TextDecoder();
+            let buf = '';
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              buf += decoder.decode(value, { stream: true });
+              const frames = buf.split('\n\n');
+              buf = frames.pop() ?? '';
+              for (const frame of frames) {
+                const dataLine = frame.split('\n').find((line) => line.startsWith('data: '));
+                if (!dataLine) continue;
+                try {
+                  const parsed = JSON.parse(dataLine.slice(6)) as {
+                    type?: string;
+                    payload?: { archivedIds?: string[] };
+                  };
+                  if (parsed.type === 'task.archived') {
+                    sseEvents.push({ type: parsed.type, payload: parsed.payload ?? {} });
+                  }
+                } catch {
+                  // Ignore keep-alive
+                }
+              }
+            }
+          })
+          .catch(() => {});
+
+        await new Promise((r) => setTimeout(r, 100));
+
+        // Execute Clear Shelf sweep
+        const clearRes = await axios.post<{
+          archivedCount: number;
+          archivedIds: string[];
+          skippedActiveParentCount: number;
+        }>(`${apiUrl}/tasks/archive-completed`, { projectId });
+
+        expect(clearRes.status).toBe(201);
+        expect(clearRes.data.archivedCount).toBe(4);
+        expect(clearRes.data.archivedIds.sort()).toEqual(
+          [rootTree.id, treeChildDone.id, treeChildFailed.id, standaloneDone.id].sort(),
+        );
+        expect(clearRes.data.skippedActiveParentCount).toBe(1);
+
+        // Active tasks list preserves active parent, skipped subtask, done parent w/ active child, and standalone failed
+        const remainingActive = (
+          await axios.get<Array<{ id: string }>>(`${apiUrl}/tasks`, { params: { projectId } })
+        ).data;
+        expect(remainingActive.map((t) => t.id).sort()).toEqual(
+          [
+            doneParentActiveChild.id,
+            activeChild.id,
+            activeParent.id,
+            doneUnderActive.id,
+            standaloneFailed.id,
+          ].sort(),
+        );
+
+        // Repeat Clear Shelf is idempotent
+        const repeatRes = await axios.post<{
+          archivedCount: number;
+          archivedIds: string[];
+          skippedActiveParentCount: number;
+        }>(`${apiUrl}/tasks/archive-completed`, { projectId });
+        expect(repeatRes.data).toEqual({
+          archivedCount: 0,
+          archivedIds: [],
+          skippedActiveParentCount: 1,
+        });
+
+        await new Promise((r) => setTimeout(r, 250));
+        sseAbort.abort();
+        await ssePromise;
+
+        expect(sseEvents.some((e) => e.type === 'task.archived')).toBe(true);
+        expect(
+          sseEvents.some(
+            (e) =>
+              e.type === 'task.archived' &&
+              e.payload.archivedIds?.includes(standaloneDone.id) &&
+              e.payload.archivedIds?.includes(rootTree.id),
+          ),
+        ).toBe(true);
+        expect(receivedWebhooks.some((w) => w.event === 'task.archived')).toBe(true);
+        for (const wh of receivedWebhooks) {
+          const expectedSig = `sha256=${crypto.createHmac('sha256', webhookSecret).update(wh.rawBody).digest('hex')}`;
+          expect(wh.signature).toBe(expectedSig);
+        }
+
+        // @ForemanOnly() auth check on POST /api/tasks/archive-completed
+        const regRes = await axios.post(`${apiUrl}/artisans/register`, {
+          handle: 'clear-shelf-auth-artisan',
+          name: 'Clear Shelf Auth Artisan',
+        });
+        const keyRes = await axios.post(`${apiUrl}/artisans/${regRes.data.id}/api-key`);
+        const artisanKey = keyRes.data.apiKey as string;
+
+        const prevAuth = process.env.KOBO_REQUIRE_AUTH;
+        const prevToken = process.env.KOBO_ADMIN_TOKEN;
+        process.env.KOBO_REQUIRE_AUTH = 'true';
+        process.env.KOBO_ADMIN_TOKEN = 'foreman-clear-secret';
+        try {
+          await expect(
+            axios.post(`${apiUrl}/tasks/archive-completed`, { projectId }),
+          ).rejects.toMatchObject({ response: { status: 401 } });
+
+          await expect(
+            axios.post(
+              `${apiUrl}/tasks/archive-completed`,
+              { projectId },
+              { headers: { Authorization: `Bearer ${artisanKey}` } },
+            ),
+          ).rejects.toMatchObject({ response: { status: 403 } });
+
+          const authedClear = await axios.post(
+            `${apiUrl}/tasks/archive-completed`,
+            { projectId },
+            { headers: { 'X-Kobo-Admin-Token': 'foreman-clear-secret' } },
+          );
+          expect(authedClear.status).toBe(201);
+        } finally {
+          if (prevAuth === undefined) delete process.env.KOBO_REQUIRE_AUTH;
+          else process.env.KOBO_REQUIRE_AUTH = prevAuth;
+          if (prevToken === undefined) delete process.env.KOBO_ADMIN_TOKEN;
+          else process.env.KOBO_ADMIN_TOKEN = prevToken;
+        }
+      } finally {
+        await new Promise<void>((resolve) => sinkServer.close(() => resolve()));
+      }
+    });
+
+    it('truncates 409 Conflict blocking-descendant details after 5 items on parent archive', async () => {
+      const projRes = await axios.post(`${apiUrl}/projects`, {
+        slug: 'archive-cap-check',
+        name: 'Archive Cap Check',
+      });
+      const projectId = projRes.data.id as string;
+
+      const parentRes = await axios.post(`${apiUrl}/tasks`, {
+        projectId,
+        title: 'Capped Parent',
+      });
+      const parentId = parentRes.data.id as string;
+      await axios.post(`${apiUrl}/tasks/${parentId}/claim`, { artisanId: 'artisan-be' });
+      await axios.post(`${apiUrl}/tasks/${parentId}/complete`, {
+        result: { summary: 'Parent finished' },
+      });
+
+      for (let i = 1; i <= 6; i++) {
+        await axios.post(`${apiUrl}/tasks`, {
+          projectId,
+          parentTaskId: parentId,
+          title: `Active Blocker ${i}`,
+        });
+      }
+
+      let conflictMessage = '';
+      try {
+        await axios.post(`${apiUrl}/tasks/${parentId}/archive`);
+      } catch (err) {
+        if (axios.isAxiosError(err) && err.response) {
+          expect(err.response.status).toBe(409);
+          conflictMessage = String((err.response.data as { message?: string }).message ?? '');
+        } else {
+          throw err;
+        }
+      }
+      expect(conflictMessage).toContain('and 1 more');
+      expect(conflictMessage).not.toContain('Active Blocker 6');
+    });
+  });
 });
