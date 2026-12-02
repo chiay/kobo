@@ -28,3 +28,7 @@ We will provide a **multi-stage, multi-target root `Dockerfile`**, `.dockerignor
 
 - **Single-Image Simplicity + Microservice Flexibility:** Operators can deploy one `kobo` image anywhere with a `MONGODB_URI`, run `docker compose up` locally with MongoDB included, or scale/run `api`, `web`, and `mcp` independently from the same `Dockerfile`.
 - **Relative API URLs in Production Web Build:** Vite frontend defaults `VITE_API_BASE_URL` to `/api` in production (and proxies `/api` in Vite dev server) so zero rebuild is needed across hostnames/ports.
+
+## Update (2026-12-02)
+
+- **Node 24 Unified Image & SPA Route Coverage:** The root `Dockerfile` builds on `node:24-alpine` with `pnpm@10.20.0`, serves the unified Canvas2D SPA (`/` / `/tasks` / `/atelier` client-side fallback), `/api/*`, and `/mcp` (with `Origin` validation via `KOBO_CORS_ORIGINS` and a `1mb` JSON body limit) on port `3000`, and is verified in CI via Buildx (`docker-build`).

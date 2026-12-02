@@ -11,6 +11,7 @@ export const ja: TranslationSchema = {
     streamStatusAria: 'イベントストリーム {{status}}',
     streamConnected: 'ライブ',
     streamReconnecting: '再接続中',
+    streamReconnectNow: 'イベントストリームを今すぐ再接続',
     atelier: '大工房',
     newTask: '新規タスク',
     navAria: '主要ワークスペースナビゲーション',

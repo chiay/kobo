@@ -64,12 +64,45 @@ export interface WorkshopTransport {
   ): () => void;
 }
 
+export interface ReconnectBackoffOptions {
+  initialDelayMs?: number;
+  maxDelayMs?: number;
+  jitterRatio?: number;
+  heartbeatTimeoutMs?: number;
+  random?: () => number;
+}
+
+const DEFAULT_RECONNECT_INITIAL_DELAY_MS = 1_000;
+const DEFAULT_RECONNECT_MAX_DELAY_MS = 30_000;
+const DEFAULT_RECONNECT_JITTER_RATIO = 0.2;
+const DEFAULT_HEARTBEAT_TIMEOUT_MS = 40_000;
+
+export function computeBackoffDelayMs(
+  attempt: number,
+  options: ReconnectBackoffOptions = {},
+): number {
+  const initialDelayMs = options.initialDelayMs ?? DEFAULT_RECONNECT_INITIAL_DELAY_MS;
+  const maxDelayMs = options.maxDelayMs ?? DEFAULT_RECONNECT_MAX_DELAY_MS;
+  const jitterRatio = options.jitterRatio ?? DEFAULT_RECONNECT_JITTER_RATIO;
+  const random = options.random ?? Math.random;
+
+  const capped = Math.min(maxDelayMs, initialDelayMs * 2 ** Math.max(0, attempt));
+  if (jitterRatio <= 0) {
+    return Math.round(capped);
+  }
+  const factor = 1 + (random() * 2 - 1) * jitterRatio;
+  return Math.max(1, Math.min(maxDelayMs, Math.round(capped * factor)));
+}
+
 export class AxiosSseWorkshopTransport implements WorkshopTransport {
   private readonly http: AxiosInstance;
   private readonly baseUrl: string;
   private adminToken: string | null = null;
 
-  constructor(baseUrl = import.meta.env.VITE_API_BASE_URL || '/api') {
+  constructor(
+    baseUrl = import.meta.env.VITE_API_BASE_URL || '/api',
+    private readonly reconnectOptions: ReconnectBackoffOptions = {},
+  ) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
     this.http = axios.create({
       baseURL: this.baseUrl,
@@ -219,21 +252,164 @@ export class AxiosSseWorkshopTransport implements WorkshopTransport {
     const url = projectId
       ? `${this.baseUrl}/events?projectId=${encodeURIComponent(projectId)}`
       : `${this.baseUrl}/events`;
-    const source = new EventSource(url);
-    source.onopen = () => onStatus?.('connected');
-    source.onerror = () => onStatus?.('reconnecting');
-    source.onmessage = (ev) => {
-      try {
-        const parsed = JSON.parse(ev.data) as WorkshopEventEnvelope;
-        if (parsed && parsed.type) {
-          onEvent(parsed);
-        }
-      } catch {
-        // Ignore keep-alive or malformed frames
+    const heartbeatTimeoutMs =
+      this.reconnectOptions.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
+
+    let closed = false;
+    let source: EventSource | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+    let lastActivityAt = 0;
+    let isConnected = false;
+
+    const clearTimers = () => {
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (heartbeatTimer !== null) {
+        clearTimeout(heartbeatTimer);
+        heartbeatTimer = null;
       }
     };
+
+    const handlePing = () => {
+      if (!closed) {
+        resetHeartbeat();
+      }
+    };
+
+    const closeSource = () => {
+      if (!source) {
+        isConnected = false;
+        return;
+      }
+      const current = source;
+      source = null;
+      isConnected = false;
+      current.onopen = null;
+      current.onerror = null;
+      current.onmessage = null;
+      current.removeEventListener('ping', handlePing);
+      current.close();
+    };
+
+    const resetHeartbeat = () => {
+      lastActivityAt = Date.now();
+      if (heartbeatTimer !== null) {
+        clearTimeout(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      if (!closed && heartbeatTimeoutMs > 0) {
+        heartbeatTimer = setTimeout(() => {
+          heartbeatTimer = null;
+          if (!closed) {
+            scheduleReconnect(false);
+          }
+        }, heartbeatTimeoutMs);
+      }
+    };
+
+    const scheduleReconnect = (immediate: boolean) => {
+      if (closed) return;
+      closeSource();
+      clearTimers();
+      onStatus?.('reconnecting');
+      if (immediate) {
+        attempt = 0;
+        connect();
+        return;
+      }
+      const delayMs = computeBackoffDelayMs(attempt, this.reconnectOptions);
+      attempt += 1;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        if (!closed) {
+          connect();
+        }
+      }, delayMs);
+    };
+
+    const connect = () => {
+      if (closed) return;
+      closeSource();
+      clearTimers();
+      const nextSource = new EventSource(url);
+      source = nextSource;
+      resetHeartbeat();
+
+      nextSource.onopen = () => {
+        if (closed || source !== nextSource) return;
+        attempt = 0;
+        isConnected = true;
+        resetHeartbeat();
+        onStatus?.('connected');
+      };
+
+      nextSource.addEventListener('ping', handlePing);
+
+      nextSource.onmessage = (ev) => {
+        if (closed || source !== nextSource) return;
+        resetHeartbeat();
+        try {
+          const parsed = JSON.parse(ev.data) as WorkshopEventEnvelope;
+          if (parsed && parsed.type) {
+            onEvent(parsed);
+          }
+        } catch {
+          // Ignore keep-alive or malformed frames
+        }
+      };
+
+      nextSource.onerror = () => {
+        if (closed || source !== nextSource) return;
+        scheduleReconnect(false);
+      };
+    };
+
+    const needsRecovery = () =>
+      !isConnected ||
+      reconnectTimer !== null ||
+      !source ||
+      source.readyState === EventSource.CLOSED ||
+      (heartbeatTimeoutMs > 0 && Date.now() - lastActivityAt >= heartbeatTimeoutMs);
+
+    const handleOnline = () => {
+      if (closed) return;
+      if (needsRecovery()) {
+        scheduleReconnect(true);
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (closed || typeof document === 'undefined' || document.visibilityState !== 'visible') {
+        return;
+      }
+      if (needsRecovery()) {
+        scheduleReconnect(true);
+      }
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleOnline);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    connect();
+
     return () => {
-      source.close();
+      closed = true;
+      clearTimers();
+      closeSource();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleOnline);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
     };
   }
 }

@@ -9,6 +9,7 @@ export const en = {
     streamStatusAria: 'Event stream {{status}}',
     streamConnected: 'Live',
     streamReconnecting: 'Reconnecting',
+    streamReconnectNow: 'Reconnect event stream now',
     atelier: 'Atelier',
     newTask: 'New Task',
     navAria: 'Primary workspace navigation',

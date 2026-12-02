@@ -63,6 +63,7 @@ export interface WorkshopActions {
   setStatusFilter: (status: TaskStatus | '') => void;
   setSearchText: (text: string) => void;
   dismissError: () => void;
+  reconnectStream: () => void;
   openModal: (modal: WorkshopModalId) => void;
   closeModal: () => void;
   selectStation: (station: WorkshopStation) => void;

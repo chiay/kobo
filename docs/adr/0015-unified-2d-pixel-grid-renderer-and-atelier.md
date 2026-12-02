@@ -20,3 +20,7 @@ We explicitly rejected keeping Three.js 2.5D planes (due to sub-pixel/rotated-te
 
 - **Pixel-Grid Cohesion:** Floors, walls, stations, shadows, particles, and Artisans share an exact pixel grid (`imageSmoothingEnabled = false`) with clean Y-sorted occlusion behind and in front of workbenches and counters.
 - **Single Shared Engine, Two Scales:** Both the compact `WorkshopStage` and the expansive `Atelier` reuse the same sprite-sheet and tilemap pipeline while removing the `three` runtime dependency once migrated.
+
+## Update (2026-12-02)
+
+- **Workshop-First Home (`/`) & Reactive Completed Shelf:** Home (`/`) was streamlined to `Split | Stage` while `Tree | Kanban | Table` and the `Task Archive` live on `/tasks` (`ADR 0017`). Both `Workshop Stage` (`/`) and live `Atelier` (`/atelier`) project only non-archived `Tasks`, turning the `Completed Shelf` (`完成棚`) into a reactive cabinet paired with one-click `Clear Shelf`.

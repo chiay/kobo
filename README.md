@@ -150,7 +150,7 @@ All 18 tools are registered via `registerTool` with MCP `ToolAnnotations` (`read
 
 ## Dashboard Views, Tasks Tree, Atelier & UI Capabilities
 
-Unified top navigation links **Workshop (`/`)**, **Tasks (`/tasks`)**, and **Atelier (`/atelier`)**, preserving the active `Project`, live `@Sse('/api/events')` stream (`task.*`, including `task.archived` and `task.unarchived`, plus `artisan.presence`), and any open `Task Inspector` modal across routes.
+Unified top navigation links **Workshop (`/`)**, **Tasks (`/tasks`)**, and **Atelier (`/atelier`)**, preserving the active `Project`, live `@Sse('/api/events')` stream (`task.*`, including `task.archived` and `task.unarchived`, `artisan.presence`, and 15s `ping` keep-alives), and any open `Task Inspector` modal across routes. The frontend stream client automatically recovers from `EventSource.CLOSED` HTTP/proxy errors and silent half-open connections via capped exponential backoff (`1s`–`30s` + jitter), a `40s` `ping` staleness watchdog, `online`/`visibilitychange` fast-retry, initial boot retry, open `Task Inspector` resync on reconnect, and a clickable `Reconnecting` header pill for immediate manual reconnect.
 
 ### Workshop-First Home (`/`)
 

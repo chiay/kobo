@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from 'react';
 import type { Artisan, Task, TaskActivity, TaskArchiveFilter, TaskDetail } from '@kobo/shared';
 import type { WorkshopTransport } from '../api/transport';
 import type {
@@ -69,11 +76,20 @@ export function useWorkshopStream({
   const [celebrations, setCelebrations] = useState<CelebrationRecord[]>([]);
   const [failures, setFailures] = useState<FailureRecord[]>([]);
   const [errands, setErrands] = useState<ErrandTransitionRecord[]>([]);
+  const [reconnectNonce, setReconnectNonce] = useState(0);
   const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const archiveScopeRef = useRef(archiveScope);
   archiveScopeRef.current = archiveScope;
+  const onReconnectRef = useRef(onReconnect);
+  onReconnectRef.current = onReconnect;
+  const onRefreshTasksRef = useRef(onRefreshTasks);
+  onRefreshTasksRef.current = onRefreshTasks;
   const onRefreshScopedTasksRef = useRef(onRefreshScopedTasks);
   onRefreshScopedTasksRef.current = onRefreshScopedTasks;
+
+  const reconnectStream = useCallback(() => {
+    setReconnectNonce((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     if (!activeProjectId) return;
@@ -163,7 +179,7 @@ export function useWorkshopStream({
           if (incomingTask.projectId === activeProjectId) {
             setTasks((prev) => upsertTask(prev, incomingTask));
             if (unarchivedSet.size > 1) {
-              onRefreshTasks?.(activeProjectId);
+              onRefreshTasksRef.current?.(activeProjectId);
             }
             const scope = archiveScopeRef.current;
             if (scope === 'archived') {
@@ -286,7 +302,7 @@ export function useWorkshopStream({
         prevStreamStatusRef.current = status;
         setStreamStatus(status);
         if (wasReconnecting && status === 'connected') {
-          onReconnect(activeProjectId);
+          onReconnectRef.current(activeProjectId);
         }
       },
     );
@@ -301,13 +317,12 @@ export function useWorkshopStream({
   }, [
     transport,
     activeProjectId,
-    onReconnect,
-    onRefreshTasks,
+    reconnectNonce,
     setTasks,
     setScopedTasks,
     setArtisans,
     setSelectedTask,
   ]);
 
-  return { streamStatus, bubbles, celebrations, failures, errands };
+  return { streamStatus, bubbles, celebrations, failures, errands, reconnectStream };
 }
