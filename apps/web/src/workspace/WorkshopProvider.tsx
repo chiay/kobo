@@ -1,16 +1,38 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { Artisan, Project, Task, TaskDetail, TaskStatus, WorkshopStation } from '@kobo/shared';
-import type { WorkshopTransport } from '../api/transport';
+import {
+  evaluateClearShelf,
+  type Artisan,
+  type Project,
+  type Task,
+  type TaskArchiveFilter,
+  type TaskDetail,
+  type TaskStatus,
+  type WorkshopStation,
+} from '@kobo/shared';
+import { getWorkshopErrorMessage, type WorkshopTransport } from '../api/transport';
 import { projectWorkshopScene } from '../workshop/sceneProjection';
 import {
+  matchesTaskFilter,
   WorkshopContext,
+  type ClearShelfNotice,
   type DescriptionRenderMode,
+  type TasksPageView,
   type WorkshopActions,
   type WorkshopModalId,
   type WorkspaceView,
 } from './WorkshopContext';
-import { upsertArtisan, upsertTask, useWorkshopStream } from './useWorkshopStream';
+import {
+  stampTasksArchivedAt,
+  upsertArtisan,
+  upsertTask,
+  useWorkshopStream,
+} from './useWorkshopStream';
+
+function filterTaskList(list: Task[], searchText: string, statusFilter: TaskStatus | ''): Task[] {
+  const query = searchText.trim().toLowerCase();
+  return list.filter((task) => matchesTaskFilter(task, query, statusFilter));
+}
 
 const STATION_STATUS_FILTER: Record<WorkshopStation, TaskStatus> = {
   review_counter: 'awaiting_review',
@@ -34,6 +56,9 @@ export function WorkshopProvider({
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProjectId, setActiveProjectId] = useState('');
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [archiveScope, setArchiveScopeState] = useState<TaskArchiveFilter>('active');
+  const [scopedTasks, setScopedTasks] = useState<Task[]>([]);
+  const [tasksPageView, setTasksPageView] = useState<TasksPageView>('tree');
   const [artisans, setArtisans] = useState<Artisan[]>([]);
   const [viewMode, setViewMode] = useState<WorkspaceView>(initialView);
   const [descriptionRenderMode, setDescriptionRenderMode] =
@@ -43,11 +68,53 @@ export function WorkshopProvider({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [selectedTask, setSelectedTask] = useState<TaskDetail | null>(null);
   const [activeModal, setActiveModal] = useState<WorkshopModalId | null>(null);
+  const [isClearingShelf, setIsClearingShelf] = useState(false);
+  const [clearShelfNotice, setClearShelfNotice] = useState<ClearShelfNotice | null>(null);
   const activeProjectIdRef = useRef(activeProjectId);
   activeProjectIdRef.current = activeProjectId;
+  const archiveScopeRef = useRef(archiveScope);
+  archiveScopeRef.current = archiveScope;
+  const scopeRequestIdRef = useRef(0);
+  const loadedScopeKeyRef = useRef('');
+  const selectedTaskRef = useRef(selectedTask);
+  selectedTaskRef.current = selectedTask;
+
+  const loadScopedTasks = useCallback(
+    async (projectId: string, scope: TaskArchiveFilter) => {
+      if (scope === 'active') return;
+      const reqId = ++scopeRequestIdRef.current;
+      const scopeKey = projectId ? `${projectId}:${scope}` : '';
+      if (scopeKey) {
+        loadedScopeKeyRef.current = scopeKey;
+      }
+      try {
+        const scopedList = await transport.listTasks(
+          projectId ? { projectId, archived: scope } : { archived: scope },
+        );
+        if (scopeRequestIdRef.current === reqId && archiveScopeRef.current === scope) {
+          setScopedTasks(scopedList);
+        }
+      } catch (err) {
+        if (scopeRequestIdRef.current === reqId) {
+          if (loadedScopeKeyRef.current === scopeKey) {
+            loadedScopeKeyRef.current = '';
+          }
+          setErrorMessage(err instanceof Error ? err.message : t('errors.loadWorkshop'));
+        }
+      }
+    },
+    [transport, t],
+  );
 
   const loadWorkspace = useCallback(
     async (projectId?: string) => {
+      const initialScope = archiveScopeRef.current;
+      const initialProjectId = projectId || activeProjectIdRef.current;
+      let scopeKey =
+        initialScope !== 'active' && initialProjectId ? `${initialProjectId}:${initialScope}` : '';
+      if (scopeKey) {
+        loadedScopeKeyRef.current = scopeKey;
+      }
       try {
         const projList = await transport.listProjects();
         setProjects(projList);
@@ -56,13 +123,38 @@ export function WorkshopProvider({
         if (resolvedId && resolvedId !== currentProjectId) {
           setActiveProjectId(resolvedId);
         }
-        const [taskList, artisanList] = await Promise.all([
-          transport.listTasks(resolvedId ? { projectId: resolvedId } : {}),
+        const currentScope = archiveScopeRef.current;
+        const reqId = currentScope !== 'active' ? ++scopeRequestIdRef.current : 0;
+        if (currentScope !== 'active' && resolvedId) {
+          scopeKey = `${resolvedId}:${currentScope}`;
+          loadedScopeKeyRef.current = scopeKey;
+        }
+        const [taskList, artisanList, scopedList] = await Promise.all([
+          transport.listTasks(
+            resolvedId ? { projectId: resolvedId, archived: 'active' } : { archived: 'active' },
+          ),
           transport.listArtisans(),
+          currentScope !== 'active'
+            ? transport.listTasks(
+                resolvedId
+                  ? { projectId: resolvedId, archived: currentScope }
+                  : { archived: currentScope },
+              )
+            : Promise.resolve(null),
         ]);
         setTasks(taskList);
         setArtisans(artisanList);
+        if (
+          scopedList !== null &&
+          scopeRequestIdRef.current === reqId &&
+          archiveScopeRef.current === currentScope
+        ) {
+          setScopedTasks(scopedList);
+        }
       } catch (err) {
+        if (scopeKey && loadedScopeKeyRef.current === scopeKey) {
+          loadedScopeKeyRef.current = '';
+        }
         setErrorMessage(err instanceof Error ? err.message : t('errors.loadWorkshop'));
       }
     },
@@ -73,31 +165,72 @@ export function WorkshopProvider({
     void loadWorkspace();
   }, [loadWorkspace]);
 
+  useEffect(() => {
+    if (archiveScope === 'active' || !activeProjectId) return;
+    const scopeKey = `${activeProjectId}:${archiveScope}`;
+    if (loadedScopeKeyRef.current === scopeKey) return;
+    void loadScopedTasks(activeProjectId, archiveScope);
+  }, [archiveScope, activeProjectId, loadScopedTasks]);
+
+  const setArchiveScope = useCallback((scope: TaskArchiveFilter) => {
+    setArchiveScopeState(scope);
+    archiveScopeRef.current = scope;
+    if (scope === 'active') {
+      scopeRequestIdRef.current += 1;
+      loadedScopeKeyRef.current = '';
+    }
+  }, []);
+
+  const refreshTasks = useCallback(
+    (projectId: string) => void loadWorkspace(projectId),
+    [loadWorkspace],
+  );
+
+  const refreshScopedTasks = useCallback(
+    (projectId: string, scope: TaskArchiveFilter) => void loadScopedTasks(projectId, scope),
+    [loadScopedTasks],
+  );
+
   const { streamStatus, bubbles, celebrations, failures, errands } = useWorkshopStream({
     transport,
     activeProjectId,
-    onReconnect: useCallback((projectId: string) => void loadWorkspace(projectId), [loadWorkspace]),
+    archiveScope,
+    onReconnect: refreshTasks,
+    onRefreshTasks: refreshTasks,
+    onRefreshScopedTasks: refreshScopedTasks,
     setTasks,
+    setScopedTasks,
     setArtisans,
     setSelectedTask,
   });
 
-  const filteredTasks = useMemo(() => {
-    const query = searchText.trim().toLowerCase();
-    return tasks.filter((task) => {
-      if (statusFilter && task.status !== statusFilter) return false;
-      if (!query) return true;
-      const hay =
-        `${task.title} ${task.description} ${task.tags.join(' ')} ${task.requiredCapabilities.join(' ')}`.toLowerCase();
-      return hay.includes(query);
-    });
-  }, [tasks, statusFilter, searchText]);
+  const filteredTasks = useMemo(
+    () => filterTaskList(tasks, searchText, statusFilter),
+    [tasks, statusFilter, searchText],
+  );
+
+  const tasksPageTasks = archiveScope === 'active' ? tasks : scopedTasks;
+
+  const filteredTasksPageTasks = useMemo(
+    () =>
+      archiveScope === 'active'
+        ? filteredTasks
+        : filterTaskList(scopedTasks, searchText, statusFilter),
+    [archiveScope, filteredTasks, scopedTasks, searchText, statusFilter],
+  );
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
 
   const sceneProjection = useMemo(
     () => projectWorkshopScene({ tasks, artisans, bubbles, celebrations, failures, errands }),
     [tasks, artisans, bubbles, celebrations, failures, errands],
+  );
+
+  const canClearShelf = useMemo(
+    () =>
+      Boolean(transport.archiveCompleted) &&
+      evaluateClearShelf(tasks).eligibleCompletedIds.length > 0,
+    [transport, tasks],
   );
 
   const openTask = useCallback(
@@ -114,6 +247,9 @@ export function WorkshopProvider({
   const syncMutatedTask = useCallback(
     async (updated: Task) => {
       setTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      if (archiveScopeRef.current !== 'active') {
+        setScopedTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      }
       setSelectedTask(await transport.getTask(updated.id));
     },
     [transport],
@@ -123,9 +259,13 @@ export function WorkshopProvider({
     () => ({
       selectProject: async (projectId) => {
         setActiveProjectId(projectId);
+        activeProjectIdRef.current = projectId;
+        setClearShelfNotice(null);
         await loadWorkspace(projectId);
       },
       setViewMode,
+      setArchiveScope,
+      setTasksPageView,
       setDescriptionRenderMode,
       setStatusFilter,
       setSearchText,
@@ -169,6 +309,9 @@ export function WorkshopProvider({
             projectId: input.projectId ?? (activeProjectId || undefined),
           });
           setTasks((prev) => upsertTask(prev, created));
+          if (archiveScopeRef.current === 'all') {
+            setScopedTasks((prev) => upsertTask(prev, created));
+          }
           setActiveModal(null);
           return true;
         } catch (err) {
@@ -182,6 +325,9 @@ export function WorkshopProvider({
         try {
           const updated = await transport.updateTask(taskId, input);
           setTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+          if (archiveScopeRef.current !== 'active') {
+            setScopedTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+          }
           setSelectedTask((prev) => (prev ? { ...prev, ...updated } : null));
         } catch (err) {
           setErrorMessage(err instanceof Error ? err.message : t('errors.saveTask'));
@@ -191,7 +337,12 @@ export function WorkshopProvider({
         try {
           const created = await transport.createTask({ projectId, parentTaskId, title });
           setTasks((prev) => upsertTask(prev, created));
-          setSelectedTask(await transport.getTask(parentTaskId));
+          if (archiveScopeRef.current === 'all') {
+            setScopedTasks((prev) => upsertTask(prev, created));
+          }
+          if (selectedTaskRef.current?.id === parentTaskId) {
+            setSelectedTask(await transport.getTask(parentTaskId));
+          }
           return true;
         } catch (err) {
           setErrorMessage(err instanceof Error ? err.message : t('errors.addSubtask'));
@@ -214,6 +365,91 @@ export function WorkshopProvider({
         if (!transport.resolveReview) return;
         await syncMutatedTask(await transport.resolveReview(taskId, input));
       },
+      archiveTask: async (taskId) => {
+        if (!transport.archiveTask) return null;
+        const result = await transport.archiveTask(taskId);
+        const archivedSet = new Set(
+          result.archivedIds.length > 0 ? result.archivedIds : [result.task.id],
+        );
+        setTasks((prev) => prev.filter((item) => !archivedSet.has(item.id)));
+        const currentScope = archiveScopeRef.current;
+        if (currentScope === 'archived' || currentScope === 'all') {
+          setScopedTasks((prev) =>
+            upsertTask(
+              stampTasksArchivedAt(prev, archivedSet, result.task.archivedAt),
+              result.task,
+            ),
+          );
+          if (currentScope === 'archived' && archivedSet.size > 1) {
+            void loadScopedTasks(activeProjectIdRef.current, currentScope);
+          }
+        }
+        const currentSelected = selectedTaskRef.current;
+        if (
+          currentSelected &&
+          (currentSelected.id === taskId || archivedSet.has(currentSelected.id))
+        ) {
+          setSelectedTask(await transport.getTask(currentSelected.id));
+        }
+        return result;
+      },
+      unarchiveTask: async (taskId) => {
+        if (!transport.unarchiveTask) return null;
+        const result = await transport.unarchiveTask(taskId);
+        const unarchivedSet = new Set(
+          result.unarchivedIds.length > 0 ? result.unarchivedIds : [result.task.id],
+        );
+        if (result.unarchivedIds.length > 1) {
+          await loadWorkspace(activeProjectIdRef.current);
+        } else {
+          setTasks((prev) => upsertTask(prev, result.task));
+          const currentScope = archiveScopeRef.current;
+          if (currentScope === 'archived') {
+            setScopedTasks((prev) => prev.filter((item) => !unarchivedSet.has(item.id)));
+          } else if (currentScope === 'all') {
+            setScopedTasks((prev) =>
+              upsertTask(stampTasksArchivedAt(prev, unarchivedSet, null), result.task),
+            );
+          }
+        }
+        const currentSelected = selectedTaskRef.current;
+        if (
+          currentSelected &&
+          (currentSelected.id === taskId || unarchivedSet.has(currentSelected.id))
+        ) {
+          setSelectedTask(await transport.getTask(currentSelected.id));
+        }
+        return result;
+      },
+      clearCompletedShelf: async () => {
+        if (!transport.archiveCompleted) return null;
+        setIsClearingShelf(true);
+        try {
+          const result = await transport.archiveCompleted(activeProjectIdRef.current || undefined);
+          if (result.archivedIds.length > 0) {
+            const archivedSet = new Set(result.archivedIds);
+            setTasks((prev) => prev.filter((item) => !archivedSet.has(item.id)));
+            if (archiveScopeRef.current !== 'active') {
+              void loadScopedTasks(activeProjectIdRef.current, archiveScopeRef.current);
+            }
+            const currentSelected = selectedTaskRef.current;
+            if (currentSelected && archivedSet.has(currentSelected.id)) {
+              setSelectedTask(await transport.getTask(currentSelected.id));
+            }
+          }
+          setClearShelfNotice({
+            archivedCount: result.archivedCount,
+            skippedActiveParentCount: result.skippedActiveParentCount,
+          });
+          return result;
+        } catch (err) {
+          setErrorMessage(getWorkshopErrorMessage(err, t('errors.clearShelf')));
+          return null;
+        } finally {
+          setIsClearingShelf(false);
+        }
+      },
+      dismissClearShelfNotice: () => setClearShelfNotice(null),
       addWebhook: async (projectId, input) => {
         if (!transport.addWebhook) return;
         const wh = await transport.addWebhook(projectId, input);
@@ -249,7 +485,17 @@ export function WorkshopProvider({
         setArtisans((prev) => upsertArtisan(prev, updated));
       },
     }),
-    [transport, activeProjectId, tasks, loadWorkspace, openTask, syncMutatedTask, t],
+    [
+      transport,
+      activeProjectId,
+      tasks,
+      loadWorkspace,
+      loadScopedTasks,
+      setArchiveScope,
+      openTask,
+      syncMutatedTask,
+      t,
+    ],
   );
 
   const contextValue = useMemo(
@@ -260,6 +506,10 @@ export function WorkshopProvider({
         activeProject,
         tasks,
         filteredTasks,
+        archiveScope,
+        tasksPageTasks,
+        filteredTasksPageTasks,
+        tasksPageView,
         artisans,
         viewMode,
         descriptionRenderMode,
@@ -270,6 +520,9 @@ export function WorkshopProvider({
         errorMessage,
         selectedTask,
         activeModal,
+        canClearShelf,
+        isClearingShelf,
+        clearShelfNotice,
       },
       actions,
       meta: {
@@ -278,6 +531,9 @@ export function WorkshopProvider({
           canCancelTask: Boolean(transport.cancelTask),
           canRequeueTask: Boolean(transport.requeueTask),
           canResolveReview: Boolean(transport.resolveReview),
+          canArchiveTask: Boolean(transport.archiveTask),
+          canUnarchiveTask: Boolean(transport.unarchiveTask),
+          canClearShelf: Boolean(transport.archiveCompleted),
         },
       },
     }),
@@ -287,6 +543,10 @@ export function WorkshopProvider({
       activeProject,
       tasks,
       filteredTasks,
+      archiveScope,
+      tasksPageTasks,
+      filteredTasksPageTasks,
+      tasksPageView,
       artisans,
       viewMode,
       descriptionRenderMode,
@@ -297,6 +557,9 @@ export function WorkshopProvider({
       errorMessage,
       selectedTask,
       activeModal,
+      canClearShelf,
+      isClearingShelf,
+      clearShelfNotice,
       actions,
       transport,
     ],

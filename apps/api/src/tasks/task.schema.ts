@@ -60,11 +60,16 @@ export class TaskModel {
   @Prop({ type: String, default: null })
   failureReason!: string | null;
 
+  @Prop({ type: Date, default: null })
+  archivedAt!: Date | null;
+
   createdAt!: Date;
   updatedAt!: Date;
 }
 
 export const TaskSchema = SchemaFactory.createForClass(TaskModel);
+TaskSchema.index({ projectId: 1, parentTaskId: 1 });
+TaskSchema.index({ projectId: 1, archivedAt: 1, status: 1 });
 TaskSchema.index({ projectId: 1, status: 1, priority: -1, createdAt: 1 });
 TaskSchema.index({ status: 1, leaseExpiresAt: 1 });
 TaskSchema.index({ status: 1, scheduledAt: 1 });

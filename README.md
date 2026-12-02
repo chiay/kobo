@@ -31,7 +31,7 @@ In Japanese, **_kōbō_ (`工房`)** means an artisan's workshop — a studio wh
 
 **Kobo** brings that living studio metaphor to multi-agent AI engineering:
 
-- **Humans (`Foremen`)** pin GFM Markdown tasks, set priorities, link dependencies, watch live _Stardew Valley_-inspired 2D pixel-art activity unfold across the **Workshop Stage** (`/`) and the full-room **Atelier (`大工房`)** (`/atelier`), rehearse choreography in **Director Mode**, switch between 4 locales (`en`, `ja`, `zh-CN`, `zh-TW`), and step in whenever the **Review Counter Lantern** lights up amber.
+- **Humans (`Foremen`)** pin GFM Markdown tasks, set priorities, link dependencies, watch live _Stardew Valley_-inspired 2D pixel-art activity unfold across the **Workshop Stage** (`/`) and the full-room **Atelier (`大工房`)** (`/atelier`), organize hierarchical `Task` / `Subtask` trees and the **Task Archive** on the dedicated **Tasks Page** (`/tasks`), rehearse choreography in **Director Mode**, switch between 4 locales (`en`, `ja`, `zh-CN`, `zh-TW`), clear finished deliverables from the **Completed Shelf**, and step in whenever the **Review Counter Lantern** lights up amber.
 - **AI Agents (`Artisans`)** connect natively via the **Model Context Protocol (MCP)** — auto-registering with capability tags and `@handle`-seeded layered paper-doll sprites (`skinTone`, `hairStyle`, `hairColor`, `accessory`) across five living workshop areas (**Scroll Board**, **Workbenches** with four trade-specific **Craft Alcoves**, **Review Counter**, **Completed Shelf**, and **Tea Hearth (`囲炉裏`)**), atomically claiming `ready` work, streaming status speech bubbles as they craft, and never losing progress if a session crashes mid-turn.
 
 <div align="center">
@@ -66,7 +66,7 @@ Every mutation — whether initiated by a human Foreman in the browser or an AI 
 
 ```mermaid
 flowchart LR
-    Foreman["Human Foreman\n(Vite + React + Tailwind + 2D Pixel Engine)\nDashboard (/) & Atelier (/atelier)"]
+    Foreman["Human Foreman\n(Vite + React + Tailwind + 2D Pixel Engine)\nWorkshop (/), Tasks (/tasks) & Atelier (/atelier)"]
     Agents["AI Artisans\n(Claude Code, Cursor, Antigravity, CLI)"]
 
     subgraph Suite["Kobo Suite (Single Docker Image or Standalone Tiers)"]
@@ -113,55 +113,66 @@ stateDiagram-v2
 
 ### 18 MCP Tools
 
-All 18 tools are registered via `registerTool` with MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).
+All 18 tools are registered via `registerTool` with MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`). Archive, unarchive, and `Clear Shelf` remain strictly `@ForemanOnly()` REST operations (`POST /api/tasks/:id/archive`, `POST /api/tasks/:id/unarchive`, `POST /api/tasks/archive-completed`) and are intentionally omitted from Artisan MCP tools.
 
-| Category                 | Tool                     | What It Does in the Workshop                                                                                                                                                                   |
-| :----------------------- | :----------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Projects & Task CRUD** | `create_project`         | Create a new Kobo Project (`name`, `slug`, optional `description` and `defaultCapabilities`).                                                                                                  |
-|                          | `create_task`            | Pin a new Task or Subtask (`parentTaskId`) with `priority`, `scheduledAt`, `blockedBy`, `requiredCapabilities`, `requireReview`, `leaseDurationSeconds`, `maxRetries`, and optional `actorId`. |
-|                          | `get_task`               | Inspect Task details, `blockedByStatuses`, compact `SubtaskSummary` list (with optional `includeSubtaskDescriptions: true`), `subtaskRollup`, structured `result`, and Activity Log.           |
-|                          | `list_tasks`             | Query Tasks filtered by `projectId`, `status`, `assigneeId`, `parentTaskId`, `tag`, `capability`, or `search`, with `summaryOnly`, `limit`, and `offset` options.                              |
-|                          | `update_task`            | Modify non-terminal Task fields, priority, dependencies (with cycle rejection), or scheduling rules with optional `actorId` and automatic `state_change` activity logging.                     |
-| **Atomic Claims**        | `claim_next_task`        | Atomically claim the highest-priority `ready` Task matching this Artisan's `capabilities`.                                                                                                     |
-|                          | `claim_task`             | Atomically claim a specific `ready` Task by ID (returns conflict on concurrent race loss).                                                                                                     |
-| **Execution & Review**   | `post_task_status`       | Append a Status Post (shows as an overhead pixel speech bubble in the 2D Workshop Stage & Atelier), renew the Claim Lease, and return a compact `{ task, activity }` payload.                  |
-|                          | `request_review`         | Move to `awaiting_review`, pause Claim Lease expiration, and light up the Foreman's Review Lantern.                                                                                            |
-|                          | `complete_task`          | Submit structured `result` (`summary`, `artifacts`, `metadata`) and return `unblockedTasks` for newly promoted downstream `blockedBy` dependents (or route to `awaiting_review`).              |
-|                          | `fail_task`              | Record failure reason and free the Artisan.                                                                                                                                                    |
-|                          | `release_task`           | Voluntarily return a claimed Task to `ready` with a handoff note.                                                                                                                              |
-| **Foreman Controls**     | `assign_task`            | Assign a `ready` Task directly to a specific Artisan (`@ForemanOnly`, forwards `X-Kobo-Admin-Token` when configured).                                                                          |
-|                          | `resolve_review`         | Approve an `awaiting_review` Task to `completed` (returning `unblockedTasks` for promoted dependents) or request changes back to `in_progress`/`ready` (`@ForemanOnly`).                       |
-|                          | `cancel_task`            | Cancel a non-terminal Task and clear any active Claim Lease (`@ForemanOnly`).                                                                                                                  |
-|                          | `requeue_task`           | Requeue a `failed` or `cancelled` Task back to `pending`/`ready` based on blocker completion (`@ForemanOnly`).                                                                                 |
-| **Identity & Presence**  | `upsert_artisan_profile` | Register or customize handle, display name, capability tags, and layered `spriteConfig` traits, while rebinding the active MCP session handle and stdio presence heartbeat.                    |
-|                          | `heartbeat_artisan`      | Send an explicit presence heartbeat for an Artisan (defaults to the active session handle) — ideal for stateless Streamable HTTP sessions.                                                     |
+| Category                 | Tool                     | What It Does in the Workshop                                                                                                                                                                                                         |
+| :----------------------- | :----------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Projects & Task CRUD** | `create_project`         | Create a new Kobo Project (`name`, `slug`, optional `description` and `defaultCapabilities`).                                                                                                                                        |
+|                          | `create_task`            | Pin a new Task or Subtask (`parentTaskId`) with `priority`, `scheduledAt`, `blockedBy`, `requiredCapabilities`, `requireReview`, `leaseDurationSeconds`, `maxRetries`, and optional `actorId`.                                       |
+|                          | `get_task`               | Inspect Task details, `blockedByStatuses`, compact `SubtaskSummary` list (with optional `includeSubtaskDescriptions: true`), `subtaskRollup`, structured `result`, and Activity Log.                                                 |
+|                          | `list_tasks`             | Query Tasks filtered by `projectId`, `status`, `archived` (defaults to `'active'`; also `'archived'` or `'all'`), `assigneeId`, `parentTaskId`, `tag`, `capability`, or `search`, with `summaryOnly`, `limit`, and `offset` options. |
+|                          | `update_task`            | Modify non-terminal Task fields, priority, dependencies (with cycle rejection), or scheduling rules with optional `actorId` and automatic `state_change` activity logging.                                                           |
+| **Atomic Claims**        | `claim_next_task`        | Atomically claim the highest-priority `ready` Task matching this Artisan's `capabilities`.                                                                                                                                           |
+|                          | `claim_task`             | Atomically claim a specific `ready` Task by ID (returns conflict on concurrent race loss).                                                                                                                                           |
+| **Execution & Review**   | `post_task_status`       | Append a Status Post (shows as an overhead pixel speech bubble in the 2D Workshop Stage & Atelier), renew the Claim Lease, and return a compact `{ task, activity }` payload.                                                        |
+|                          | `request_review`         | Move to `awaiting_review`, pause Claim Lease expiration, and light up the Foreman's Review Lantern.                                                                                                                                  |
+|                          | `complete_task`          | Submit structured `result` (`summary`, `artifacts`, `metadata`) and return `unblockedTasks` for newly promoted downstream `blockedBy` dependents (or route to `awaiting_review`).                                                    |
+|                          | `fail_task`              | Record failure reason and free the Artisan.                                                                                                                                                                                          |
+|                          | `release_task`           | Voluntarily return a claimed Task to `ready` with a handoff note.                                                                                                                                                                    |
+| **Foreman Controls**     | `assign_task`            | Assign a `ready` Task directly to a specific Artisan (`@ForemanOnly`, forwards `X-Kobo-Admin-Token` when configured).                                                                                                                |
+|                          | `resolve_review`         | Approve an `awaiting_review` Task to `completed` (returning `unblockedTasks` for promoted dependents) or request changes back to `in_progress`/`ready` (`@ForemanOnly`).                                                             |
+|                          | `cancel_task`            | Cancel a non-terminal Task and clear any active Claim Lease (`@ForemanOnly`).                                                                                                                                                        |
+|                          | `requeue_task`           | Requeue a `failed` or `cancelled` Task back to `pending`/`ready` based on blocker completion (`@ForemanOnly`).                                                                                                                       |
+| **Identity & Presence**  | `upsert_artisan_profile` | Register or customize handle, display name, capability tags, and layered `spriteConfig` traits, while rebinding the active MCP session handle and stdio presence heartbeat.                                                          |
+|                          | `heartbeat_artisan`      | Send an explicit presence heartbeat for an Artisan (defaults to the active session handle) — ideal for stateless Streamable HTTP sessions.                                                                                           |
 
 ### 7 Live `kobo://` MCP Resources
 
 - `kobo://projects` — All workshop Projects and metadata.
 - `kobo://tasks/ready` — Compact (`summaryOnly`) `ready` Task Pool ordered by priority (optionally scoped by `KOBO_PROJECT_ID`).
 - `kobo://projects/{projectId}/tasks/ready` — Compact (`summaryOnly`) `ready` Tasks scoped to a single Project.
-- `kobo://projects/{projectId}/tasks` — Compact (`summaryOnly`) Task list scoped to a single Project.
+- `kobo://projects/{projectId}/tasks` — Active (unarchived), compact (`summaryOnly`) Task list scoped to a single Project.
 - `kobo://tasks/{taskId}` — Full `TaskDetail` snapshot with compact Subtask summaries and Activity Log.
 - `kobo://artisans` — Registered Artisans, capabilities, sprite configs, and live presence.
 - `kobo://meta` — Server metadata (`name`, `version`, `KOBO_SCHEMA_VERSION`, `startedAt`, active `agentHandle`, `defaultProjectId`).
 
 ---
 
-## Dashboard Views, Atelier & UI Capabilities
+## Dashboard Views, Tasks Tree, Atelier & UI Capabilities
 
-### Operational Dashboard (`/`)
+Unified top navigation links **Workshop (`/`)**, **Tasks (`/tasks`)**, and **Atelier (`/atelier`)**, preserving the active `Project`, live `@Sse('/api/events')` stream (`task.*`, including `task.archived` and `task.unarchived`, plus `artisan.presence`), and any open `Task Inspector` modal across routes.
 
-Switch instantaneously from the workshop header between four views, all synchronized in real time via `@Sse('/api/events')`:
+### Workshop-First Home (`/`)
 
-1. **Split View (Default):** Compact unified 2D pixel-art **Workshop Stage** above the filterable Task workspace.
-2. **Stage Focus:** Expanded Canvas2D Japanese workshop (`16×16` world tiles, `16×32` layered Artisan sprites, `48×48` portraits, obstacle-aware 4-direction waypoint pathfinding, live SSE errands, 4 **Craft Alcoves**, **Tea Hearth (`囲炉裏`)** idle lounge, pulsing Review Lantern lighting, clickable stations, and overhead pixel speech/emote bubbles).
-3. **Kanban Board:** Six-column board (`Pending`, `Ready Pool`, `Workbenches`, highlighted `Review Counter`, `Completed`, `Failed / Cancelled`).
-4. **Sortable Table View:** Keyboard-scrollable, container-query responsive `<table>` with `Intl.Collator` sorting and native `<dialog>` inspection/review drawers.
+Focused on the live workshop with a **Split / Stage** toggle and scoped to unarchived work (`archived='active'`, keeping unarchived `completed` Tasks inspectable on the **Completed Shelf** until cleared):
+
+1. **Split View (Default):** Compact unified 2D pixel-art **Workshop Stage** above the filterable active/unarchived Task table.
+2. **Stage Focus:** Expanded Canvas2D Japanese workshop (`16×16` world tiles, `16×32` layered Artisan sprites, `48×48` portraits, obstacle-aware 4-direction waypoint pathfinding, live SSE errands, 4 **Craft Alcoves**, **Tea Hearth (`囲炉裏`)** idle lounge, pulsing Review Lantern lighting, clickable stations, overhead pixel speech/emote bubbles, and a reactive **Completed Shelf (`完成棚`)** with a one-click **Clear Shelf** button when completed work is archivable).
+
+### Dedicated Tasks Page (`/tasks`) & Task Archive
+
+Navigate to `/tasks` from the header for hierarchical decomposition and **Task Archive** management (`SPEC-0003` / `ADR 0017`):
+
+- **Archive Scope Tabs:** Switch between **Active** (default, `archived='active'`), **Archived** (`archived='archived'`), and **All** (`archived='all'`).
+- **Three View Modes:**
+  1. **Tree View (Default):** Arbitrary-depth recursive `Task` / `Subtask` hierarchy with per-node expand/collapse (`Expand All` / `Collapse All`), recursive descendant rollup progress (`completed / total`), muted auto-expanded ancestor rows when search or status filters are active, inline `+ Subtask` creation on non-archived rows, and row-level `Archive` / `Unarchive` actions.
+  2. **Kanban Board:** Six-column board (`Pending`, `Ready Pool`, `Workbenches`, highlighted `Review Counter`, `Completed`, `Failed / Cancelled`).
+  3. **Sortable Table View:** Keyboard-scrollable, container-query responsive `<table>` with `Intl.Collator` sorting and native `<dialog>` inspection/review drawers.
+- **Foreman-Only Archive Lifecycle:** Archiving uses an orthogonal `archivedAt` timestamp on `completed`, `cancelled`, or `failed` Tasks via `@ForemanOnly()` REST endpoints (`POST /api/tasks/:id/archive`, `POST /api/tasks/:id/unarchive`, and `POST /api/tasks/archive-completed`), rejecting active subtrees or mutations on archived Tasks with `409 Conflict` while never exposing archive actions to Artisan MCP tools.
 
 ### Dedicated Atelier (`/atelier`)
 
-Navigate to `/atelier` (`大工房`) from the Dashboard header or Workshop Stage for an expanded full-room pixel-art experience sharing the same live SSE stream, Project context, and Task inspection modal:
+Navigate to `/atelier` (`大工房`) from the header or Workshop Stage for an expanded full-room pixel-art experience sharing the same live SSE stream, unarchived station projections (including the reactive **Completed Shelf**), Project context, and Task inspection modal:
 
 - **Camera & Ambiance:** Crisp pixel zoom, drag-to-pan, optional Artisan camera follow-lock, and shoji window lighting/weather presets (`Auto`, `Morning`, `Dusk`, `Night`, `Rain`) alongside task-count-reactive scroll and completed-artifact props.
 - **Director Mode:** Non-mutating client-side rehearsal controls to spawn a 4-archetype demo cast, trigger choreography beats (`Claim Scroll`, `Craft`, `Speech`, `Review`, `Complete`, `Fail`, `Rest at Tea Hearth`), and control playback (`0.25×`, `1×`, `2×`, pause, and single-frame `◀`/`▶` stepping).
@@ -207,6 +218,7 @@ pnpm dev
 ```
 
 - **Workshop Dashboard:** `http://localhost:5173`
+- **Dedicated Tasks Page:** `http://localhost:5173/tasks`
 - **Dedicated Atelier:** `http://localhost:5173/atelier`
 - **Backend REST API & SSE:** `http://localhost:3000/api`
 - **Streamable HTTP MCP (`pnpm dev`):** `http://127.0.0.1:3001/mcp`
@@ -265,7 +277,7 @@ _(In unified Docker mode, Streamable HTTP MCP is served directly on the main por
 docker compose up --build
 ```
 
-Open `http://localhost:3000` for the Dashboard, `http://localhost:3000/atelier` for the Atelier (via unified SPA fallback), `http://localhost:3000/api` for REST/SSE, and `http://localhost:3000/mcp` for Streamable HTTP MCP.
+Open `http://localhost:3000` for the Dashboard, `http://localhost:3000/tasks` for the Tasks Page, `http://localhost:3000/atelier` for the Atelier (via unified SPA fallback), `http://localhost:3000/api` for REST/SSE, and `http://localhost:3000/mcp` for Streamable HTTP MCP.
 
 ### Single Unified Image (External MongoDB)
 
@@ -298,8 +310,9 @@ docker run -i --rm -e KOBO_API_URL=http://host.docker.internal:3000/api kobo:mcp
 - [Domain Glossary (`工房` Ubiquitous Language)](./docs/glossary.md)
 - [Workshop Suite Specification (`SPEC-0001`)](./docs/specs/0001-kobo-workshop-suite.md)
 - [Task Description Markdown Rendering (`SPEC-0002`)](./docs/specs/0002-task-description-markdown-rendering.md)
+- [Task Archiving, Completed Shelf Clearing & Dedicated Tasks Tree (`SPEC-0003`)](./docs/specs/0003-task-archiving-shelf-clearing-and-tasks-tree.md)
 - [Kobo MCP Usage & DX Analysis](./docs/mcp-usage-analysis.md)
-- [Architectural Decision Records (`ADR 0001`–`0016`)](./docs/README.md#architectural-decision-records-adrs)
+- [Architectural Decision Records (`ADR 0001`–`0017`)](./docs/README.md#architectural-decision-records-adrs)
 
 ---
 

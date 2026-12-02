@@ -7,6 +7,7 @@ import type { PortraitExpression } from '../workshop/pixelPortraits';
 import type { AtelierAmbiance } from '../workshop/pixelTileset';
 import type { ProjectedArtisan } from '../workshop/sceneProjection';
 import { WorkshopCanvas2D } from '../workshop/WorkshopCanvas2D';
+import type { KoboRoute } from '../workspace/usePathnameRoute';
 import { useWorkshop } from '../workspace/WorkshopContext';
 import { WorkspaceHeader } from '../workspace/WorkspaceHeader';
 import { DirectorToolbar } from './DirectorToolbar';
@@ -17,6 +18,7 @@ const AMBIANCE_OPTIONS: AtelierAmbiance[] = ['auto', 'morning', 'dusk', 'night',
 
 interface AtelierPageProps {
   onBackToDashboard: () => void;
+  onNavigate?: (route: KoboRoute) => void;
 }
 
 function expressionForArtisan(art: ProjectedArtisan): PortraitExpression {
@@ -26,7 +28,7 @@ function expressionForArtisan(art: ProjectedArtisan): PortraitExpression {
   return 'neutral';
 }
 
-export function AtelierPage({ onBackToDashboard }: AtelierPageProps) {
+export function AtelierPage({ onBackToDashboard, onNavigate }: AtelierPageProps) {
   const { t, i18n } = useTranslation();
   const isJa = (i18n.resolvedLanguage || 'en') === 'ja';
   const { state, actions } = useWorkshop();
@@ -90,6 +92,7 @@ export function AtelierPage({ onBackToDashboard }: AtelierPageProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onNavigate && <WorkspaceHeader.Nav currentRoute="/atelier" onNavigate={onNavigate} />}
             <div className="flex items-center gap-1.5">
               <Sun className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
               <label htmlFor="atelier-ambiance-select" className="text-xs text-stone-300">

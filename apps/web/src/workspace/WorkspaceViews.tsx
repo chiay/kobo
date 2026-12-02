@@ -1,7 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { TASK_STATUSES, type TaskStatus } from '@kobo/shared';
 import { Search } from 'lucide-react';
-import { KanbanBoard } from '../components/KanbanBoard';
 import { TaskTable } from '../components/TaskTable';
 import { WorkshopStage } from '../workshop/WorkshopStage';
 import { useWorkshop } from './WorkshopContext';
@@ -93,6 +92,11 @@ export function SplitWorkspaceView({ onOpenAtelier }: { onOpenAtelier?: () => vo
     <>
       <WorkshopStage
         projection={state.sceneProjection}
+        canClearShelf={state.canClearShelf}
+        isClearingShelf={state.isClearingShelf}
+        clearShelfNotice={state.clearShelfNotice}
+        onClearShelf={() => void actions.clearCompletedShelf()}
+        onDismissClearShelfNotice={actions.dismissClearShelfNotice}
         onSelectStation={actions.selectStation}
         onSelectArtisan={actions.selectArtisanFromStage}
         onOpenAtelier={onOpenAtelier}
@@ -109,30 +113,15 @@ export function StageWorkspaceView({ onOpenAtelier }: { onOpenAtelier?: () => vo
     <WorkshopStage
       projection={state.sceneProjection}
       expanded
+      canClearShelf={state.canClearShelf}
+      isClearingShelf={state.isClearingShelf}
+      clearShelfNotice={state.clearShelfNotice}
+      onClearShelf={() => void actions.clearCompletedShelf()}
+      onDismissClearShelfNotice={actions.dismissClearShelfNotice}
       onSelectStation={actions.selectStation}
       onSelectArtisan={actions.selectArtisanFromStage}
       onOpenAtelier={onOpenAtelier}
     />
-  );
-}
-
-export function KanbanWorkspaceView() {
-  const { state, actions } = useWorkshop();
-  return (
-    <>
-      <TaskFilterBar />
-      <KanbanBoard tasks={state.filteredTasks} onSelectTask={actions.openTask} />
-    </>
-  );
-}
-
-export function TableWorkspaceView() {
-  const { state, actions } = useWorkshop();
-  return (
-    <>
-      <TaskFilterBar />
-      <TaskTable tasks={state.filteredTasks} onSelectTask={actions.openTask} />
-    </>
   );
 }
 
@@ -144,10 +133,6 @@ export function ActiveWorkspaceView({ onOpenAtelier }: { onOpenAtelier?: () => v
   switch (viewMode) {
     case 'stage':
       return <StageWorkspaceView onOpenAtelier={onOpenAtelier} />;
-    case 'kanban':
-      return <KanbanWorkspaceView />;
-    case 'table':
-      return <TableWorkspaceView />;
     case 'split':
     default:
       return <SplitWorkspaceView onOpenAtelier={onOpenAtelier} />;

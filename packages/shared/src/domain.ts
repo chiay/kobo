@@ -10,6 +10,12 @@ export const TASK_STATUSES = [
 
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
+export const ARCHIVABLE_TASK_STATUSES = ['completed', 'cancelled', 'failed'] as const;
+export type ArchivableTaskStatus = (typeof ARCHIVABLE_TASK_STATUSES)[number];
+
+export const TASK_ARCHIVE_FILTERS = ['active', 'archived', 'all'] as const;
+export type TaskArchiveFilter = (typeof TASK_ARCHIVE_FILTERS)[number];
+
 export const TASK_PRIORITIES = [0, 1, 2, 3] as const;
 export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 
@@ -82,6 +88,8 @@ export const WORKSHOP_EVENT_TYPES = [
   'task.completed',
   'task.failed',
   'task.cancelled',
+  'task.archived',
+  'task.unarchived',
   'artisan.presence',
 ] as const;
 export type WorkshopEventType = (typeof WORKSHOP_EVENT_TYPES)[number];
@@ -94,6 +102,8 @@ export const ACTIVITY_KINDS = [
   'review_requested',
   'review_resolved',
   'comment',
+  'archived',
+  'unarchived',
 ] as const;
 export type ActivityKind = (typeof ACTIVITY_KINDS)[number];
 
@@ -204,6 +214,7 @@ export interface Task {
   maxRetries: number;
   result: TaskResult | null;
   failureReason: string | null;
+  archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -245,6 +256,7 @@ export interface SubtaskSummary {
   priority: TaskPriority;
   assigneeId: string | null;
   blockedBy: string[];
+  archivedAt: string | null;
   description?: string;
 }
 
@@ -260,7 +272,24 @@ export interface TaskSummary {
   blockedBy: string[];
   requireReview: boolean;
   assigneeId: string | null;
+  archivedAt: string | null;
   updatedAt: string;
+}
+
+export interface ArchiveTaskResult {
+  task: Task;
+  archivedIds: string[];
+}
+
+export interface UnarchiveTaskResult {
+  task: Task;
+  unarchivedIds: string[];
+}
+
+export interface ArchiveCompletedResult {
+  archivedCount: number;
+  archivedIds: string[];
+  skippedActiveParentCount: number;
 }
 
 export interface PostTaskStatusResponse {

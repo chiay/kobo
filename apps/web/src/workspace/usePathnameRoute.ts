@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 
-export type KoboRoute = '/' | '/atelier';
+export type KoboRoute = '/' | '/tasks' | '/atelier';
 
 function normalizeRoute(pathname: string): KoboRoute {
-  return pathname.startsWith('/atelier') ? '/atelier' : '/';
+  if (pathname === '/atelier' || pathname.startsWith('/atelier/')) {
+    return '/atelier';
+  }
+  if (pathname === '/tasks' || pathname.startsWith('/tasks/')) {
+    return '/tasks';
+  }
+  return '/';
 }
 
 export function usePathnameRoute(initialPath?: KoboRoute) {

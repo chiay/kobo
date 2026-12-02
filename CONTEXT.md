@@ -42,6 +42,10 @@ _Avoid_: Lock, checkout
 A renewable time window during which a claimed Task remains reserved for its assignee before returning to the ready pool if progress stops.
 _Avoid_: Session timeout, mutex
 
+**Task Archive**:
+Orthogonal retirement of finished (`completed`, `cancelled`, or `failed`) Tasks via an `archivedAt` timestamp, removing them from the active Task Pool, Home list, and Completed Shelf while preserving their final status and activity history.
+_Avoid_: Soft delete, trash bin
+
 ### Workshop Spaces & Choreography
 
 **Workshop Stage**:
@@ -51,6 +55,10 @@ _Avoid_: Minimap, preview widget
 **Atelier (`大工房`)**:
 The dedicated full-room animated workshop space presenting rich craft details, close-up Artisan choreography, and environmental atmosphere, driven either by live workshop activity or Director Mode.
 _Avoid_: Sandbox page, secondary stage, gallery
+
+**Tasks Page (`/tasks`)**:
+The dedicated hierarchical task management space for exploring recursive Task/Subtask trees, Kanban/Table views, and the Task Archive (`Active`, `Archived`, and `All` scopes).
+_Avoid_: Backlog page, ticket browser
 
 **Director Mode**:
 An interactive rehearsal state within the Atelier where a Foreman triggers, scrubs, or inspects Artisan animations, station interactions, and workshop scenarios on demand without altering real Tasks.
@@ -73,7 +81,7 @@ The inspection counter whose lit paper lantern signals that an Artisan's Task is
 _Avoid_: Approval queue, QA gate
 
 **Completed Shelf (`完成棚`)**:
-The archive shelf where finished Task artifacts are delivered and celebrated upon completion.
+The archive shelf where unarchived `completed` Task artifacts are delivered and celebrated upon completion until cleared into the Task Archive by a Foreman.
 _Avoid_: Done archive, output bin
 
 **Tea Hearth (`囲炉裏`)**:

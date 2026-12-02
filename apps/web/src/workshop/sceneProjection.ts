@@ -113,10 +113,11 @@ export function projectWorkshopScene(input: {
   const failures = input.failures ?? [];
   const errands = input.errands ?? [];
 
-  const scrollTasks = input.tasks.filter((t) => t.status === 'pending' || t.status === 'ready');
-  const workbenchTasks = input.tasks.filter((t) => t.status === 'in_progress');
-  const reviewTasks = input.tasks.filter((t) => t.status === 'awaiting_review');
-  const completedTasks = input.tasks.filter((t) => t.status === 'completed');
+  const activeTasks = input.tasks.filter((t) => !t.archivedAt);
+  const scrollTasks = activeTasks.filter((t) => t.status === 'pending' || t.status === 'ready');
+  const workbenchTasks = activeTasks.filter((t) => t.status === 'in_progress');
+  const reviewTasks = activeTasks.filter((t) => t.status === 'awaiting_review');
+  const completedTasks = activeTasks.filter((t) => t.status === 'completed');
 
   const reviewLanternLit = reviewTasks.length > 0;
   const pinnedScrollCount = Math.min(12, scrollTasks.length);

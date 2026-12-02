@@ -23,6 +23,7 @@ export function toTaskDto(doc: TaskDocument): Task {
     maxRetries: doc.maxRetries ?? 3,
     result: doc.result ?? null,
     failureReason: doc.failureReason ?? null,
+    archivedAt: doc.archivedAt ? doc.archivedAt.toISOString() : null,
     createdAt: doc.createdAt.toISOString(),
     updatedAt: doc.updatedAt.toISOString(),
   };
@@ -41,6 +42,7 @@ export function toTaskSummaryDto(doc: TaskDocument): TaskSummary {
     blockedBy: doc.blockedBy ?? [],
     requireReview: Boolean(doc.requireReview),
     assigneeId: doc.assigneeId ?? null,
+    archivedAt: doc.archivedAt ? doc.archivedAt.toISOString() : null,
     updatedAt: doc.updatedAt.toISOString(),
   };
 }
@@ -53,6 +55,7 @@ export function toSubtaskSummaryDto(doc: TaskDocument, includeDescription = fals
     priority: doc.priority,
     assigneeId: doc.assigneeId ?? null,
     blockedBy: doc.blockedBy ?? [],
+    archivedAt: doc.archivedAt ? doc.archivedAt.toISOString() : null,
     ...(includeDescription ? { description: doc.description ?? '' } : {}),
   };
 }

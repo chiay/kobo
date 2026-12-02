@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import type { Artisan, Task, TaskActivity, TaskDetail } from '@kobo/shared';
+import type { Artisan, Task, TaskActivity, TaskArchiveFilter, TaskDetail } from '@kobo/shared';
 import type { WorkshopTransport } from '../api/transport';
 import type {
   CelebrationRecord,
@@ -16,6 +16,20 @@ export function upsertTask(list: Task[], incoming: Task): Task[] {
   return copy;
 }
 
+export function stampTasksArchivedAt(
+  list: Task[],
+  ids: Set<string>,
+  archivedAt: string | null,
+): Task[] {
+  let changed = false;
+  const next = list.map((item) => {
+    if (!ids.has(item.id) || item.archivedAt === archivedAt) return item;
+    changed = true;
+    return { ...item, archivedAt };
+  });
+  return changed ? next : list;
+}
+
 export function upsertArtisan(list: Artisan[], incoming: Artisan): Artisan[] {
   const idx = list.findIndex((a) => a.id === incoming.id);
   if (idx < 0) return [...list, incoming];
@@ -27,8 +41,12 @@ export function upsertArtisan(list: Artisan[], incoming: Artisan): Artisan[] {
 interface UseWorkshopStreamOptions {
   transport: WorkshopTransport;
   activeProjectId: string;
+  archiveScope: TaskArchiveFilter;
   onReconnect: (projectId: string) => void;
+  onRefreshTasks?: (projectId: string) => void;
+  onRefreshScopedTasks?: (projectId: string, scope: TaskArchiveFilter) => void;
   setTasks: Dispatch<SetStateAction<Task[]>>;
+  setScopedTasks: Dispatch<SetStateAction<Task[]>>;
   setArtisans: Dispatch<SetStateAction<Artisan[]>>;
   setSelectedTask: Dispatch<SetStateAction<TaskDetail | null>>;
 }
@@ -36,8 +54,12 @@ interface UseWorkshopStreamOptions {
 export function useWorkshopStream({
   transport,
   activeProjectId,
+  archiveScope,
   onReconnect,
+  onRefreshTasks,
+  onRefreshScopedTasks,
   setTasks,
+  setScopedTasks,
   setArtisans,
   setSelectedTask,
 }: UseWorkshopStreamOptions) {
@@ -48,6 +70,10 @@ export function useWorkshopStream({
   const [failures, setFailures] = useState<FailureRecord[]>([]);
   const [errands, setErrands] = useState<ErrandTransitionRecord[]>([]);
   const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const archiveScopeRef = useRef(archiveScope);
+  archiveScopeRef.current = archiveScope;
+  const onRefreshScopedTasksRef = useRef(onRefreshScopedTasks);
+  onRefreshScopedTasksRef.current = onRefreshScopedTasks;
 
   useEffect(() => {
     if (!activeProjectId) return;
@@ -85,11 +111,105 @@ export function useWorkshopStream({
           task?: Task;
           artisan?: Artisan;
           activity?: TaskActivity;
+          archivedIds?: string[];
+          unarchivedIds?: string[];
         };
-        if (payload.task) {
+        if (envelope.type === 'task.archived' && payload.task) {
           const incomingTask = payload.task;
+          const archivedSet = new Set(
+            payload.archivedIds && payload.archivedIds.length > 0
+              ? payload.archivedIds
+              : [incomingTask.id],
+          );
+          if (incomingTask.projectId === activeProjectId) {
+            setTasks((prev) => prev.filter((t) => !archivedSet.has(t.id)));
+            const scope = archiveScopeRef.current;
+            if (scope === 'archived' || scope === 'all') {
+              setScopedTasks((prev) =>
+                upsertTask(
+                  stampTasksArchivedAt(prev, archivedSet, incomingTask.archivedAt),
+                  incomingTask,
+                ),
+              );
+              if (scope === 'archived' && archivedSet.size > 1) {
+                onRefreshScopedTasksRef.current?.(activeProjectId, scope);
+              }
+            }
+          }
+          setSelectedTask((prev) => {
+            if (!prev) return prev;
+            const updatedSubtasks = prev.subtasks.some((s) => archivedSet.has(s.id))
+              ? prev.subtasks.map((s) =>
+                  archivedSet.has(s.id) ? { ...s, archivedAt: incomingTask.archivedAt } : s,
+                )
+              : prev.subtasks;
+            if (prev.id === incomingTask.id) {
+              return { ...prev, ...incomingTask, subtasks: updatedSubtasks };
+            }
+            if (archivedSet.has(prev.id)) {
+              return { ...prev, archivedAt: incomingTask.archivedAt, subtasks: updatedSubtasks };
+            }
+            return updatedSubtasks !== prev.subtasks
+              ? { ...prev, subtasks: updatedSubtasks }
+              : prev;
+          });
+        } else if (envelope.type === 'task.unarchived' && payload.task) {
+          const incomingTask = payload.task;
+          const unarchivedSet = new Set(
+            payload.unarchivedIds && payload.unarchivedIds.length > 0
+              ? payload.unarchivedIds
+              : [incomingTask.id],
+          );
           if (incomingTask.projectId === activeProjectId) {
             setTasks((prev) => upsertTask(prev, incomingTask));
+            if (unarchivedSet.size > 1) {
+              onRefreshTasks?.(activeProjectId);
+            }
+            const scope = archiveScopeRef.current;
+            if (scope === 'archived') {
+              setScopedTasks((prev) => prev.filter((t) => !unarchivedSet.has(t.id)));
+            } else if (scope === 'all') {
+              setScopedTasks((prev) =>
+                upsertTask(stampTasksArchivedAt(prev, unarchivedSet, null), incomingTask),
+              );
+              if (unarchivedSet.size > 1) {
+                onRefreshScopedTasksRef.current?.(activeProjectId, scope);
+              }
+            }
+          }
+          setSelectedTask((prev) => {
+            if (!prev) return prev;
+            const updatedSubtasks = prev.subtasks.some((s) => unarchivedSet.has(s.id))
+              ? prev.subtasks.map((s) => (unarchivedSet.has(s.id) ? { ...s, archivedAt: null } : s))
+              : prev.subtasks;
+            if (prev.id === incomingTask.id) {
+              return { ...prev, ...incomingTask, subtasks: updatedSubtasks };
+            }
+            if (unarchivedSet.has(prev.id)) {
+              return { ...prev, archivedAt: null, subtasks: updatedSubtasks };
+            }
+            return updatedSubtasks !== prev.subtasks
+              ? { ...prev, subtasks: updatedSubtasks }
+              : prev;
+          });
+        } else if (payload.task) {
+          const incomingTask = payload.task;
+          if (incomingTask.projectId === activeProjectId) {
+            setTasks((prev) =>
+              incomingTask.archivedAt
+                ? prev.filter((t) => t.id !== incomingTask.id)
+                : upsertTask(prev, incomingTask),
+            );
+            const scope = archiveScopeRef.current;
+            if (scope === 'all') {
+              setScopedTasks((prev) => upsertTask(prev, incomingTask));
+            } else if (scope === 'archived') {
+              setScopedTasks((prev) =>
+                incomingTask.archivedAt
+                  ? upsertTask(prev, incomingTask)
+                  : prev.filter((t) => t.id !== incomingTask.id),
+              );
+            }
           }
           setSelectedTask((prev) => {
             if (!prev || prev.id !== incomingTask.id) return prev;
@@ -178,7 +298,16 @@ export function useWorkshopStream({
       }
       timers.clear();
     };
-  }, [transport, activeProjectId, onReconnect, setTasks, setArtisans, setSelectedTask]);
+  }, [
+    transport,
+    activeProjectId,
+    onReconnect,
+    onRefreshTasks,
+    setTasks,
+    setScopedTasks,
+    setArtisans,
+    setSelectedTask,
+  ]);
 
   return { streamStatus, bubbles, celebrations, failures, errands };
 }

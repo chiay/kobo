@@ -31,10 +31,11 @@ export function TaskSubtasksSection({ task }: { task: TaskDetail }) {
     actions: { openTask, addSubtask },
   } = useWorkshop();
   const [subtaskTitle, setSubtaskTitle] = useState('');
+  const isArchived = Boolean(task.archivedAt);
 
   const handleAddSubtask = async (e: FormEvent) => {
     e.preventDefault();
-    if (!subtaskTitle.trim()) return;
+    if (isArchived || !subtaskTitle.trim()) return;
     const ok = await addSubtask(task.id, task.projectId, subtaskTitle.trim());
     if (ok) setSubtaskTitle('');
   };
@@ -61,7 +62,14 @@ export function TaskSubtasksSection({ task }: { task: TaskDetail }) {
               >
                 {sub.title}
               </button>
-              <span className="font-mono text-stone-400">{t(`status.${sub.status}`)}</span>
+              <div className="flex items-center gap-2">
+                {sub.archivedAt ? (
+                  <span className="rounded border border-amber-700/60 bg-amber-950/40 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+                    {t('taskDetail.archivedBadge')}
+                  </span>
+                ) : null}
+                <span className="font-mono text-stone-400">{t(`status.${sub.status}`)}</span>
+              </div>
             </li>
           ))}
         </ul>
@@ -73,14 +81,16 @@ export function TaskSubtasksSection({ task }: { task: TaskDetail }) {
         <input
           id="new-subtask-title"
           type="text"
+          disabled={isArchived}
           placeholder={t('taskDetail.newSubtaskPlaceholder')}
           value={subtaskTitle}
           onChange={(e) => setSubtaskTitle(e.target.value)}
-          className="flex-1 rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-xs text-stone-100"
+          className="flex-1 rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-xs text-stone-100 disabled:cursor-not-allowed disabled:opacity-50"
         />
         <button
           type="submit"
-          className="rounded-lg border border-amber-600/60 bg-amber-950/50 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-900/50"
+          disabled={isArchived}
+          className="rounded-lg border border-amber-600/60 bg-amber-950/50 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-900/50 disabled:cursor-not-allowed disabled:opacity-40"
         >
           {t('taskDetail.addSubtaskBtn')}
         </button>

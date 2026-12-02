@@ -127,6 +127,7 @@ function makeDemoTask(
     maxRetries: 3,
     result: null,
     failureReason: status === 'failed' ? 'Overheated forge' : null,
+    archivedAt: null,
     createdAt: now,
     updatedAt: now,
   };

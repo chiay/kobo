@@ -1,25 +1,30 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  ClipboardList,
   Columns2,
+  Hammer,
   Languages,
-  LayoutGrid,
   Plus,
   Radio,
   Sparkles,
-  Table2,
   Users,
   Webhook,
   type LucideIcon,
 } from 'lucide-react';
 import { SUPPORTED_LANGUAGES } from '../i18n';
+import type { KoboRoute } from './usePathnameRoute';
 import { useWorkshop, type WorkspaceView } from './WorkshopContext';
 
 const VIEW_OPTIONS: { id: WorkspaceView; icon: LucideIcon; labelKey: string }[] = [
   { id: 'split', icon: Columns2, labelKey: 'header.views.split' },
   { id: 'stage', icon: Sparkles, labelKey: 'header.views.stage' },
-  { id: 'kanban', icon: LayoutGrid, labelKey: 'header.views.kanban' },
-  { id: 'table', icon: Table2, labelKey: 'header.views.table' },
+];
+
+const NAV_ITEMS: { route: KoboRoute; icon: LucideIcon; labelKey: string }[] = [
+  { route: '/', icon: Hammer, labelKey: 'header.nav.workshop' },
+  { route: '/tasks', icon: ClipboardList, labelKey: 'header.nav.tasks' },
+  { route: '/atelier', icon: Sparkles, labelKey: 'header.nav.atelier' },
 ];
 
 function WorkspaceHeaderRoot({ children }: { children: ReactNode }) {
@@ -241,10 +246,52 @@ function WorkspaceHeaderModalTriggers() {
   );
 }
 
+function WorkspaceHeaderNav({
+  currentRoute,
+  onNavigate,
+}: {
+  currentRoute: KoboRoute;
+  onNavigate: (route: KoboRoute) => void;
+}) {
+  const { t } = useTranslation();
+
+  return (
+    <nav
+      aria-label={t('header.navAria')}
+      className="inline-flex items-center gap-1 rounded-lg border border-stone-700 bg-stone-950 p-0.5 text-xs sm:text-sm"
+    >
+      {NAV_ITEMS.map(({ route, icon: Icon, labelKey }) => {
+        const active = currentRoute === route;
+        return (
+          <a
+            key={route}
+            href={route}
+            aria-current={active ? 'page' : undefined}
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+              e.preventDefault();
+              onNavigate(route);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition focus-visible:outline-2 focus-visible:outline-amber-400 ${
+              active
+                ? 'bg-amber-600 font-semibold text-stone-950'
+                : 'text-stone-300 hover:bg-stone-800/80 hover:text-white'
+            }`}
+          >
+            <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t(labelKey)}</span>
+          </a>
+        );
+      })}
+    </nav>
+  );
+}
+
 export const WorkspaceHeader = {
   Root: WorkspaceHeaderRoot,
   TopBar: WorkspaceHeaderTopBar,
   Brand: WorkspaceHeaderBrand,
+  Nav: WorkspaceHeaderNav,
   PrimaryActions: WorkspaceHeaderPrimaryActions,
   Controls: WorkspaceHeaderControls,
   ViewSwitcher: WorkspaceHeaderViewSwitcher,

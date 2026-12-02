@@ -1,5 +1,7 @@
 import axios, { type AxiosInstance } from 'axios';
 import type {
+  ArchiveCompletedResult,
+  ArchiveTaskResult,
   Artisan,
   CreateProjectInput,
   CreateTaskInput,
@@ -9,12 +11,29 @@ import type {
   ResolveReviewInput,
   Task,
   TaskDetail,
+  UnarchiveTaskResult,
   UpdateArtisanInput,
   UpdateTaskInput,
   WebhookSubscription,
   WebhookSubscriptionInput,
   WorkshopEventEnvelope,
 } from '@kobo/shared';
+
+export function getWorkshopErrorMessage(error: unknown, fallback: string): string {
+  if (axios.isAxiosError(error)) {
+    const data = error.response?.data as { message?: string | string[] } | undefined;
+    if (typeof data?.message === 'string' && data.message.trim()) {
+      return data.message;
+    }
+    if (Array.isArray(data?.message) && data.message.length > 0) {
+      return data.message.join(', ');
+    }
+  }
+  if (error instanceof Error && error.message.trim()) {
+    return error.message;
+  }
+  return fallback;
+}
 
 export interface WorkshopTransport {
   listProjects(): Promise<Project[]>;
@@ -32,6 +51,9 @@ export interface WorkshopTransport {
   cancelTask?(taskId: string): Promise<Task>;
   requeueTask?(taskId: string): Promise<Task>;
   resolveReview?(taskId: string, input: ResolveReviewInput): Promise<Task>;
+  archiveTask?(taskId: string): Promise<ArchiveTaskResult>;
+  unarchiveTask?(taskId: string): Promise<UnarchiveTaskResult>;
+  archiveCompleted?(projectId?: string): Promise<ArchiveCompletedResult>;
   addWebhook?(projectId: string, input: WebhookSubscriptionInput): Promise<WebhookSubscription>;
   deleteWebhook?(projectId: string, webhookId: string): Promise<void>;
   setAdminToken?(token: string | null): void;
@@ -143,6 +165,28 @@ export class AxiosSseWorkshopTransport implements WorkshopTransport {
     const { data } = await this.http.post<Task>(
       `/tasks/${encodeURIComponent(taskId)}/resolve-review`,
       input,
+    );
+    return data;
+  }
+
+  async archiveTask(taskId: string): Promise<ArchiveTaskResult> {
+    const { data } = await this.http.post<ArchiveTaskResult>(
+      `/tasks/${encodeURIComponent(taskId)}/archive`,
+    );
+    return data;
+  }
+
+  async unarchiveTask(taskId: string): Promise<UnarchiveTaskResult> {
+    const { data } = await this.http.post<UnarchiveTaskResult>(
+      `/tasks/${encodeURIComponent(taskId)}/unarchive`,
+    );
+    return data;
+  }
+
+  async archiveCompleted(projectId?: string): Promise<ArchiveCompletedResult> {
+    const { data } = await this.http.post<ArchiveCompletedResult>(
+      '/tasks/archive-completed',
+      projectId ? { projectId } : {},
     );
     return data;
   }

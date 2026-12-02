@@ -10,6 +10,8 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Types, type FilterQuery, type Model } from 'mongoose';
 import { z } from 'zod';
 import {
+  ARCHIVABLE_TASK_STATUSES,
+  ArchiveCompletedTasksSchema,
   AssignTaskSchema,
   ClaimNextTaskSchema,
   ClaimTaskSchema,
@@ -25,7 +27,11 @@ import {
   UpdateTaskSchema,
   canTransitionTask,
   computeSubtaskRollup,
+  evaluateClearShelf,
+  isArchivableTaskStatus,
   isTerminalTaskStatus,
+  type ArchiveCompletedResult,
+  type ArchiveTaskResult,
   type CreateTaskInput,
   type GetTaskQuery,
   type ListTasksQuery,
@@ -35,6 +41,7 @@ import {
   type TaskDetail,
   type TaskStatus,
   type TaskSummary,
+  type UnarchiveTaskResult,
   type UnblockedTaskSummary,
   type UpdateTaskInput,
 } from '@kobo/shared';
@@ -147,6 +154,7 @@ export class TasksService {
     }
     const data = parsed.data;
     const projectId = await this.projectsService.resolveProjectId(data.projectId);
+    await this.validateParentTask(data.parentTaskId, projectId);
     const scheduledAt = data.scheduledAt ? new Date(data.scheduledAt) : null;
     const isScheduledFuture =
       scheduledAt !== null && scheduledAt.getTime() > this.clock.now().getTime();
@@ -172,6 +180,7 @@ export class TasksService {
       retryCount: 0,
       result: null,
       failureReason: null,
+      archivedAt: null,
     });
 
     const resolvedActor = resolveTaskActor(data.actorId, actor);
@@ -217,6 +226,12 @@ export class TasksService {
       const resolvedProjectId = await this.projectsService.resolveProjectId(q.projectId);
       filter.projectId = { $eq: String(resolvedProjectId) };
     }
+    const archivedFilter = q.archived ?? 'active';
+    if (archivedFilter === 'active') {
+      filter.archivedAt = { $eq: null };
+    } else if (archivedFilter === 'archived') {
+      filter.archivedAt = { $ne: null };
+    }
     if (q.status) filter.status = { $eq: String(q.status) as TaskStatus };
     if (q.assigneeId) filter.assigneeId = { $eq: String(q.assigneeId) };
     if (q.parentTaskId) filter.parentTaskId = { $eq: String(q.parentTaskId) };
@@ -239,7 +254,7 @@ export class TasksService {
     }
     if (q.summaryOnly) {
       query.select(
-        'projectId parentTaskId title status priority tags requiredCapabilities blockedBy requireReview assigneeId updatedAt',
+        'projectId parentTaskId title status priority tags requiredCapabilities blockedBy requireReview assigneeId archivedAt updatedAt',
       );
       const docs = await query.exec();
       return docs.map(toTaskSummaryDto);
@@ -268,8 +283,8 @@ export class TasksService {
     }
     const includeSubtaskDescriptions = Boolean(parsedQuery.data.includeSubtaskDescriptions);
     const subtaskFields = includeSubtaskDescriptions
-      ? 'title status priority assigneeId blockedBy description'
-      : 'title status priority assigneeId blockedBy';
+      ? 'title status priority assigneeId blockedBy archivedAt description'
+      : 'title status priority assigneeId blockedBy archivedAt';
 
     const doc = await this.findTaskOrThrow(taskId);
     const parentId = doc._id.toString();
@@ -278,7 +293,7 @@ export class TasksService {
       .filter((id): id is Types.ObjectId => id !== null);
     const [subtaskDocs, activityDocs, blockerDocs] = await Promise.all([
       this.taskModel
-        .find({ parentTaskId: { $eq: parentId } })
+        .find({ projectId: { $eq: doc.projectId }, parentTaskId: { $eq: parentId } })
         .select(subtaskFields)
         .sort({ createdAt: 1 })
         .exec(),
@@ -319,6 +334,61 @@ export class TasksService {
     return doc;
   }
 
+  private assertTaskMutable(doc: TaskDocument, action = 'modify'): void {
+    if (doc.archivedAt) {
+      throw new ConflictException(
+        `Task "${doc._id.toString()}" is archived and read-only (cannot ${action})`,
+      );
+    }
+  }
+
+  private async validateParentTask(
+    parentTaskId: string | null | undefined,
+    projectId: string,
+    selfId?: string,
+  ): Promise<void> {
+    if (!parentTaskId) return;
+    if (selfId && parentTaskId === selfId) {
+      throw new BadRequestException('Task cannot be its own parent');
+    }
+    const parentObjectId = toValidObjectId(parentTaskId);
+    if (!parentObjectId) {
+      throw new NotFoundException(`Parent task "${parentTaskId}" not found`);
+    }
+    const parentDoc = await this.taskModel
+      .findOne({ _id: { $eq: parentObjectId } })
+      .select('projectId parentTaskId archivedAt')
+      .exec();
+    if (!parentDoc) {
+      throw new NotFoundException(`Parent task "${parentTaskId}" not found`);
+    }
+    if (parentDoc.projectId !== projectId) {
+      throw new BadRequestException('Parent task must belong to the same project');
+    }
+    if (parentDoc.archivedAt) {
+      throw new ConflictException(
+        `Parent task "${parentTaskId}" is archived and cannot accept subtasks`,
+      );
+    }
+    if (selfId) {
+      const visited = new Set<string>([parentTaskId]);
+      let cursor = parentDoc.parentTaskId;
+      while (cursor) {
+        if (cursor === selfId) {
+          throw new BadRequestException('Circular parentTaskId hierarchy detected');
+        }
+        if (visited.has(cursor)) break;
+        visited.add(cursor);
+        const cursorObjId = toValidObjectId(cursor);
+        if (!cursorObjId) break;
+        const ancestor = await this.taskModel
+          .findOne({ _id: { $eq: cursorObjId } })
+          .select('parentTaskId')
+          .exec();
+        cursor = ancestor?.parentTaskId ?? null;
+      }
+    }
+  }
   async updateTask(
     taskId: string,
     raw: UpdateTaskInput,
@@ -329,6 +399,7 @@ export class TasksService {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.findTaskOrThrow(taskId);
+    this.assertTaskMutable(doc, 'update');
     if (isTerminalTaskStatus(doc.status)) {
       throw new BadRequestException(`Cannot edit task in terminal status "${doc.status}"`);
     }
@@ -346,9 +417,7 @@ export class TasksService {
       doc.blockedBy = data.blockedBy;
     }
     if (data.parentTaskId !== undefined) {
-      if (data.parentTaskId === doc._id.toString()) {
-        throw new BadRequestException('Task cannot be its own parent');
-      }
+      await this.validateParentTask(data.parentTaskId, doc.projectId, doc._id.toString());
       doc.parentTaskId = data.parentTaskId;
     }
     if (data.scheduledAt !== undefined) {
@@ -413,7 +482,7 @@ export class TasksService {
     const leaseExpiresAt = new Date(this.clock.now().getTime() + leaseSeconds * 1000);
 
     const claimed = await this.taskModel.findOneAndUpdate(
-      { _id: { $eq: objectId }, status: { $eq: 'ready' } },
+      { _id: { $eq: objectId }, status: { $eq: 'ready' }, archivedAt: { $eq: null } },
       {
         $set: {
           status: 'in_progress',
@@ -457,11 +526,12 @@ export class TasksService {
     }
     const exists = await this.taskModel
       .findOne({ _id: { $eq: objectId } })
-      .select('_id status')
+      .select('_id status archivedAt')
       .exec();
     if (!exists) {
       throw new NotFoundException(`Task "${taskId}" not found`);
     }
+    this.assertTaskMutable(exists, 'claim');
     const claimed = await this.atomicClaimById(taskId, assigneeId, 'artisan');
     if (!claimed) {
       throw new ConflictException(`Task "${taskId}" is not available to claim`);
@@ -481,6 +551,7 @@ export class TasksService {
 
     const filter: FilterQuery<TaskDocument> = {
       status: { $eq: 'ready' },
+      archivedAt: { $eq: null },
       requiredCapabilities: { $not: { $elemMatch: { $nin: capabilities } } },
     };
     if (parsed.data.projectId) {
@@ -512,6 +583,8 @@ export class TasksService {
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
+    const doc = await this.findTaskOrThrow(taskId);
+    this.assertTaskMutable(doc, 'assign');
     const claimed = await this.atomicClaimById(taskId, parsed.data.assigneeId, 'foreman');
     if (!claimed) {
       throw new ConflictException(`Task "${taskId}" must be ready to assign`);
@@ -529,6 +602,7 @@ export class TasksService {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.findTaskOrThrow(taskId);
+    this.assertTaskMutable(doc, 'post status to');
 
     const actorId = parsed.data.actorId || fallbackActor.actorId;
     const actorType = parsed.data.actorType || fallbackActor.actorType;
@@ -576,6 +650,7 @@ export class TasksService {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.findTaskOrThrow(taskId);
+    this.assertTaskMutable(doc, 'release');
     if (doc.status !== 'in_progress') {
       throw new BadRequestException(
         `Only in_progress tasks can be released (current: ${doc.status})`,
@@ -617,6 +692,7 @@ export class TasksService {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.findTaskOrThrow(taskId);
+    this.assertTaskMutable(doc, 'complete');
     if (doc.status !== 'in_progress') {
       throw new BadRequestException(
         `Only in_progress tasks can be completed (current: ${doc.status})`,
@@ -694,6 +770,7 @@ export class TasksService {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.findTaskOrThrow(taskId);
+    this.assertTaskMutable(doc, 'request review on');
     if (doc.status !== 'in_progress') {
       throw new BadRequestException(
         `Only in_progress tasks can request review (current: ${doc.status})`,
@@ -730,6 +807,7 @@ export class TasksService {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.findTaskOrThrow(taskId);
+    this.assertTaskMutable(doc, 'resolve review on');
     if (doc.status !== 'awaiting_review') {
       throw new BadRequestException(
         `Only awaiting_review tasks can be resolved (current: ${doc.status})`,
@@ -798,6 +876,7 @@ export class TasksService {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.findTaskOrThrow(taskId);
+    this.assertTaskMutable(doc, 'fail');
     if (doc.status !== 'in_progress') {
       throw new BadRequestException(
         `Only in_progress tasks can be marked failed (current: ${doc.status})`,
@@ -831,6 +910,7 @@ export class TasksService {
 
   async cancelTask(taskId: string): Promise<Task> {
     const doc = await this.findTaskOrThrow(taskId);
+    this.assertTaskMutable(doc, 'cancel');
     if (!canTransitionTask(doc.status, 'cancelled')) {
       throw new BadRequestException(`Cannot cancel task from status "${doc.status}"`);
     }
@@ -862,6 +942,7 @@ export class TasksService {
 
   async requeueTask(taskId: string): Promise<Task> {
     const doc = await this.findTaskOrThrow(taskId);
+    this.assertTaskMutable(doc, 'requeue');
     if (doc.status !== 'failed' && doc.status !== 'cancelled') {
       throw new BadRequestException(
         `Only failed or cancelled tasks can be re-queued (current: ${doc.status})`,
@@ -892,5 +973,346 @@ export class TasksService {
       payload: { task: dto },
     });
     return dto;
+  }
+
+  private async collectDescendantTasks(rootId: string, projectId: string): Promise<TaskDocument[]> {
+    const descendants: TaskDocument[] = [];
+    const visited = new Set<string>([rootId]);
+    let frontier: string[] = [rootId];
+    while (frontier.length > 0) {
+      const parentFilter = frontier.length === 1 ? { $eq: frontier[0] } : { $in: frontier };
+      const children = await this.taskModel
+        .find({ projectId: { $eq: projectId }, parentTaskId: parentFilter })
+        .exec();
+      const nextFrontier: string[] = [];
+      for (const child of children) {
+        const childId = child._id.toString();
+        if (visited.has(childId)) continue;
+        visited.add(childId);
+        descendants.push(child);
+        nextFrontier.push(childId);
+      }
+      frontier = nextFrontier;
+    }
+    return descendants;
+  }
+
+  private async collectAncestorTasks(
+    startParentId: string | null,
+    projectId: string,
+  ): Promise<TaskDocument[]> {
+    const ancestors: TaskDocument[] = [];
+    const visited = new Set<string>();
+    let cursor = startParentId;
+    while (cursor) {
+      if (visited.has(cursor)) break;
+      visited.add(cursor);
+      const objectId = toValidObjectId(cursor);
+      if (!objectId) break;
+      const parentDoc = await this.taskModel
+        .findOne({ _id: { $eq: objectId }, projectId: { $eq: projectId } })
+        .exec();
+      if (!parentDoc) break;
+      ancestors.push(parentDoc);
+      cursor = parentDoc.parentTaskId ?? null;
+    }
+    return ancestors;
+  }
+
+  async archiveTask(taskId: string): Promise<ArchiveTaskResult> {
+    const target = await this.findTaskOrThrow(taskId);
+    const descendants = await this.collectDescendantTasks(target._id.toString(), target.projectId);
+    const subtree = [target, ...descendants];
+    const unarchivedNodes = subtree.filter((node) => !node.archivedAt);
+
+    if (target.archivedAt && unarchivedNodes.length === 0) {
+      return {
+        task: toTaskDto(target),
+        archivedIds: [],
+      };
+    }
+
+    const blocking = unarchivedNodes.filter((node) => !isArchivableTaskStatus(node.status));
+    if (blocking.length > 0) {
+      const MAX_BLOCKING_DETAILS = 5;
+      const shown = blocking
+        .slice(0, MAX_BLOCKING_DETAILS)
+        .map((node) => `${node._id.toString()} (${node.title}: ${node.status})`)
+        .join(', ');
+      const extra =
+        blocking.length > MAX_BLOCKING_DETAILS
+          ? `, and ${blocking.length - MAX_BLOCKING_DETAILS} more`
+          : '';
+      throw new ConflictException(
+        `Cannot archive task "${target.title}" while non-archivable tasks exist in its subtree: ${shown}${extra}`,
+      );
+    }
+
+    const now = this.clock.now();
+    const unarchivedObjectIds = unarchivedNodes.map((node) => node._id);
+    const updateRes = await this.taskModel
+      .updateMany(
+        {
+          _id: { $in: unarchivedObjectIds },
+          projectId: { $eq: target.projectId },
+          archivedAt: { $eq: null },
+          status: { $in: [...ARCHIVABLE_TASK_STATUSES] },
+        },
+        { $set: { archivedAt: now } },
+      )
+      .exec();
+
+    if (updateRes.modifiedCount === 0) {
+      const refreshed = await this.findTaskOrThrow(taskId);
+      if (!refreshed.archivedAt) {
+        throw new ConflictException(
+          `Cannot archive task "${target.title}" because a concurrent status change occurred`,
+        );
+      }
+      return {
+        task: toTaskDto(refreshed),
+        archivedIds: [],
+      };
+    }
+
+    const updatedDocs = await this.taskModel
+      .find({
+        _id: { $in: unarchivedObjectIds },
+        projectId: { $eq: target.projectId },
+        archivedAt: { $eq: now },
+      })
+      .exec();
+    const targetIdStr = target._id.toString();
+    const updatedTarget =
+      updatedDocs.find((d) => d._id.toString() === targetIdStr) ??
+      (await this.findTaskOrThrow(taskId));
+    const archivedIds = updatedDocs.map((d) => d._id.toString());
+
+    if (updatedDocs.length > 0) {
+      await this.activityModel.insertMany(
+        updatedDocs.map((node) => ({
+          taskId: node._id.toString(),
+          actorType: 'foreman',
+          actorId: 'foreman',
+          kind: 'archived',
+          message:
+            node._id.toString() === targetIdStr
+              ? 'Task archived by Foreman'
+              : `Task archived by Foreman (cascade from "${target.title}")`,
+          fromStatus: node.status,
+          toStatus: node.status,
+        })),
+      );
+
+      const targetDto = toTaskDto(updatedTarget);
+      this.eventEmitter.emit('workshop.event', {
+        type: 'task.archived',
+        projectId: targetDto.projectId,
+        payload: { task: targetDto, archivedIds },
+      });
+
+      return {
+        task: targetDto,
+        archivedIds,
+      };
+    }
+
+    return {
+      task: toTaskDto(updatedTarget),
+      archivedIds: [],
+    };
+  }
+
+  async unarchiveTask(taskId: string): Promise<UnarchiveTaskResult> {
+    const target = await this.findTaskOrThrow(taskId);
+    const [descendants, ancestors] = await Promise.all([
+      this.collectDescendantTasks(target._id.toString(), target.projectId),
+      this.collectAncestorTasks(target.parentTaskId, target.projectId),
+    ]);
+
+    const seen = new Set<string>();
+    const archivedNodes: TaskDocument[] = [];
+    for (const node of [...ancestors, target, ...descendants]) {
+      const id = node._id.toString();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      if (node.archivedAt) {
+        archivedNodes.push(node);
+      }
+    }
+
+    if (archivedNodes.length === 0) {
+      return {
+        task: toTaskDto(target),
+        unarchivedIds: [],
+      };
+    }
+
+    const archivedObjectIds = archivedNodes.map((node) => node._id);
+    const updateRes = await this.taskModel
+      .updateMany(
+        {
+          _id: { $in: archivedObjectIds },
+          projectId: { $eq: target.projectId },
+          archivedAt: { $ne: null },
+        },
+        { $set: { archivedAt: null } },
+      )
+      .exec();
+
+    if (updateRes.modifiedCount === 0) {
+      return {
+        task: toTaskDto(await this.findTaskOrThrow(taskId)),
+        unarchivedIds: [],
+      };
+    }
+
+    const updatedDocs = await this.taskModel
+      .find({
+        _id: { $in: archivedObjectIds },
+        projectId: { $eq: target.projectId },
+        archivedAt: { $eq: null },
+      })
+      .exec();
+    const targetIdStr = target._id.toString();
+    const updatedTarget =
+      updatedDocs.find((d) => d._id.toString() === targetIdStr) ??
+      (await this.findTaskOrThrow(taskId));
+    const unarchivedIds = updatedDocs.map((d) => d._id.toString());
+
+    if (updatedDocs.length > 0) {
+      await this.activityModel.insertMany(
+        updatedDocs.map((node) => ({
+          taskId: node._id.toString(),
+          actorType: 'foreman',
+          actorId: 'foreman',
+          kind: 'unarchived',
+          message:
+            node._id.toString() === targetIdStr
+              ? 'Task unarchived by Foreman'
+              : `Task unarchived by Foreman (restored alongside "${target.title}")`,
+          fromStatus: node.status,
+          toStatus: node.status,
+        })),
+      );
+
+      const targetDto = toTaskDto(updatedTarget);
+      this.eventEmitter.emit('workshop.event', {
+        type: 'task.unarchived',
+        projectId: targetDto.projectId,
+        payload: { task: targetDto, unarchivedIds },
+      });
+
+      return {
+        task: targetDto,
+        unarchivedIds,
+      };
+    }
+
+    return {
+      task: toTaskDto(updatedTarget),
+      unarchivedIds: [],
+    };
+  }
+
+  async archiveCompletedTasks(raw: unknown): Promise<ArchiveCompletedResult> {
+    const parsed = ArchiveCompletedTasksSchema.safeParse(raw ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException(z.flattenError(parsed.error));
+    }
+    const resolvedProjectId = String(
+      await this.projectsService.resolveProjectId(parsed.data.projectId),
+    );
+
+    const unarchivedDocs = await this.taskModel
+      .find({
+        projectId: { $eq: resolvedProjectId },
+        archivedAt: { $eq: null },
+      })
+      .select('_id parentTaskId status archivedAt')
+      .lean()
+      .exec();
+
+    const evaluation = evaluateClearShelf(
+      unarchivedDocs.map((doc) => ({
+        id: doc._id.toString(),
+        parentTaskId: doc.parentTaskId ?? null,
+        status: doc.status,
+        archivedAt: doc.archivedAt ? new Date(doc.archivedAt).toISOString() : null,
+      })),
+    );
+
+    if (evaluation.archiveTargetIds.length === 0) {
+      return {
+        archivedCount: 0,
+        archivedIds: [],
+        skippedActiveParentCount: evaluation.skippedActiveParentCount,
+      };
+    }
+
+    const docById = new Map(unarchivedDocs.map((doc) => [doc._id.toString(), doc]));
+    const targetObjectIds = evaluation.archiveTargetIds
+      .map((id) => docById.get(id)?._id)
+      .filter((id): id is Types.ObjectId => Boolean(id));
+
+    const now = this.clock.now();
+    const updateRes = await this.taskModel
+      .updateMany(
+        {
+          _id: { $in: targetObjectIds },
+          projectId: { $eq: resolvedProjectId },
+          archivedAt: { $eq: null },
+          status: { $in: [...ARCHIVABLE_TASK_STATUSES] },
+        },
+        { $set: { archivedAt: now } },
+      )
+      .exec();
+
+    if (updateRes.modifiedCount === 0) {
+      return {
+        archivedCount: 0,
+        archivedIds: [],
+        skippedActiveParentCount: evaluation.skippedActiveParentCount,
+      };
+    }
+
+    const updatedDocs = await this.taskModel
+      .find({
+        _id: { $in: targetObjectIds },
+        projectId: { $eq: resolvedProjectId },
+        archivedAt: { $eq: now },
+      })
+      .exec();
+    const archivedIds = updatedDocs.map((doc) => doc._id.toString());
+
+    if (updatedDocs.length > 0) {
+      await this.activityModel.insertMany(
+        updatedDocs.map((node) => ({
+          taskId: node._id.toString(),
+          actorType: 'foreman',
+          actorId: 'foreman',
+          kind: 'archived',
+          message: 'Task archived by Foreman (Clear Shelf)',
+          fromStatus: node.status,
+          toStatus: node.status,
+        })),
+      );
+
+      const eligibleSet = new Set(evaluation.eligibleCompletedIds);
+      const primaryDoc =
+        updatedDocs.find((doc) => eligibleSet.has(doc._id.toString())) ?? updatedDocs[0];
+      const primaryDto = toTaskDto(primaryDoc);
+      this.eventEmitter.emit('workshop.event', {
+        type: 'task.archived',
+        projectId: primaryDto.projectId,
+        payload: { task: primaryDto, archivedIds },
+      });
+    }
+
+    return {
+      archivedCount: archivedIds.length,
+      archivedIds,
+      skippedActiveParentCount: evaluation.skippedActiveParentCount,
+    };
   }
 }
