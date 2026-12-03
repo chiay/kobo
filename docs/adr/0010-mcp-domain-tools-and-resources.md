@@ -36,3 +36,9 @@ Kobo's MCP Server will expose:
 - **Artisan Profile Tool (`upsert_artisan_profile`):** Added as the 12th MCP tool (`apps/mcp/src/server.ts`), registering or updating the Artisan's handle, capabilities, and layered `spriteConfig`, while dynamically rebinding the session's active handle and stdio presence heartbeat.
 - **Payload-Efficiency & Attribution Enhancements:** Added optional `actorId` to `create_task` and `update_task`; added `summaryOnly`, `limit`, and `offset` to `list_tasks`; added `includeSubtaskDescriptions` (default compact `SubtaskSummary`) to `get_task`; and trimmed `post_task_status` responses to `{ task, activity }`.
 - **Expanded `kobo://` Resources (7 total):** Added project-scoped `kobo://projects/{projectId}/tasks/ready` and `kobo://projects/{projectId}/tasks`, plus `kobo://meta` exposing server metadata and `KOBO_SCHEMA_VERSION`.
+
+## Update (2026-12-02)
+
+- **Expanded to 18 MCP Tools (`registerTool` + `ToolAnnotations`):** Added `create_project`, `assign_task`, `resolve_review`, `cancel_task`, `requeue_task`, and `heartbeat_artisan` alongside the 12 earlier tools (`@ForemanOnly` tools forward `X-Kobo-Admin-Token` when `KOBO_ADMIN_TOKEN` is set).
+- **DAG Fan-Out, Archive Filtering & Resource Lists:** `complete_task` and `resolve_review` approval return `unblockedTasks` (`id`, `title`, `status`) for newly promoted downstream dependents; `list_tasks` accepts `archived` (`'active' | 'archived' | 'all'`, defaulting to `'active'`); and project-scoped resource templates expose project-slug `list` callbacks.
+- **Foreman-Only Archive Boundary:** Archive, unarchive, and `Clear Shelf` remain strictly `@ForemanOnly()` REST operations and are intentionally omitted from Artisan MCP tools (`ADR 0017`).

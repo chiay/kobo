@@ -35,3 +35,7 @@ kobo/
 
 - **Frontend Evolution:** `apps/web` replaced Three.js with the unified Canvas2D pixel-grid engine and Atelier (`ADR 0015` / `ADR 0016`), adding `i18next` (`en`, `ja`, `zh-CN`, `zh-TW`) and `react-markdown` / `remark-gfm` (`SPEC-0002`).
 - **System Seam & Root Docs:** `tests/system/` hosts the live MongoDB + Express + MCP system seam suite (`vitest.system.config.ts`), root `AGENTS.md` and `CONTEXT.md` provide coding-agent and ubiquitous-language context, and `docs/adr/` spans `0001`–`0016`.
+
+## Update (2026-12-02)
+
+- **CI, Living Docs & Dev Workflow:** Added `.github/workflows/ci.yml` running three parallel jobs (`quality`, `system-tests` against `mongo:7`, and `docker-build`), added `SPEC-0003` and `ADR 0017` (`docs/adr/` spans `0001`–`0017`), and updated root `pnpm dev` to build `@kobo/shared` and `@kobo/mcp` then launch `api`, `mcp` (`--http`), and `web` concurrently.

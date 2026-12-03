@@ -74,7 +74,7 @@ function WorkspaceHeaderPrimaryActions({ onOpenAtelier }: { onOpenAtelier?: () =
   const { t } = useTranslation();
   const {
     state: { streamStatus },
-    actions: { openModal },
+    actions: { openModal, reconnectStream },
   } = useWorkshop();
 
   const statusText =
@@ -82,18 +82,27 @@ function WorkspaceHeaderPrimaryActions({ onOpenAtelier }: { onOpenAtelier?: () =
 
   return (
     <div className="flex items-center gap-2">
-      <span
-        role="status"
-        aria-label={t('header.streamStatusAria', { status: statusText })}
-        className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[11px] font-medium sm:px-2.5 sm:text-xs ${
-          streamStatus === 'connected'
-            ? 'border-emerald-700/60 bg-emerald-950/60 text-emerald-300'
-            : 'border-amber-600/70 bg-amber-950/60 text-amber-300'
-        }`}
-      >
-        <Radio className="h-3 w-3" aria-hidden="true" />
-        {statusText}
-      </span>
+      {streamStatus === 'connected' ? (
+        <span
+          role="status"
+          aria-label={t('header.streamStatusAria', { status: statusText })}
+          className="inline-flex items-center gap-1 rounded-full border border-emerald-700/60 bg-emerald-950/60 px-2 py-1 text-[11px] font-medium text-emerald-300 sm:px-2.5 sm:text-xs"
+        >
+          <Radio className="h-3 w-3" aria-hidden="true" />
+          {statusText}
+        </span>
+      ) : (
+        <button
+          type="button"
+          onClick={reconnectStream}
+          title={t('header.streamReconnectNow')}
+          aria-label={t('header.streamReconnectNow')}
+          className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-amber-600/70 bg-amber-950/60 px-2 py-1 text-[11px] font-medium text-amber-300 transition hover:bg-amber-900/70 focus-visible:outline-2 focus-visible:outline-amber-300 sm:px-2.5 sm:text-xs"
+        >
+          <Radio className="h-3 w-3 animate-pulse" aria-hidden="true" />
+          <span role="status">{statusText}</span>
+        </button>
+      )}
       {onOpenAtelier && (
         <button
           type="button"

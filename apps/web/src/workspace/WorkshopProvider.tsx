@@ -10,7 +10,11 @@ import {
   type TaskStatus,
   type WorkshopStation,
 } from '@kobo/shared';
-import { getWorkshopErrorMessage, type WorkshopTransport } from '../api/transport';
+import {
+  computeBackoffDelayMs,
+  getWorkshopErrorMessage,
+  type WorkshopTransport,
+} from '../api/transport';
 import { projectWorkshopScene } from '../workshop/sceneProjection';
 import {
   matchesTaskFilter,
@@ -70,6 +74,17 @@ export function WorkshopProvider({
   const [activeModal, setActiveModal] = useState<WorkshopModalId | null>(null);
   const [isClearingShelf, setIsClearingShelf] = useState(false);
   const [clearShelfNotice, setClearShelfNotice] = useState<ClearShelfNotice | null>(null);
+  const [isBootRetrying, setIsBootRetrying] = useState(false);
+  const tRef = useRef(t);
+  tRef.current = t;
+  const unmountedRef = useRef(false);
+  const workspaceLoadIdRef = useRef(0);
+  const workspaceRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const workspaceRetryAttemptRef = useRef(0);
+  const pendingWorkspaceRetryRef = useRef<{
+    projectId?: string;
+    refreshSelectedTask?: boolean;
+  } | null>(null);
   const activeProjectIdRef = useRef(activeProjectId);
   activeProjectIdRef.current = activeProjectId;
   const archiveScopeRef = useRef(archiveScope);
@@ -78,6 +93,16 @@ export function WorkshopProvider({
   const loadedScopeKeyRef = useRef('');
   const selectedTaskRef = useRef(selectedTask);
   selectedTaskRef.current = selectedTask;
+
+  const clearWorkspaceRetry = useCallback(() => {
+    if (workspaceRetryTimerRef.current !== null) {
+      clearTimeout(workspaceRetryTimerRef.current);
+      workspaceRetryTimerRef.current = null;
+    }
+    pendingWorkspaceRetryRef.current = null;
+    workspaceRetryAttemptRef.current = 0;
+    setIsBootRetrying(false);
+  }, []);
 
   const loadScopedTasks = useCallback(
     async (projectId: string, scope: TaskArchiveFilter) => {
@@ -107,7 +132,17 @@ export function WorkshopProvider({
   );
 
   const loadWorkspace = useCallback(
-    async (projectId?: string) => {
+    async (
+      projectId?: string,
+      options?: { refreshSelectedTask?: boolean; retryOnFailure?: boolean },
+    ): Promise<boolean> => {
+      const reqId = ++workspaceLoadIdRef.current;
+      if (workspaceRetryTimerRef.current !== null) {
+        clearTimeout(workspaceRetryTimerRef.current);
+        workspaceRetryTimerRef.current = null;
+      }
+      pendingWorkspaceRetryRef.current = null;
+
       const initialScope = archiveScopeRef.current;
       const initialProjectId = projectId || activeProjectIdRef.current;
       let scopeKey =
@@ -117,14 +152,16 @@ export function WorkshopProvider({
       }
       try {
         const projList = await transport.listProjects();
+        if (unmountedRef.current || workspaceLoadIdRef.current !== reqId) return true;
         setProjects(projList);
         const currentProjectId = activeProjectIdRef.current;
         const resolvedId = projectId || currentProjectId || projList[0]?.id || '';
         if (resolvedId && resolvedId !== currentProjectId) {
           setActiveProjectId(resolvedId);
+          activeProjectIdRef.current = resolvedId;
         }
         const currentScope = archiveScopeRef.current;
-        const reqId = currentScope !== 'active' ? ++scopeRequestIdRef.current : 0;
+        const scopeReqId = currentScope !== 'active' ? ++scopeRequestIdRef.current : 0;
         if (currentScope !== 'active' && resolvedId) {
           scopeKey = `${resolvedId}:${currentScope}`;
           loadedScopeKeyRef.current = scopeKey;
@@ -142,27 +179,112 @@ export function WorkshopProvider({
               )
             : Promise.resolve(null),
         ]);
+        if (unmountedRef.current || workspaceLoadIdRef.current !== reqId) return true;
         setTasks(taskList);
         setArtisans(artisanList);
         if (
           scopedList !== null &&
-          scopeRequestIdRef.current === reqId &&
+          scopeRequestIdRef.current === scopeReqId &&
           archiveScopeRef.current === currentScope
         ) {
           setScopedTasks(scopedList);
         }
+        setErrorMessage(null);
+        clearWorkspaceRetry();
+
+        const openTaskId = selectedTaskRef.current?.id;
+        if (options?.refreshSelectedTask && openTaskId) {
+          try {
+            const freshDetail = await transport.getTask(openTaskId);
+            if (!unmountedRef.current && selectedTaskRef.current?.id === openTaskId) {
+              setSelectedTask(freshDetail);
+            }
+          } catch {
+            // Preserve existing inspector view if task detail refresh fails
+          }
+        }
+        return true;
       } catch (err) {
+        if (unmountedRef.current || workspaceLoadIdRef.current !== reqId) return false;
         if (scopeKey && loadedScopeKeyRef.current === scopeKey) {
           loadedScopeKeyRef.current = '';
         }
-        setErrorMessage(err instanceof Error ? err.message : t('errors.loadWorkshop'));
+        setErrorMessage(err instanceof Error ? err.message : tRef.current('errors.loadWorkshop'));
+        if (options?.retryOnFailure || !activeProjectIdRef.current) {
+          if (!activeProjectIdRef.current) {
+            setIsBootRetrying(true);
+          }
+          const delayMs = computeBackoffDelayMs(workspaceRetryAttemptRef.current);
+          workspaceRetryAttemptRef.current += 1;
+          pendingWorkspaceRetryRef.current = {
+            projectId,
+            refreshSelectedTask: options?.refreshSelectedTask,
+          };
+          workspaceRetryTimerRef.current = setTimeout(() => {
+            workspaceRetryTimerRef.current = null;
+            if (!unmountedRef.current) {
+              void loadWorkspace(projectId, {
+                refreshSelectedTask: options?.refreshSelectedTask,
+                retryOnFailure: true,
+              });
+            }
+          }, delayMs);
+        }
+        return false;
       }
     },
-    [transport, t],
+    [transport, clearWorkspaceRetry],
   );
 
   useEffect(() => {
-    void loadWorkspace();
+    unmountedRef.current = false;
+    void loadWorkspace(undefined, { retryOnFailure: true });
+    return () => {
+      unmountedRef.current = true;
+      if (workspaceRetryTimerRef.current !== null) {
+        clearTimeout(workspaceRetryTimerRef.current);
+        workspaceRetryTimerRef.current = null;
+      }
+      pendingWorkspaceRetryRef.current = null;
+    };
+  }, [loadWorkspace]);
+
+  useEffect(() => {
+    const retryPendingWorkspaceLoad = () => {
+      const pending = pendingWorkspaceRetryRef.current;
+      if (!pending) return;
+      if (workspaceRetryTimerRef.current !== null) {
+        clearTimeout(workspaceRetryTimerRef.current);
+        workspaceRetryTimerRef.current = null;
+      }
+      pendingWorkspaceRetryRef.current = null;
+      workspaceRetryAttemptRef.current = 0;
+      void loadWorkspace(pending.projectId, {
+        refreshSelectedTask: pending.refreshSelectedTask,
+        retryOnFailure: true,
+      });
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        retryPendingWorkspaceLoad();
+      }
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', retryPendingWorkspaceLoad);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', retryPendingWorkspaceLoad);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
   }, [loadWorkspace]);
 
   useEffect(() => {
@@ -181,6 +303,12 @@ export function WorkshopProvider({
     }
   }, []);
 
+  const handleStreamReconnect = useCallback(
+    (projectId: string) =>
+      void loadWorkspace(projectId, { refreshSelectedTask: true, retryOnFailure: true }),
+    [loadWorkspace],
+  );
+
   const refreshTasks = useCallback(
     (projectId: string) => void loadWorkspace(projectId),
     [loadWorkspace],
@@ -191,11 +319,18 @@ export function WorkshopProvider({
     [loadScopedTasks],
   );
 
-  const { streamStatus, bubbles, celebrations, failures, errands } = useWorkshopStream({
+  const {
+    streamStatus,
+    bubbles,
+    celebrations,
+    failures,
+    errands,
+    reconnectStream: triggerStreamReconnect,
+  } = useWorkshopStream({
     transport,
     activeProjectId,
     archiveScope,
-    onReconnect: refreshTasks,
+    onReconnect: handleStreamReconnect,
     onRefreshTasks: refreshTasks,
     onRefreshScopedTasks: refreshScopedTasks,
     setTasks,
@@ -203,6 +338,8 @@ export function WorkshopProvider({
     setArtisans,
     setSelectedTask,
   });
+
+  const effectiveStreamStatus = isBootRetrying ? 'reconnecting' : streamStatus;
 
   const filteredTasks = useMemo(
     () => filterTaskList(tasks, searchText, statusFilter),
@@ -270,6 +407,24 @@ export function WorkshopProvider({
       setStatusFilter,
       setSearchText,
       dismissError: () => setErrorMessage(null),
+      reconnectStream: () => {
+        if (pendingWorkspaceRetryRef.current || !activeProjectIdRef.current) {
+          if (workspaceRetryTimerRef.current !== null) {
+            clearTimeout(workspaceRetryTimerRef.current);
+            workspaceRetryTimerRef.current = null;
+          }
+          const pending = pendingWorkspaceRetryRef.current;
+          pendingWorkspaceRetryRef.current = null;
+          workspaceRetryAttemptRef.current = 0;
+          void loadWorkspace(pending?.projectId ?? (activeProjectIdRef.current || undefined), {
+            refreshSelectedTask: pending?.refreshSelectedTask ?? true,
+            retryOnFailure: true,
+          });
+        }
+        if (activeProjectIdRef.current) {
+          triggerStreamReconnect();
+        }
+      },
       openModal: (modal) => setActiveModal(modal),
       closeModal: () => setActiveModal(null),
       selectStation: (station: WorkshopStation) => {
@@ -494,6 +649,7 @@ export function WorkshopProvider({
       setArchiveScope,
       openTask,
       syncMutatedTask,
+      triggerStreamReconnect,
       t,
     ],
   );
@@ -513,7 +669,7 @@ export function WorkshopProvider({
         artisans,
         viewMode,
         descriptionRenderMode,
-        streamStatus,
+        streamStatus: effectiveStreamStatus,
         sceneProjection,
         statusFilter,
         searchText,
@@ -550,7 +706,7 @@ export function WorkshopProvider({
       artisans,
       viewMode,
       descriptionRenderMode,
-      streamStatus,
+      effectiveStreamStatus,
       sceneProjection,
       statusFilter,
       searchText,

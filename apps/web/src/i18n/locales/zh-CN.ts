@@ -11,6 +11,7 @@ export const zhCN: TranslationSchema = {
     streamStatusAria: '事件流 {{status}}',
     streamConnected: '实时',
     streamReconnecting: '重连中',
+    streamReconnectNow: '立即重连事件流',
     atelier: '大工房',
     newTask: '新建任务',
     navAria: '主工作区导航',

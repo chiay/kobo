@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import i18n from '../i18n';
 import {
@@ -20,7 +20,7 @@ import {
   type WorkshopEventEnvelope,
 } from '@kobo/shared';
 import { App } from '../App';
-import type { WorkshopTransport } from '../api/transport';
+import { AxiosSseWorkshopTransport, type WorkshopTransport } from '../api/transport';
 import { projectWorkshopScene } from '../workshop/sceneProjection';
 import { buildLifecycleErrandWaypoints, isObstacleTile } from '../workshop/choreography';
 
@@ -2490,5 +2490,410 @@ describe('Dashboard & Workshop Stage Seam', () => {
       ([q]) => q?.projectId === 'proj-2' && q?.archived === 'archived',
     );
     expect(archivedCallsForProj2).toHaveLength(1);
+  });
+});
+
+class MockEventSource {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 2;
+  static instances: MockEventSource[] = [];
+
+  readonly CONNECTING = 0;
+  readonly OPEN = 1;
+  readonly CLOSED = 2;
+  readyState = 0;
+  closed = false;
+  onopen: ((ev: Event) => void) | null = null;
+  onerror: ((ev: Event) => void) | null = null;
+  onmessage: ((ev: MessageEvent) => void) | null = null;
+  private listeners = new Map<string, Set<(ev: Event) => void>>();
+
+  constructor(readonly url: string) {
+    MockEventSource.instances.push(this);
+  }
+
+  addEventListener(type: string, listener: EventListenerOrEventListenerObject) {
+    const fn = typeof listener === 'function' ? listener : (ev: Event) => listener.handleEvent(ev);
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+
+  removeEventListener(type: string, listener: EventListenerOrEventListenerObject) {
+    const set = this.listeners.get(type);
+    if (!set) return;
+    if (typeof listener === 'function') {
+      set.delete(listener);
+    }
+  }
+
+  close() {
+    this.readyState = MockEventSource.CLOSED;
+    this.closed = true;
+  }
+
+  triggerOpen() {
+    this.readyState = MockEventSource.OPEN;
+    this.onopen?.(new Event('open'));
+  }
+
+  triggerError(fatalClosed = true) {
+    if (fatalClosed) {
+      this.readyState = MockEventSource.CLOSED;
+    }
+    this.onerror?.(new Event('error'));
+  }
+
+  triggerPing() {
+    const event = new MessageEvent('ping', { data: JSON.stringify({ ok: true }) });
+    for (const listener of this.listeners.get('ping') ?? []) {
+      listener(event);
+    }
+  }
+}
+
+async function flushFakeTimerMicrotasks() {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+}
+
+describe('Frontend SSE Reconnect & Boot Recovery Seam', () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    MockEventSource.instances = [];
+  });
+
+  function setupMockTransport(
+    options?: ConstructorParameters<typeof AxiosSseWorkshopTransport>[1],
+  ) {
+    const now = '2026-12-02T12:00:00.000Z';
+    const project: Project = {
+      id: 'proj-1',
+      slug: 'default',
+      name: 'Default Workshop',
+      description: 'Test workshop',
+      webhooks: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    const task: Task = {
+      id: 'task-1',
+      projectId: 'proj-1',
+      parentTaskId: null,
+      title: 'Initial Task',
+      description: 'Desc',
+      status: 'ready',
+      priority: 1,
+      tags: [],
+      requiredCapabilities: [],
+      blockedBy: [],
+      scheduledAt: null,
+      requireReview: false,
+      assigneeId: null,
+      leaseDurationSeconds: 120,
+      leaseExpiresAt: null,
+      retryCount: 0,
+      maxRetries: 3,
+      result: null,
+      failureReason: null,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const transport = new AxiosSseWorkshopTransport('/api', options);
+    const listProjectsSpy = vi.spyOn(transport, 'listProjects').mockResolvedValue([project]);
+    const listTasksSpy = vi.spyOn(transport, 'listTasks').mockResolvedValue([task]);
+    vi.spyOn(transport, 'listArtisans').mockResolvedValue([]);
+    const getTaskSpy = vi.spyOn(transport, 'getTask').mockResolvedValue({
+      ...task,
+      blockedByStatuses: [],
+      subtasks: [],
+      subtaskRollup: computeSubtaskRollup([]),
+      activities: [],
+    });
+
+    return { transport, project, task, listProjectsSpy, listTasksSpy, getTaskSpy };
+  }
+
+  it('recovers from EventSource.CLOSED with capped exponential backoff and resyncs open task details', async () => {
+    const originalEventSource = globalThis.EventSource;
+    MockEventSource.instances = [];
+    globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
+    vi.useFakeTimers();
+
+    try {
+      const { transport, task, listTasksSpy, getTaskSpy } = setupMockTransport({
+        initialDelayMs: 1_000,
+        maxDelayMs: 4_000,
+        jitterRatio: 0,
+        heartbeatTimeoutMs: 40_000,
+      });
+
+      render(<App transport={transport} />);
+      await flushFakeTimerMicrotasks();
+
+      expect(MockEventSource.instances).toHaveLength(1);
+      const es0 = MockEventSource.instances[0];
+      await act(async () => {
+        es0.triggerOpen();
+      });
+      expect(screen.getByText('Live')).toBeInTheDocument();
+
+      // Open the task inspector so we verify open-modal resync on reconnect
+      fireEvent.click(screen.getByText('Initial Task'));
+      await flushFakeTimerMicrotasks();
+      expect(screen.getByRole('dialog')).toHaveTextContent('Initial Task');
+
+      const updatedTask: Task = { ...task, title: 'Synced After Reconnect' };
+      listTasksSpy.mockResolvedValue([updatedTask]);
+      getTaskSpy.mockResolvedValue({
+        ...updatedTask,
+        blockedByStatuses: [],
+        subtasks: [],
+        subtaskRollup: computeSubtaskRollup([]),
+        activities: [],
+      });
+
+      // Fatal HTTP error sets EventSource.CLOSED — native browser would never retry
+      await act(async () => {
+        es0.triggerError(true);
+      });
+      expect(es0.closed).toBe(true);
+      expect(screen.getByText('Reconnecting')).toBeInTheDocument();
+
+      // 1st retry after 1000ms
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(999);
+      });
+      expect(MockEventSource.instances).toHaveLength(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(MockEventSource.instances).toHaveLength(2);
+
+      // 2nd retry after 2000ms
+      await act(async () => {
+        MockEventSource.instances[1].triggerError(true);
+        await vi.advanceTimersByTimeAsync(1_999);
+      });
+      expect(MockEventSource.instances).toHaveLength(2);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(MockEventSource.instances).toHaveLength(3);
+
+      // 3rd retry after 4000ms
+      await act(async () => {
+        MockEventSource.instances[2].triggerError(true);
+        await vi.advanceTimersByTimeAsync(3_999);
+      });
+      expect(MockEventSource.instances).toHaveLength(3);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(MockEventSource.instances).toHaveLength(4);
+
+      // 4th retry capped at 4000ms
+      await act(async () => {
+        MockEventSource.instances[3].triggerError(true);
+        await vi.advanceTimersByTimeAsync(4_000);
+      });
+      expect(MockEventSource.instances).toHaveLength(5);
+
+      // Stream recovers: status returns to Live and workspace + open task refresh
+      await act(async () => {
+        MockEventSource.instances[4].triggerOpen();
+      });
+      await flushFakeTimerMicrotasks();
+
+      expect(screen.getByText('Live')).toBeInTheDocument();
+      expect(screen.getByRole('dialog')).toHaveTextContent('Synced After Reconnect');
+
+      // Backoff counter was reset on open -> next error retries in 1000ms
+      await act(async () => {
+        MockEventSource.instances[4].triggerError(true);
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(MockEventSource.instances).toHaveLength(6);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+      globalThis.EventSource = originalEventSource;
+    }
+  });
+
+  it('keeps stream alive on ping events and reconnects when heartbeat watchdog expires', async () => {
+    const originalEventSource = globalThis.EventSource;
+    MockEventSource.instances = [];
+    globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
+    vi.useFakeTimers();
+
+    try {
+      const { transport } = setupMockTransport({
+        initialDelayMs: 1_000,
+        maxDelayMs: 10_000,
+        jitterRatio: 0,
+        heartbeatTimeoutMs: 5_000,
+      });
+
+      render(<App transport={transport} />);
+      await flushFakeTimerMicrotasks();
+
+      const es0 = MockEventSource.instances[0];
+      await act(async () => {
+        es0.triggerOpen();
+      });
+      expect(screen.getByText('Live')).toBeInTheDocument();
+
+      // Advance 4s, receive a ping, advance another 4s -> total 8s elapsed, still alive
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4_000);
+        es0.triggerPing();
+        await vi.advanceTimersByTimeAsync(4_000);
+      });
+      expect(es0.closed).toBe(false);
+      expect(MockEventSource.instances).toHaveLength(1);
+      expect(screen.getByText('Live')).toBeInTheDocument();
+
+      // Advance remaining 1s with no ping -> watchdog closes zombie EventSource
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(es0.closed).toBe(true);
+      expect(screen.getByText('Reconnecting')).toBeInTheDocument();
+
+      // Backoff creates a fresh EventSource after 1000ms
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(MockEventSource.instances).toHaveLength(2);
+      await act(async () => {
+        MockEventSource.instances[1].triggerOpen();
+      });
+      expect(screen.getByText('Live')).toBeInTheDocument();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+      globalThis.EventSource = originalEventSource;
+    }
+  });
+
+  it('short-circuits backoff cooldown on online, visibilitychange, and clicking Reconnecting', async () => {
+    const originalEventSource = globalThis.EventSource;
+    MockEventSource.instances = [];
+    globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
+    vi.useFakeTimers();
+
+    const visibilityDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+
+    try {
+      const { transport } = setupMockTransport({
+        initialDelayMs: 10_000,
+        maxDelayMs: 30_000,
+        jitterRatio: 0,
+        heartbeatTimeoutMs: 40_000,
+      });
+
+      render(<App transport={transport} />);
+      await flushFakeTimerMicrotasks();
+
+      await act(async () => {
+        MockEventSource.instances[0].triggerOpen();
+        MockEventSource.instances[0].triggerError(true);
+      });
+      expect(MockEventSource.instances).toHaveLength(1);
+      expect(screen.getByText('Reconnecting')).toBeInTheDocument();
+
+      // 1. Browser 'online' event bypasses the 10s cooldown immediately
+      await act(async () => {
+        window.dispatchEvent(new Event('online'));
+      });
+      expect(MockEventSource.instances).toHaveLength(2);
+
+      // 2. Document becoming visible bypasses cooldown immediately
+      await act(async () => {
+        MockEventSource.instances[1].triggerError(true);
+      });
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'visible',
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(MockEventSource.instances).toHaveLength(3);
+
+      // 3. Clicking the Reconnecting badge forces an immediate reconnect
+      await act(async () => {
+        MockEventSource.instances[2].triggerError(true);
+      });
+      const reconnectButton = screen.getByRole('button', {
+        name: /Reconnect event stream now/i,
+      });
+      await act(async () => {
+        fireEvent.click(reconnectButton);
+      });
+      expect(MockEventSource.instances).toHaveLength(4);
+
+      await act(async () => {
+        MockEventSource.instances[3].triggerOpen();
+      });
+      expect(screen.getByText('Live')).toBeInTheDocument();
+    } finally {
+      if (visibilityDescriptor) {
+        Object.defineProperty(document, 'visibilityState', visibilityDescriptor);
+      }
+      cleanup();
+      vi.useRealTimers();
+      globalThis.EventSource = originalEventSource;
+    }
+  });
+
+  it('retries initial workspace boot failure with backoff and connects SSE once API recovers', async () => {
+    const originalEventSource = globalThis.EventSource;
+    MockEventSource.instances = [];
+    globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
+    vi.useFakeTimers();
+
+    try {
+      const { transport, project, listProjectsSpy } = setupMockTransport({
+        initialDelayMs: 1_000,
+        jitterRatio: 0,
+      });
+      listProjectsSpy.mockRejectedValueOnce(new Error('API starting')).mockResolvedValue([project]);
+
+      render(<App transport={transport} />);
+      await flushFakeTimerMicrotasks();
+
+      expect(screen.getByText('API starting')).toBeInTheDocument();
+      expect(screen.getByText('Reconnecting')).toBeInTheDocument();
+      expect(MockEventSource.instances).toHaveLength(0);
+
+      // Initial boot retry uses default 1000ms +/- 20% jitter (<= 1200ms)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_250);
+      });
+      await flushFakeTimerMicrotasks();
+
+      expect(listProjectsSpy).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText('API starting')).toBeNull();
+      expect(MockEventSource.instances).toHaveLength(1);
+
+      await act(async () => {
+        MockEventSource.instances[0].triggerOpen();
+      });
+      expect(screen.getByText('Live')).toBeInTheDocument();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+      globalThis.EventSource = originalEventSource;
+    }
   });
 });

@@ -11,6 +11,7 @@ export const zhTW: TranslationSchema = {
     streamStatusAria: '事件串流 {{status}}',
     streamConnected: '即時',
     streamReconnecting: '重新連線中',
+    streamReconnectNow: '立即重新連線事件串流',
     atelier: '大工房',
     newTask: '新增任務',
     navAria: '主工作區導覽',
