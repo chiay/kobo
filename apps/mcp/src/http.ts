@@ -69,7 +69,7 @@ export function createKoboMcpHttpHandler(baseOptions: KoboMcpServerOptions) {
 
 export function createKoboMcpHttpApp(baseOptions: KoboMcpServerOptions): Express {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '4mb' }));
   const handler = createKoboMcpHttpHandler(baseOptions);
   app.post('/mcp', handler);
   app.get('/mcp', handler);

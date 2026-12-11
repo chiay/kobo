@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   ARCHIVABLE_TASK_STATUSES,
   ARTISAN_ACCESSORIES,
+  DELIVERABLE_KINDS,
   HAIR_STYLES,
   ROUTING_MODES,
   SKIN_TONES,
@@ -20,6 +21,48 @@ export const HairStyleSchema = z.enum(HAIR_STYLES);
 export const ArtisanAccessorySchema = z.enum(ARTISAN_ACCESSORIES);
 export const WorkshopEventTypeSchema = z.enum(WORKSHOP_EVENT_TYPES);
 export const RoutingModeSchema = z.enum(ROUTING_MODES);
+
+export const DeliverableKindSchema = z.enum(DELIVERABLE_KINDS);
+
+export const DeliverableArtifactSchema = z.object({
+  id: z.string().min(1).max(64).optional(),
+  kind: DeliverableKindSchema,
+  label: z.string().min(1).max(200),
+  // Only http(s) URIs: deliverable links are rendered as anchors/images in
+  // the dashboard, so javascript:/data: schemes must never be stored.
+  uri: z
+    .string()
+    .min(1)
+    .max(2000)
+    .regex(/^https?:\/\//i, 'uri must use http:// or https://')
+    .optional(),
+  content: z.string().max(50000).optional(),
+  mimeType: z.string().min(1).max(120).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+});
+
+export const ReviewChecklistItemInputSchema = z.object({
+  id: z.string().min(1).max(64).optional(),
+  label: z.string().min(1).max(300),
+  required: z.boolean().default(true),
+  checked: z.boolean().default(false),
+  note: z.string().max(500).optional(),
+});
+
+export const ReviewCommentInputSchema = z.object({
+  id: z.string().min(1).max(64).optional(),
+  artifactId: z.string().min(1).max(64).optional(),
+  checklistItemId: z.string().min(1).max(64).optional(),
+  body: z.string().min(1).max(2000),
+});
+
+export const ProjectReviewPolicySchema = z.object({
+  defaultRequireReview: z.boolean().default(false),
+  autoApproveMaxPriority: TaskPrioritySchema.nullable().default(null),
+  autoApproveTags: z.array(z.string().min(1).max(100)).max(50).default([]),
+  requireReviewTags: z.array(z.string().min(1).max(100)).max(50).default([]),
+  requireAllChecklistItems: z.boolean().default(false),
+});
 
 export const UsageMetricsSchema = z.object({
   provider: z.string().min(1).max(64).optional(),
@@ -59,6 +102,18 @@ export const WebhookSubscriptionInputSchema = z.object({
   enabled: z.boolean().default(true),
 });
 
+/**
+ * Partial review-policy patch: omitted fields keep their stored values
+ * (no Zod defaults), so PATCHing one policy field cannot reset the rest.
+ */
+export const ProjectReviewPolicyPatchSchema = z.object({
+  defaultRequireReview: z.boolean().optional(),
+  autoApproveMaxPriority: TaskPrioritySchema.nullable().optional(),
+  autoApproveTags: z.array(z.string().min(1).max(100)).max(50).optional(),
+  requireReviewTags: z.array(z.string().min(1).max(100)).max(50).optional(),
+  requireAllChecklistItems: z.boolean().optional(),
+});
+
 export const CreateProjectSchema = z.object({
   slug: z
     .string()
@@ -67,11 +122,13 @@ export const CreateProjectSchema = z.object({
     .regex(/^[a-z0-9-]+$/),
   name: z.string().min(1).max(120),
   description: z.string().max(1000).default(''),
+  reviewPolicy: ProjectReviewPolicySchema.optional(),
 });
 
 export const UpdateProjectSchema = z.object({
   name: z.string().min(1).max(120).optional(),
   description: z.string().max(1000).optional(),
+  reviewPolicy: ProjectReviewPolicyPatchSchema.optional(),
 });
 
 export const RegisterArtisanSchema = z.object({
@@ -96,6 +153,7 @@ export const UpdateArtisanSchema = z.object({
 export const TaskResultSchema = z.object({
   summary: z.string().min(1).max(4000),
   artifacts: z.array(z.string()).optional(),
+  deliverables: z.array(DeliverableArtifactSchema).max(20).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
@@ -115,6 +173,7 @@ export const CreateTaskSchema = z.object({
   leaseDurationSeconds: z.number().int().min(10).max(86400).default(900),
   maxRetries: z.number().int().min(0).max(20).default(3),
   budgetUsd: z.number().positive().nullable().optional(),
+  reviewChecklist: z.array(ReviewChecklistItemInputSchema).max(100).default([]),
   actorId: z.string().min(1).optional(),
 });
 
@@ -133,6 +192,7 @@ export const UpdateTaskSchema = z.object({
   leaseDurationSeconds: z.number().int().min(10).max(86400).optional(),
   maxRetries: z.number().int().min(0).max(20).optional(),
   budgetUsd: z.number().positive().nullable().optional(),
+  reviewChecklist: z.array(ReviewChecklistItemInputSchema).max(100).optional(),
   actorId: z.string().min(1).optional(),
 });
 
@@ -179,18 +239,34 @@ export const RequestReviewSchema = z.object({
   message: z.string().min(1).max(4000),
   actorId: z.string().optional(),
   usage: UsageMetricsSchema.optional(),
+  deliverables: z.array(DeliverableArtifactSchema).max(20).default([]),
+  checkedChecklistIds: z.array(z.string().min(1).max(64)).max(100).optional(),
 });
 
 export const ResolveReviewSchema = z.object({
   decision: z.enum(['approve', 'request_changes']),
   message: z.string().max(4000).default(''),
   foremanId: z.string().default('foreman'),
+  comments: z.array(ReviewCommentInputSchema).max(50).default([]),
+  checklistUpdates: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(64),
+        checked: z.boolean(),
+        note: z.string().max(500).optional(),
+      }),
+    )
+    .max(100)
+    .optional(),
+  reassignToSameArtisan: z.boolean().default(true),
 });
 
 export const CompleteTaskSchema = z.object({
   result: TaskResultSchema,
   actorId: z.string().optional(),
   usage: UsageMetricsSchema.optional(),
+  deliverables: z.array(DeliverableArtifactSchema).max(20).default([]),
+  checkedChecklistIds: z.array(z.string().min(1).max(64)).max(100).optional(),
 });
 
 export const FailTaskSchema = z.object({
@@ -220,6 +296,10 @@ export type GetTaskQuery = z.input<typeof GetTaskQuerySchema>;
 export type ResolveReviewInput = z.input<typeof ResolveReviewSchema>;
 export type ArchiveCompletedTasksInput = z.input<typeof ArchiveCompletedTasksSchema>;
 export type UsageMetricsInput = z.input<typeof UsageMetricsSchema>;
+export type DeliverableArtifactInput = z.input<typeof DeliverableArtifactSchema>;
+export type ReviewChecklistItemInput = z.input<typeof ReviewChecklistItemInputSchema>;
+export type ReviewCommentInput = z.input<typeof ReviewCommentInputSchema>;
+export type ProjectReviewPolicyInput = z.input<typeof ProjectReviewPolicySchema>;
 
 function computeSchemaFingerprint(): string {
   const schemas = {
@@ -245,6 +325,11 @@ function computeSchemaFingerprint(): string {
     failTask: FailTaskSchema,
     releaseTask: ReleaseTaskSchema,
     archiveCompletedTasks: ArchiveCompletedTasksSchema,
+    deliverableArtifact: DeliverableArtifactSchema,
+    reviewChecklistItemInput: ReviewChecklistItemInputSchema,
+    reviewCommentInput: ReviewCommentInputSchema,
+    projectReviewPolicy: ProjectReviewPolicySchema,
+    projectReviewPolicyPatch: ProjectReviewPolicyPatchSchema,
   };
 
   const jsonSchemas = Object.fromEntries(
@@ -265,6 +350,7 @@ function computeSchemaFingerprint(): string {
     artisanAccessories: ARTISAN_ACCESSORIES,
     routingModes: ROUTING_MODES,
     workshopEventTypes: WORKSHOP_EVENT_TYPES,
+    deliverableKinds: DELIVERABLE_KINDS,
   });
 
   let hash = 0x811c9dc5;

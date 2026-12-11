@@ -12,6 +12,7 @@ Living architecture, specification, and domain documentation index for **Kobo**,
 - [SPEC-0001: Kobo (`工房`) — Human & AI Artisan Task Workshop Suite](./specs/0001-kobo-workshop-suite.md) (`implemented`)
 - [SPEC-0002: Task Description Markdown Rendering & Preview](./specs/0002-task-description-markdown-rendering.md) (`implemented`)
 - [SPEC-0003: Task Archiving, Completed Shelf Clearing & Dedicated Tasks Tree](./specs/0003-task-archiving-shelf-clearing-and-tasks-tree.md) (`implemented`)
+- [Structured Review Loop & Deliverables Plan](./plans/structured-review-loop.md) (`implemented`, ADR 0019)
 - [Kobo MCP Usage & DX Analysis](./mcp-usage-analysis.md) — Empirical telemetry, payload/ergonomics findings, and prioritized MCP improvement roadmap collected during SPEC-0001 execution (P0 and P2 fixes resolved in `b25daf2`).
 
 ## Architectural Decision Records (ADRs)
@@ -25,7 +26,7 @@ Living architecture, specification, and domain documentation index for **Kobo**,
 7. [ADR 0007: Server-Sent Events (SSE) for Live Dashboard Synchronization](./adr/0007-sse-realtime-workshop-events.md) _(expanded with resilient client exponential backoff, ping watchdog, and boot recovery)_
 8. [ADR 0008: Outbound Lifecycle Webhooks (`@nestjs/axios`) and Suite HTTP Clients](./adr/0008-outbound-webhooks-and-axios-clients.md)
 9. [ADR 0009: Standalone MCP Server with Dual `stdio` and `Streamable HTTP` Transports](./adr/0009-mcp-dual-transport.md)
-10. [ADR 0010: MCP CRUD + Explicit Workflow Tools and `kobo://` Resources](./adr/0010-mcp-domain-tools-and-resources.md) _(expanded to 18 tools and 8 resources by ADR 0018)_
+10. [ADR 0010: MCP CRUD + Explicit Workflow Tools and `kobo://` Resources](./adr/0010-mcp-domain-tools-and-resources.md) _(expanded to 18 tools and 8 resources by ADR 0018; 19 tools and 9 resources by ADR 0019)_
 11. [ADR 0011: Vite + React + TypeScript + Tailwind CSS + Three.js Frontend Stack](./adr/0011-vite-react-tailwind-threejs-frontend.md) _(Three.js rendering superseded by ADR 0015)_
 12. [ADR 0012: Interactive 2.5D Japanese Workshop Stage + Kanban/List Workspace](./adr/0012-workshop-stage-and-kanban-layout.md) _(Three.js rendering superseded by ADR 0015; Kanban/Table/Tree moved to `/tasks` by ADR 0017)_
 13. [ADR 0013: `pnpm` Workspaces Monorepo with `@kobo/shared` Contracts](./adr/0013-pnpm-monorepo-and-shared-contracts.md)
@@ -34,3 +35,4 @@ Living architecture, specification, and domain documentation index for **Kobo**,
 16. [ADR 0016: Palette-Indexed Paper-Doll Pixel Atlases and Handle-Seeded Artisan Traits](./adr/0016-palette-indexed-paper-doll-sprites-and-artisan-traits.md)
 17. [ADR 0017: Orthogonal Task Archiving, Reactive Shelf Clearing, and Dedicated Tasks Tree Page](./adr/0017-orthogonal-task-archiving-and-tasks-tree-page.md)
 18. [ADR 0018: Capability-Matched Routing, Concurrency Caps & Token/Cost Telemetry](./adr/0018-capability-routing-concurrency-telemetry.md) — plan: [routing-concurrency-telemetry](./plans/routing-concurrency-telemetry.md)
+19. [ADR 0019: Structured Review Loop & Deliverables](./adr/0019-structured-review-loop.md) — plan: [structured-review-loop](./plans/structured-review-loop.md)

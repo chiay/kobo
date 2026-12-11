@@ -33,6 +33,11 @@ export class TasksController {
     return this.tasksService.archiveCompletedTasks(body);
   }
 
+  @Get(':id/review-feedback')
+  async getReviewFeedback(@Param('id') id: string) {
+    return this.tasksService.getReviewFeedback(id);
+  }
+
   @Get(':id')
   async getTask(@Param('id') id: string, @Query() query: Record<string, unknown>) {
     return this.tasksService.getTask(id, query);
@@ -80,8 +85,8 @@ export class TasksController {
     @Body() body: unknown,
     @Req() req: KoboAuthenticatedRequest,
   ) {
-    const actorId = req.koboActor?.actorId || 'kobo-artisan';
-    return this.tasksService.releaseTask(id, body, actorId);
+    const actor = req.koboActor ?? { actorType: 'foreman' as const, actorId: 'foreman' };
+    return this.tasksService.releaseTask(id, body, actor);
   }
 
   @Post(':id/complete')
@@ -90,8 +95,8 @@ export class TasksController {
     @Body() body: unknown,
     @Req() req: KoboAuthenticatedRequest,
   ) {
-    const actorId = req.koboActor?.actorId || 'kobo-artisan';
-    return this.tasksService.completeTask(id, body, actorId);
+    const actor = req.koboActor ?? { actorType: 'foreman' as const, actorId: 'foreman' };
+    return this.tasksService.completeTask(id, body, actor);
   }
 
   @Post(':id/request-review')
@@ -100,14 +105,19 @@ export class TasksController {
     @Body() body: unknown,
     @Req() req: KoboAuthenticatedRequest,
   ) {
-    const actorId = req.koboActor?.actorId || 'kobo-artisan';
-    return this.tasksService.requestReview(id, body, actorId);
+    const actor = req.koboActor ?? { actorType: 'foreman' as const, actorId: 'foreman' };
+    return this.tasksService.requestReview(id, body, actor);
   }
 
   @Post(':id/resolve-review')
   @ForemanOnly()
-  async resolveReview(@Param('id') id: string, @Body() body: unknown) {
-    return this.tasksService.resolveReview(id, body);
+  async resolveReview(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: KoboAuthenticatedRequest,
+  ) {
+    const actor = req.koboActor ?? { actorType: 'foreman' as const, actorId: 'foreman' };
+    return this.tasksService.resolveReview(id, body, actor);
   }
 
   @Post(':id/fail')
@@ -116,8 +126,8 @@ export class TasksController {
     @Body() body: unknown,
     @Req() req: KoboAuthenticatedRequest,
   ) {
-    const actorId = req.koboActor?.actorId || 'kobo-artisan';
-    return this.tasksService.failTask(id, body, actorId);
+    const actor = req.koboActor ?? { actorType: 'foreman' as const, actorId: 'foreman' };
+    return this.tasksService.failTask(id, body, actor);
   }
 
   @Post(':id/cancel')

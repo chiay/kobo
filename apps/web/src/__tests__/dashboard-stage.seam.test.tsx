@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import i18n from '../i18n';
 import {
   computeSubtaskRollup,
+  createDefaultReviewPolicy,
   createEmptyUsageRollup,
   evaluateClearShelf,
   resolveSpriteConfig,
@@ -13,10 +14,13 @@ import {
   type CreateProjectInput,
   type CreateTaskInput,
   type ListTasksQuery,
+  type PendingReviewItem,
   type Project,
+  type ResolveReviewInput,
   type Task,
   type TaskDetail,
   type UnarchiveTaskResult,
+  type UpdateProjectInput,
   type UpdateTaskInput,
   type WorkshopEventEnvelope,
 } from '@kobo/shared';
@@ -41,6 +45,7 @@ class FakeWorkshopTransport implements WorkshopTransport {
         name: 'Default Workshop',
         description: 'Built-in Kobo pool',
         webhooks: [],
+        reviewPolicy: createDefaultReviewPolicy(),
         createdAt: now,
         updatedAt: now,
       },
@@ -61,11 +66,68 @@ class FakeWorkshopTransport implements WorkshopTransport {
       name: input.name,
       description: input.description ?? '',
       webhooks: [],
+      reviewPolicy: { ...createDefaultReviewPolicy(), ...(input.reviewPolicy ?? {}) },
       createdAt: now,
       updatedAt: now,
     };
     this.projects.push(project);
     return project;
+  }
+
+  lastResolveReview: { taskId: string; input: ResolveReviewInput } | null = null;
+  lastUpdateProject: { projectId: string; input: UpdateProjectInput } | null = null;
+
+  async updateProject(projectId: string, input: UpdateProjectInput): Promise<Project> {
+    const project = this.projects.find((proj) => proj.id === projectId);
+    if (!project) throw new Error('Project not found');
+    this.lastUpdateProject = { projectId, input };
+    Object.assign(project, {
+      ...(input.name !== undefined ? { name: input.name } : {}),
+      ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(input.reviewPolicy !== undefined
+        ? { reviewPolicy: { ...createDefaultReviewPolicy(), ...input.reviewPolicy } }
+        : {}),
+      updatedAt: new Date().toISOString(),
+    });
+    return { ...project };
+  }
+
+  async listPendingReviews(projectId: string): Promise<PendingReviewItem[]> {
+    return this.tasks
+      .filter((t) => t.projectId === projectId && t.status === 'awaiting_review' && !t.archivedAt)
+      .map((task) => {
+        const rounds = task.reviewRounds ?? [];
+        const latestRound =
+          [...rounds].reverse().find((r) => r.status === 'pending') ??
+          (rounds.length ? rounds[rounds.length - 1] : null);
+        return {
+          task: {
+            id: task.id,
+            projectId: task.projectId,
+            parentTaskId: task.parentTaskId,
+            title: task.title,
+            status: task.status,
+            priority: task.priority,
+            tags: task.tags,
+            requiredCapabilities: task.requiredCapabilities,
+            preferredCapabilities: task.preferredCapabilities,
+            routingMode: task.routingMode,
+            blockedBy: task.blockedBy,
+            requireReview: task.requireReview,
+            assigneeId: task.assigneeId,
+            budgetUsd: task.budgetUsd,
+            totalCostUsd: task.usageTotals?.totalCostUsd ?? 0,
+            unroutableNotifiedAt: task.unroutableNotifiedAt,
+            revisionCount: task.revisionCount ?? 0,
+            archivedAt: task.archivedAt,
+            updatedAt: task.updatedAt,
+          },
+          latestRound,
+          waitingSince: latestRound?.submittedAt ?? task.updatedAt,
+          deliverableCount: latestRound?.deliverables?.length ?? 0,
+        } satisfies PendingReviewItem;
+      })
+      .sort((a, b) => a.waitingSince.localeCompare(b.waitingSince));
   }
 
   async listTasks(query?: ListTasksQuery): Promise<Task[]> {
@@ -139,6 +201,17 @@ class FakeWorkshopTransport implements WorkshopTransport {
       maxRetries: input.maxRetries ?? 3,
       result: null,
       failureReason: null,
+      reviewChecklist: (input.reviewChecklist ?? []).map((item, i) => ({
+        id: item.id ?? `check-${i + 1}`,
+        label: item.label,
+        required: item.required ?? true,
+        checked: item.checked ?? false,
+        checkedBy: null,
+        ...(item.note !== undefined ? { note: item.note } : {}),
+      })),
+      reviewRounds: [],
+      revisionCount: 0,
+      preferredAssigneeId: null,
       archivedAt: null,
       createdAt: now,
       updatedAt: now,
@@ -150,9 +223,22 @@ class FakeWorkshopTransport implements WorkshopTransport {
   async updateTask(taskId: string, input: UpdateTaskInput): Promise<Task> {
     const idx = this.tasks.findIndex((t) => t.id === taskId);
     if (idx < 0) throw new Error('Not found');
+    const { reviewChecklist: inputChecklist, ...restInput } = input;
     this.tasks[idx] = {
       ...this.tasks[idx],
-      ...input,
+      ...restInput,
+      ...(inputChecklist !== undefined
+        ? {
+            reviewChecklist: inputChecklist.map((item, i) => ({
+              id: item.id ?? `check-${i + 1}`,
+              label: item.label,
+              required: item.required ?? true,
+              checked: item.checked ?? false,
+              checkedBy: null,
+              ...(item.note !== undefined ? { note: item.note } : {}),
+            })),
+          }
+        : {}),
       updatedAt: new Date().toISOString(),
     };
     return this.tasks[idx];
@@ -231,13 +317,41 @@ class FakeWorkshopTransport implements WorkshopTransport {
     return { ...t };
   }
 
-  async resolveReview(
-    taskId: string,
-    input: { decision: 'approve' | 'request_changes'; message?: string; foremanId?: string },
-  ): Promise<Task> {
+  async resolveReview(taskId: string, input: ResolveReviewInput): Promise<Task> {
     const t = this.tasks.find((item) => item.id === taskId);
     if (!t) throw new Error('Not found');
-    t.status = input.decision === 'approve' ? 'completed' : 'in_progress';
+    this.lastResolveReview = { taskId, input };
+    if (input.checklistUpdates?.length) {
+      const updates = new Map(input.checklistUpdates.map((u) => [u.id, u.checked]));
+      t.reviewChecklist = t.reviewChecklist.map((item) =>
+        updates.has(item.id)
+          ? { ...item, checked: updates.get(item.id)!, checkedBy: 'foreman' }
+          : item,
+      );
+    }
+    const pendingRound = [...t.reviewRounds].reverse().find((r) => r.status === 'pending');
+    if (pendingRound) {
+      pendingRound.status = input.decision === 'approve' ? 'approved' : 'changes_requested';
+      pendingRound.reviewerId = input.foremanId ?? 'foreman';
+      pendingRound.decisionMessage = input.message ?? null;
+      pendingRound.comments = (input.comments ?? []).map((c, i) => ({
+        id: c.id ?? `comment-${i + 1}`,
+        ...(c.artifactId ? { artifactId: c.artifactId } : {}),
+        body: c.body,
+      }));
+    }
+    if (input.decision === 'approve') {
+      t.status = 'completed';
+      t.preferredAssigneeId = null;
+    } else {
+      t.revisionCount += 1;
+      t.status = t.assigneeId ? 'in_progress' : 'ready';
+      t.preferredAssigneeId = t.assigneeId
+        ? null
+        : input.reassignToSameArtisan === false
+          ? null
+          : (pendingRound?.submittedBy ?? null);
+    }
     return { ...t };
   }
 
@@ -457,6 +571,7 @@ describe('Dashboard & Workshop Stage Seam', () => {
     render(<App transport={transport} />);
 
     await user.click(await screen.findByText('Verify lacquer finish'));
+    await user.click(await screen.findByRole('tab', { name: /Review & Deliverables/i }));
     expect(await screen.findByText(/Awaiting Foreman Review/i)).toBeInTheDocument();
     await user.type(screen.getByLabelText(/Review feedback/i), 'Looks crisp!');
     await user.click(screen.getByRole('button', { name: /Approve & Complete/i }));
@@ -501,6 +616,10 @@ describe('Dashboard & Workshop Stage Seam', () => {
       maxRetries: 3,
       result: null,
       failureReason: null,
+      reviewChecklist: [],
+      reviewRounds: [],
+      revisionCount: 0,
+      preferredAssigneeId: null,
       archivedAt: null,
       createdAt: now,
       updatedAt: now,
@@ -548,6 +667,10 @@ describe('Dashboard & Workshop Stage Seam', () => {
       maxRetries: 3,
       result: null,
       failureReason: null,
+      reviewChecklist: [],
+      reviewRounds: [],
+      revisionCount: 0,
+      preferredAssigneeId: null,
       archivedAt: null,
       createdAt: now,
       updatedAt: now,
@@ -654,6 +777,8 @@ describe('Dashboard & Workshop Stage Seam', () => {
     expect(await screen.findByText(/Review Lantern Lit \(1\)/i)).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /Review Counter/i }));
+    const drawer = await screen.findByRole('dialog', { name: /Review Queue/i });
+    await user.click(within(drawer).getByRole('button', { name: /Review lantern shader/i }));
     expect(await screen.findByText(/Awaiting Foreman Review/i)).toBeInTheDocument();
   });
 
@@ -802,6 +927,10 @@ describe('Dashboard & Workshop Stage Seam', () => {
       maxRetries: 3,
       result: null,
       failureReason: status === 'failed' ? 'Kiln overheated' : null,
+      reviewChecklist: [],
+      reviewRounds: [],
+      revisionCount: 0,
+      preferredAssigneeId: null,
       archivedAt: null,
       createdAt: now,
       updatedAt: now,
@@ -960,8 +1089,11 @@ describe('Dashboard & Workshop Stage Seam', () => {
     await user.click(followBtn);
     expect(followBtn).toHaveAttribute('aria-pressed', 'true');
 
-    // Open shared TaskInspectorModal from Atelier Review Counter and approve review
+    // Open Review Queue drawer from Atelier Review Counter, then the shared
+    // TaskInspectorModal Review tab, and approve review
     await user.click(screen.getByRole('button', { name: /Review Counter/i }));
+    const drawer = await screen.findByRole('dialog', { name: /Review Queue/i });
+    await user.click(within(drawer).getByRole('button', { name: /Inspect Atelier lacquer/i }));
     expect(await screen.findByText(/Awaiting Foreman Review/i)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /Approve & Complete/i }));
     expect(screen.queryByText(/Awaiting Foreman Review/i)).not.toBeInTheDocument();
@@ -1115,6 +1247,10 @@ describe('Dashboard & Workshop Stage Seam', () => {
       maxRetries: 3,
       result: null,
       failureReason: null,
+      reviewChecklist: [],
+      reviewRounds: [],
+      revisionCount: 0,
+      preferredAssigneeId: null,
       archivedAt: null,
       createdAt: now,
       updatedAt: now,
@@ -1424,6 +1560,10 @@ describe('Dashboard & Workshop Stage Seam', () => {
       maxRetries: 3,
       result: null,
       failureReason: status === 'failed' ? 'Kiln stall' : null,
+      reviewChecklist: [],
+      reviewRounds: [],
+      revisionCount: 0,
+      preferredAssigneeId: null,
       archivedAt: null,
       createdAt: now,
       updatedAt: now,
@@ -1600,6 +1740,10 @@ describe('Dashboard & Workshop Stage Seam', () => {
       maxRetries: 3,
       result: null,
       failureReason: null,
+      reviewChecklist: [],
+      reviewRounds: [],
+      revisionCount: 0,
+      preferredAssigneeId: null,
       archivedAt,
       createdAt: now,
       updatedAt: now,
@@ -1671,6 +1815,10 @@ describe('Dashboard & Workshop Stage Seam', () => {
       maxRetries: 3,
       result: null,
       failureReason: status === 'failed' ? 'Kiln stall' : null,
+      reviewChecklist: [],
+      reviewRounds: [],
+      revisionCount: 0,
+      preferredAssigneeId: null,
       archivedAt,
       createdAt: now,
       updatedAt: now,
@@ -1836,6 +1984,10 @@ describe('Dashboard & Workshop Stage Seam', () => {
       maxRetries: 3,
       result: null,
       failureReason: null,
+      reviewChecklist: [],
+      reviewRounds: [],
+      revisionCount: 0,
+      preferredAssigneeId: null,
       archivedAt: null,
       createdAt: now,
       updatedAt: now,
@@ -1953,6 +2105,10 @@ describe('Dashboard & Workshop Stage Seam', () => {
           maxRetries: 3,
           result: null,
           failureReason: null,
+          reviewChecklist: [],
+          reviewRounds: [],
+          revisionCount: 0,
+          preferredAssigneeId: null,
           archivedAt: null,
           createdAt: now,
           updatedAt: now,
@@ -1983,6 +2139,10 @@ describe('Dashboard & Workshop Stage Seam', () => {
           maxRetries: 3,
           result: null,
           failureReason: null,
+          reviewChecklist: [],
+          reviewRounds: [],
+          revisionCount: 0,
+          preferredAssigneeId: null,
           archivedAt: null,
           createdAt: now,
           updatedAt: now,
@@ -2098,6 +2258,10 @@ describe('Dashboard & Workshop Stage Seam', () => {
       maxRetries: 3,
       result: null,
       failureReason: null,
+      reviewChecklist: [],
+      reviewRounds: [],
+      revisionCount: 0,
+      preferredAssigneeId: null,
       archivedAt,
       createdAt: now,
       updatedAt: now,
@@ -2281,6 +2445,10 @@ describe('Dashboard & Workshop Stage Seam', () => {
       maxRetries: 3,
       result: null,
       failureReason: null,
+      reviewChecklist: [],
+      reviewRounds: [],
+      revisionCount: 0,
+      preferredAssigneeId: null,
       archivedAt,
       createdAt: now,
       updatedAt: now,
@@ -2386,6 +2554,10 @@ describe('Dashboard & Workshop Stage Seam', () => {
       maxRetries: 3,
       result: null,
       failureReason: null,
+      reviewChecklist: [],
+      reviewRounds: [],
+      revisionCount: 0,
+      preferredAssigneeId: null,
       archivedAt: null,
       createdAt: now,
       updatedAt: now,
@@ -2537,6 +2709,10 @@ describe('Dashboard & Workshop Stage Seam', () => {
       maxRetries: 3,
       result: null,
       failureReason: null,
+      reviewChecklist: [],
+      reviewRounds: [],
+      revisionCount: 0,
+      preferredAssigneeId: null,
       archivedAt,
       createdAt: now,
       updatedAt: now,
@@ -2562,6 +2738,7 @@ describe('Dashboard & Workshop Stage Seam', () => {
           name: 'Default Workshop',
           description: '',
           webhooks: [],
+          reviewPolicy: createDefaultReviewPolicy(),
           createdAt: now,
           updatedAt: now,
         },
@@ -2571,6 +2748,7 @@ describe('Dashboard & Workshop Stage Seam', () => {
           name: 'Second Guild',
           description: '',
           webhooks: [],
+          reviewPolicy: createDefaultReviewPolicy(),
           createdAt: now,
           updatedAt: now,
         },
@@ -2695,6 +2873,7 @@ describe('Frontend SSE Reconnect & Boot Recovery Seam', () => {
       name: 'Default Workshop',
       description: 'Test workshop',
       webhooks: [],
+      reviewPolicy: createDefaultReviewPolicy(),
       createdAt: now,
       updatedAt: now,
     };
@@ -2724,6 +2903,10 @@ describe('Frontend SSE Reconnect & Boot Recovery Seam', () => {
       maxRetries: 3,
       result: null,
       failureReason: null,
+      reviewChecklist: [],
+      reviewRounds: [],
+      revisionCount: 0,
+      preferredAssigneeId: null,
       archivedAt: null,
       createdAt: now,
       updatedAt: now,
@@ -3016,5 +3199,151 @@ describe('Frontend SSE Reconnect & Boot Recovery Seam', () => {
       vi.useRealTimers();
       globalThis.EventSource = originalEventSource;
     }
+  });
+  it('opens the Review Queue drawer from the header pill and resolves with checklist, inline comment, and round history', async () => {
+    const user = userEvent.setup();
+    const transport = new FakeWorkshopTransport();
+    transport.projects[0].reviewPolicy = {
+      ...createDefaultReviewPolicy(),
+      requireAllChecklistItems: true,
+    };
+    const task = await transport.createTask({
+      title: 'Polish review lantern',
+      requireReview: true,
+      reviewChecklist: [
+        { id: 'check-tests', label: 'Tests pass', required: true, checked: false },
+        { id: 'check-docs', label: 'Docs updated', required: false, checked: true },
+      ],
+    });
+    const submittedAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    task.status = 'awaiting_review';
+    task.assigneeId = 'smith-1';
+    task.revisionCount = 1;
+    task.reviewRounds = [
+      {
+        round: 1,
+        submittedBy: 'smith-1',
+        submittedAt,
+        summary: 'First pass',
+        deliverables: [
+          { id: 'diff-1', kind: 'diff', label: 'lantern.diff', content: '-old\n+new' },
+        ],
+        status: 'changes_requested',
+        reviewerId: 'foreman',
+        reviewedAt: submittedAt,
+        decisionMessage: 'Needs a warmer glow',
+        comments: [{ id: 'c-1', artifactId: 'diff-1', body: 'Too dim here' }],
+      },
+      {
+        round: 2,
+        submittedBy: 'smith-1',
+        submittedAt,
+        summary: 'Warmer glow applied',
+        deliverables: [
+          {
+            id: 'pr-1',
+            kind: 'pr',
+            label: 'PR #42',
+            uri: 'https://github.com/chiay/kobo/pull/42',
+          },
+          { id: 'diff-2', kind: 'diff', label: 'glow.diff', content: '-dim\n+bright' },
+          {
+            id: 'shot-1',
+            kind: 'screenshot',
+            label: 'lantern.png',
+            uri: 'https://images.example.com/lantern.png',
+          },
+        ],
+        status: 'pending',
+        reviewerId: null,
+        reviewedAt: null,
+        decisionMessage: null,
+        comments: [],
+      },
+    ];
+    render(<App transport={transport} />);
+
+    await user.click(await screen.findByRole('button', { name: /1 awaiting review/i }));
+    const drawer = await screen.findByRole('dialog', { name: /Review Queue/i });
+    expect(within(drawer).getByText('@smith-1')).toBeInTheDocument();
+    expect(within(drawer).getByText(/Waiting 2 hours/i)).toBeInTheDocument();
+    expect(within(drawer).getByText(/1 PR · 1 diff/i)).toBeInTheDocument();
+
+    // Escape closes the drawer; reopening works.
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: /Review Queue/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /1 awaiting review/i }));
+    const drawer2 = await screen.findByRole('dialog', { name: /Review Queue/i });
+
+    await user.click(within(drawer2).getByRole('button', { name: /Polish review lantern/i }));
+    expect(await screen.findByText(/Awaiting Foreman Review/i)).toBeInTheDocument();
+    expect(screen.getByText('PR #42')).toBeInTheDocument();
+    // Screenshot deliverables do not auto-load; explicit click loads.
+    expect(screen.queryByRole('img', { name: 'lantern.png' })).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', { name: /Load screenshot from images\.example\.com/i }),
+    );
+    expect(screen.getByRole('img', { name: 'lantern.png' })).toHaveAttribute(
+      'referrerpolicy',
+      'no-referrer',
+    );
+    expect(screen.getByText(/Revisions: 1/i)).toBeInTheDocument();
+
+    // Required checklist item gates Approve until checked locally.
+    const approveBtn = screen.getByRole('button', { name: /Approve & Complete/i });
+    expect(approveBtn).toBeDisabled();
+    expect(approveBtn).toHaveAttribute('title', expect.stringMatching(/required checklist items/i));
+    await user.click(screen.getByLabelText(/Tests pass/i));
+    expect(approveBtn).toBeEnabled();
+    expect(screen.getByLabelText(/Prefer same Artisan \(@smith-1\) for revisions/i)).toBeChecked();
+
+    // Inline draft comment on the PR deliverable.
+    await user.click(screen.getAllByRole('button', { name: /\+ Comment/i })[0]);
+    await user.type(
+      screen.getByPlaceholderText(/Comment on this deliverable/i),
+      'Please link the issue',
+    );
+    await user.click(screen.getByRole('button', { name: /Add comment/i }));
+    expect(screen.getByText(/Draft comments \(1\)/i)).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/Review feedback/i), 'One more pass');
+    await user.click(screen.getByRole('button', { name: /Request Changes/i }));
+
+    expect(transport.lastResolveReview?.input).toMatchObject({
+      decision: 'request_changes',
+      message: 'One more pass',
+      reassignToSameArtisan: true,
+      comments: [{ artifactId: 'pr-1', body: 'Please link the issue' }],
+      checklistUpdates: [{ id: 'check-tests', checked: true }],
+    });
+    // Decision bar is gone (read-only) and round history shows both rounds
+    // with the inline comment on the latest round.
+    expect(await screen.findByText(/Round 2 — Changes Requested/i)).toBeInTheDocument();
+    expect(screen.getByText(/Round 1 — Changes Requested/i)).toBeInTheDocument();
+    expect(screen.getByText('Please link the issue')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Approve & Complete/i })).not.toBeInTheDocument();
+  });
+
+  it('saves Project Settings review policy through PATCH updateProject', async () => {
+    const user = userEvent.setup();
+    const transport = new FakeWorkshopTransport();
+    render(<App transport={transport} />);
+
+    await user.click(await screen.findByRole('button', { name: /Project Settings/i }));
+    await user.click(screen.getByLabelText(/Default require review for all tasks/i));
+    await user.selectOptions(screen.getByLabelText(/Auto-approve up to priority/i), '1');
+    await user.type(screen.getByLabelText(/Auto-approve tags/i), 'docs, chore');
+    await user.type(screen.getByLabelText(/Always require review tags/i), 'security');
+    await user.click(screen.getByLabelText(/Require all checklist items before approval/i));
+    await user.click(screen.getByRole('button', { name: /Save Settings/i }));
+
+    expect(transport.lastUpdateProject?.input.reviewPolicy).toEqual({
+      defaultRequireReview: true,
+      autoApproveMaxPriority: 1,
+      autoApproveTags: ['docs', 'chore'],
+      requireReviewTags: ['security'],
+      requireAllChecklistItems: true,
+    });
+    expect(transport.projects[0].reviewPolicy.requireAllChecklistItems).toBe(true);
   });
 });

@@ -77,7 +77,7 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
 
       const updated = await this.taskModel.findOneAndUpdate(
         { _id: task._id, status: 'pending', archivedAt: null },
-        { $set: { status: 'ready' } },
+        { $set: { status: 'ready' }, $inc: { stateVersion: 1 } },
         { returnDocument: 'after' },
       );
       if (!updated) continue;
@@ -135,6 +135,7 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
           leaseExpiresAt: task.leaseExpiresAt,
         },
         {
+          $inc: { stateVersion: 1 },
           $set: {
             status: nextStatus,
             assigneeId: null,
@@ -265,6 +266,7 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
       const updated = await this.taskModel.findOneAndUpdate(
         { _id: task._id, status: 'in_progress', assigneeId: previousAssignee, archivedAt: null },
         {
+          $inc: { stateVersion: 1 },
           $set: {
             status: 'failed',
             leaseExpiresAt: null,

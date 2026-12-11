@@ -20,6 +20,9 @@ export interface KoboAuthenticatedRequest extends Request {
     actorType: 'artisan' | 'foreman';
     actorId: string;
     artisanHandle?: string;
+    /** True only when identity was proven (admin token / Artisan API key).
+     * Open local mode identities are claimed, not authenticated. */
+    authenticated?: boolean;
   };
 }
 
@@ -66,7 +69,7 @@ export class KoboAuthGuard implements CanActivate {
       ((adminHeader && safeTokenEquals(adminHeader, expectedAdminToken)) ||
         (bearer && !bearer.startsWith('kobo_') && safeTokenEquals(bearer, expectedAdminToken)))
     ) {
-      req.koboActor = { actorType: 'foreman', actorId: 'foreman' };
+      req.koboActor = { actorType: 'foreman', actorId: 'foreman', authenticated: true };
       return true;
     }
 
@@ -80,8 +83,13 @@ export class KoboAuthGuard implements CanActivate {
         actorType: 'artisan',
         actorId: artisan.handle,
         artisanHandle: artisan.handle,
+        authenticated: true,
       };
-      if (requireAuth && foremanOnly) {
+      // A proven Artisan identity never satisfies ForemanOnly, even when
+      // KOBO_REQUIRE_AUTH is off (presenting an Artisan key opts into
+      // Artisan-scoped access). Open-mode claimed handles remain a local
+      // trust boundary: omitting the header yields Foreman there anyway.
+      if (foremanOnly) {
         throw new ForbiddenException('Foreman credentials required for this operation');
       }
       return true;
@@ -99,9 +107,10 @@ export class KoboAuthGuard implements CanActivate {
         actorType: 'artisan',
         actorId: handleHeader,
         artisanHandle: handleHeader,
+        authenticated: false,
       };
     } else {
-      req.koboActor = { actorType: 'foreman', actorId: 'foreman' };
+      req.koboActor = { actorType: 'foreman', actorId: 'foreman', authenticated: false };
     }
     return true;
   }

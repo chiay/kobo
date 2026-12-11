@@ -6,6 +6,9 @@ import type {
   ProjectTelemetrySummary,
   UsageMetricsInput,
   CreateProjectInput,
+  DeliverableArtifactInput,
+  PendingReviewItem,
+  ReviewFeedbackSummary,
   CreateTaskInput,
   GetTaskQuery,
   ListTasksQuery,
@@ -116,6 +119,15 @@ export class KoboApiClient {
     }
   }
 
+  /**
+   * Claimed-identity header must agree with the body actorId (H2): the
+   * API rejects an Artisan actor submitting as someone else. An API-key
+   * identity still wins server-side; mismatches are rejected there.
+   */
+  private actorHeaders(actorId?: string): { headers: Record<string, string> } | undefined {
+    return actorId ? { headers: { 'X-Kobo-Artisan-Handle': actorId } } : undefined;
+  }
+
   async listProjects(): Promise<Project[]> {
     const { data } = await this.http.get<Project[]>('/projects');
     return data;
@@ -127,7 +139,7 @@ export class KoboApiClient {
   }
 
   async createTask(input: CreateTaskInput): Promise<Task> {
-    const { data } = await this.http.post<Task>('/tasks', input);
+    const { data } = await this.http.post<Task>('/tasks', input, this.actorHeaders(input.actorId));
     return data;
   }
 
@@ -144,7 +156,11 @@ export class KoboApiClient {
   }
 
   async updateTask(taskId: string, input: UpdateTaskInput): Promise<Task> {
-    const { data } = await this.http.patch<Task>(`/tasks/${encodeURIComponent(taskId)}`, input);
+    const { data } = await this.http.patch<Task>(
+      `/tasks/${encodeURIComponent(taskId)}`,
+      input,
+      this.actorHeaders(input.actorId),
+    );
     return data;
   }
 
@@ -206,6 +222,7 @@ export class KoboApiClient {
     const { data } = await this.http.post<PostTaskStatusResponse>(
       `/tasks/${encodeURIComponent(taskId)}/status`,
       { message, actorId, actorType, usage },
+      this.actorHeaders(actorId),
     );
     return data;
   }
@@ -215,10 +232,35 @@ export class KoboApiClient {
     message: string,
     actorId?: string,
     usage?: UsageMetricsInput,
+    options?: {
+      deliverables?: DeliverableArtifactInput[];
+      checkedChecklistIds?: string[];
+    },
   ): Promise<Task> {
     const { data } = await this.http.post<Task>(
       `/tasks/${encodeURIComponent(taskId)}/request-review`,
-      { message, actorId, usage },
+      {
+        message,
+        actorId,
+        usage,
+        deliverables: options?.deliverables,
+        checkedChecklistIds: options?.checkedChecklistIds,
+      },
+      this.actorHeaders(actorId),
+    );
+    return data;
+  }
+
+  async getReviewFeedback(taskId: string): Promise<ReviewFeedbackSummary> {
+    const { data } = await this.http.get<ReviewFeedbackSummary>(
+      `/tasks/${encodeURIComponent(taskId)}/review-feedback`,
+    );
+    return data;
+  }
+
+  async listPendingReviews(projectId: string): Promise<PendingReviewItem[]> {
+    const { data } = await this.http.get<PendingReviewItem[]>(
+      `/projects/${encodeURIComponent(projectId)}/reviews/pending`,
     );
     return data;
   }
@@ -236,6 +278,10 @@ export class KoboApiClient {
     result: TaskResult,
     actorId?: string,
     usage?: UsageMetricsInput,
+    options?: {
+      deliverables?: DeliverableArtifactInput[];
+      checkedChecklistIds?: string[];
+    },
   ): Promise<TaskCompletionResult> {
     const { data } = await this.http.post<TaskCompletionResult>(
       `/tasks/${encodeURIComponent(taskId)}/complete`,
@@ -243,7 +289,10 @@ export class KoboApiClient {
         result,
         actorId,
         usage,
+        deliverables: options?.deliverables,
+        checkedChecklistIds: options?.checkedChecklistIds,
       },
+      this.actorHeaders(actorId),
     );
     return data;
   }
@@ -254,19 +303,20 @@ export class KoboApiClient {
     actorId?: string,
     usage?: UsageMetricsInput,
   ): Promise<Task> {
-    const { data } = await this.http.post<Task>(`/tasks/${encodeURIComponent(taskId)}/fail`, {
-      reason,
-      actorId,
-      usage,
-    });
+    const { data } = await this.http.post<Task>(
+      `/tasks/${encodeURIComponent(taskId)}/fail`,
+      { reason, actorId, usage },
+      this.actorHeaders(actorId),
+    );
     return data;
   }
 
   async releaseTask(taskId: string, note: string, actorId?: string): Promise<Task> {
-    const { data } = await this.http.post<Task>(`/tasks/${encodeURIComponent(taskId)}/release`, {
-      note,
-      actorId,
-    });
+    const { data } = await this.http.post<Task>(
+      `/tasks/${encodeURIComponent(taskId)}/release`,
+      { note, actorId },
+      this.actorHeaders(actorId),
+    );
     return data;
   }
 

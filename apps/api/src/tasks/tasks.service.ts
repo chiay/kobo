@@ -1,9 +1,11 @@
+import crypto from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
@@ -27,6 +29,7 @@ import {
   ResolveReviewSchema,
   UpdateTaskSchema,
   canTransitionTask,
+  createDefaultReviewPolicy,
   computeSubtaskRollup,
   evaluateClearShelf,
   getMissingCapabilities,
@@ -38,8 +41,17 @@ import {
   type ArchiveTaskResult,
   type CreateTaskInput,
   type GetTaskQuery,
+  type DeliverableArtifact,
+  type DeliverableArtifactInput,
   type ListTasksQuery,
+  type PendingReviewItem,
   type PostTaskStatusResponse,
+  type ProjectReviewPolicy,
+  type ReviewChecklistItem,
+  type ReviewChecklistItemInput,
+  type ReviewComment,
+  type ReviewFeedbackSummary,
+  type ReviewRound,
   type Task,
   type TaskCompletionResult,
   type TaskDetail,
@@ -88,7 +100,36 @@ function toValidObjectId(id: unknown): Types.ObjectId | null {
   return new Types.ObjectId(id);
 }
 
-type TaskActor = { actorType: 'artisan' | 'foreman' | 'system'; actorId: string };
+type TaskActor = {
+  actorType: 'artisan' | 'foreman' | 'system';
+  actorId: string;
+  /** Identity proven by credential (admin token / Artisan API key). */
+  authenticated?: boolean;
+};
+
+/** Normalize a possibly-string fallback actor into a TaskActor. */
+function toTaskActor(fallback: string | TaskActor): TaskActor {
+  return typeof fallback === 'string' ? { actorType: 'artisan', actorId: fallback } : fallback;
+}
+
+/**
+ * Usage idempotency keys are scoped by operation: the same client key
+ * reused on a different operation (status vs complete) is a distinct
+ * submission, not a false duplicate. Legacy unscoped keys still match
+ * for retry compatibility with pre-scoping submissions.
+ */
+function scopedUsageKey(operation: string, key: string | undefined): string | null {
+  return key ? `${operation}:${key}` : null;
+}
+function hasUsageKey(
+  keys: string[] | undefined,
+  operation: string,
+  key: string | undefined,
+): boolean {
+  if (!key) return false;
+  const stored = keys ?? [];
+  return stored.includes(`${operation}:${key}`) || stored.includes(key);
+}
 
 function resolveTaskActor(explicitActorId: string | undefined, fallback: TaskActor): TaskActor {
   const actorId = explicitActorId || fallback.actorId;
@@ -97,8 +138,133 @@ function resolveTaskActor(explicitActorId: string | undefined, fallback: TaskAct
   return { actorType, actorId };
 }
 
+const DANGEROUS_METADATA_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** Recursively strip prototype-pollution keys from free-form metadata. */
+function sanitizeMetadata(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sanitizeMetadata);
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (DANGEROUS_METADATA_KEYS.has(key)) continue;
+      out[key] = sanitizeMetadata(entry);
+    }
+    return out;
+  }
+  return value;
+}
+
+function sanitizeMetadataRecord(
+  metadata: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!metadata) return undefined;
+  return sanitizeMetadata(metadata) as Record<string, unknown>;
+}
+
+/**
+ * Assign ids to deliverables. Missing ids are generated; duplicate ids
+ * (within the batch) are regenerated for subsequent occurrences so inline
+ * comments referencing an artifactId stay unambiguous.
+ */
+function normalizeDeliverables(
+  items: DeliverableArtifactInput[] | DeliverableArtifact[],
+): DeliverableArtifact[] {
+  const seen = new Set<string>();
+  return items.map((item) => {
+    let id = item.id || crypto.randomUUID();
+    if (seen.has(id)) id = crypto.randomUUID();
+    seen.add(id);
+    return {
+      id,
+      kind: item.kind,
+      label: item.label,
+      ...(item.uri !== undefined ? { uri: item.uri } : {}),
+      ...(item.content !== undefined ? { content: item.content } : {}),
+      ...(item.mimeType !== undefined ? { mimeType: item.mimeType } : {}),
+      ...(item.metadata !== undefined ? { metadata: sanitizeMetadataRecord(item.metadata) } : {}),
+    };
+  });
+}
+
+/**
+ * Normalize checklist inputs on create/update. New items always start
+ * unchecked (a checklist cannot be created pre-checked to defeat the
+ * approval gate); checkedBy is server-set only — preserved for an item
+ * that stays checked, stamped with the acting identity when an existing
+ * item transitions to checked, cleared when unchecked.
+ */
+function normalizeChecklist(
+  items: Array<ReviewChecklistItemInput & { checked?: boolean; required?: boolean }>,
+  existing: ReviewChecklistItem[] = [],
+  actorId = 'foreman',
+): ReviewChecklistItem[] {
+  const existingById = new Map(existing.map((item) => [item.id, item]));
+  const seen = new Set<string>();
+  return items.map((item) => {
+    let id = item.id || crypto.randomUUID();
+    if (seen.has(id)) id = crypto.randomUUID();
+    seen.add(id);
+    const prior = existingById.get(id);
+    if (!prior) {
+      return {
+        id,
+        label: item.label,
+        required: item.required ?? true,
+        checked: false,
+        checkedBy: null,
+        ...(item.note !== undefined ? { note: item.note } : {}),
+      };
+    }
+    const checked = item.checked ?? prior.checked;
+    return {
+      id,
+      label: item.label,
+      required: item.required ?? prior.required,
+      checked,
+      checkedBy: checked ? (prior.checked ? (prior.checkedBy ?? null) : actorId) : null,
+      ...(item.note !== undefined ? { note: item.note } : {}),
+    };
+  });
+}
+
+function normalizeComments(
+  items: Array<{ id?: string; artifactId?: string; checklistItemId?: string; body: string }>,
+): ReviewComment[] {
+  const seen = new Set<string>();
+  return items.map((item) => {
+    let id = item.id || crypto.randomUUID();
+    if (seen.has(id)) id = crypto.randomUUID();
+    seen.add(id);
+    return {
+      id,
+      ...(item.artifactId !== undefined ? { artifactId: item.artifactId } : {}),
+      ...(item.checklistItemId !== undefined ? { checklistItemId: item.checklistItemId } : {}),
+      body: item.body,
+    };
+  });
+}
+
+/** Artisan self-checks: only matching ids are marked, checkedBy = actor. */
+function applyChecklistSelfChecks(
+  checklist: ReviewChecklistItem[],
+  checkedIds: string[] | undefined,
+  actorId: string,
+): ReviewChecklistItem[] {
+  if (!checkedIds?.length) return checklist;
+  const ids = new Set(checkedIds);
+  return checklist.map((item) =>
+    ids.has(item.id) ? { ...item, checked: true, checkedBy: actorId } : item,
+  );
+}
+
+function cloneRounds(rounds: ReviewRound[] | undefined): ReviewRound[] {
+  return JSON.parse(JSON.stringify(rounds ?? [])) as ReviewRound[];
+}
+
 @Injectable()
 export class TasksService {
+  private readonly logger = new Logger(TasksService.name);
+
   constructor(
     @InjectModel(TaskModel.name)
     private readonly taskModel: Model<TaskDocument>,
@@ -117,6 +283,190 @@ export class TasksService {
     @Inject(EventEmitter2)
     private readonly eventEmitter: EventEmitter2,
   ) {}
+
+  /**
+   * Post-transition secondary writes (slot release, activity, Artisan
+   * usage) are best-effort: the Task transition already won atomically,
+   * so failing the request afterwards would invite a retry against
+   * changed state. Failures are logged; residual risk is a missing
+   * secondary record on standalone MongoDB (no cross-collection
+   * transactions), reconciled by slot pruning / telemetry rebuilds.
+   */
+  private async bestEffort(label: string, fn: () => Promise<unknown>): Promise<void> {
+    try {
+      await fn();
+    } catch (err) {
+      this.logger.error(`Secondary write failed (${label}): ${String(err)}`);
+    }
+  }
+
+  /**
+   * H2: resolve who is submitting work on a Task. An Artisan actor may
+   * only submit as itself and only on a Task assigned to it; the
+   * assignee must be a registered Artisan (no ghost submitters). A
+   * Foreman may submit on the assignee's behalf (override), in which
+   * case attribution stays with the assignee. With no assignee (legacy
+   * in_progress), the submitter must be registered, or an authenticated
+   * Foreman (attributed as 'foreman'). Body actorId never overrides an
+   * Artisan identity. In open local mode the handle header is claimed,
+   * not proven — consistency is still enforced.
+   */
+  private async resolveSubmitter(
+    doc: TaskDocument,
+    bodyActorId: string | undefined,
+    fallback: string | TaskActor,
+  ): Promise<string> {
+    const actor = toTaskActor(fallback);
+    const assignee = doc.assigneeId;
+    if (actor.actorType === 'artisan') {
+      if (bodyActorId && bodyActorId !== actor.actorId) {
+        const [actorDoc, bodyDoc] = await Promise.all([
+          this.artisansService.findByIdOrHandle(actor.actorId),
+          this.artisansService.findByIdOrHandle(bodyActorId),
+        ]);
+        const same = actorDoc && bodyDoc && actorDoc._id.toString() === bodyDoc._id.toString();
+        if (!same) {
+          throw new ForbiddenException({
+            code: 'ARTISAN_MISMATCH',
+            message: `Artisan "${actor.actorId}" cannot submit as "${bodyActorId}"`,
+          });
+        }
+      }
+      const artisanDoc = await this.artisansService.findByIdOrHandle(actor.actorId);
+      if (!artisanDoc) {
+        throw new ConflictException({
+          code: 'UNREGISTERED_ARTISAN',
+          message: `Artisan "${actor.actorId}" is not registered; register before submitting work`,
+        });
+      }
+      if (assignee && assignee !== artisanDoc.handle && assignee !== artisanDoc._id.toString()) {
+        throw new ForbiddenException({
+          code: 'ARTISAN_MISMATCH',
+          message: `Task is assigned to "${assignee}"; Artisan "${artisanDoc.handle}" cannot submit it`,
+        });
+      }
+      return artisanDoc.handle;
+    }
+    // Foreman (authenticated or open-mode): override on behalf of the
+    // assignee; attribution never becomes an arbitrary body actorId.
+    if (assignee) return assignee;
+    if (bodyActorId) {
+      const artisanDoc = await this.artisansService.findByIdOrHandle(bodyActorId);
+      if (artisanDoc) return artisanDoc.handle;
+      if (!actor.authenticated) {
+        throw new ConflictException({
+          code: 'UNREGISTERED_ARTISAN',
+          message: `Artisan "${bodyActorId}" is not registered; register before submitting work`,
+        });
+      }
+    }
+    return 'foreman';
+  }
+
+  /**
+   * Roll back a slot reservation after a lost transition race — unless
+   * the winning caller is now holding the Task in_progress under the
+   * same Artisan (double request_changes / parallel claim: the loser
+   * reserved, the winner relied on that reservation, releasing it would
+   * leave the winner slotless with a lease heartbeat never renews).
+   */
+  private async releaseSlotUnlessHeld(assigneeId: string, taskId: string): Promise<void> {
+    const fresh = await this.taskModel.findById(taskId).select('status assigneeId').exec();
+    if (fresh?.status === 'in_progress' && fresh.assigneeId === assigneeId) return;
+    await this.artisansService.releaseTaskSlot(assigneeId, taskId);
+  }
+
+  /**
+   * H1: an Artisan PATCH must not weaken review/routing/budget controls
+   * on a Task. Tightening edits stay allowed (raise priority, require
+   * review, add required capabilities, lower budget, add checklist
+   * items); loosening edits are Foreman-only. Checklist structure is
+   * frozen for everyone once work is in_progress/awaiting_review —
+   * changes then flow through submission self-checks and Foreman
+   * checklistUpdates on resolve.
+   */
+  private async assertTaskEditAllowed(
+    doc: TaskDocument,
+    data: UpdateTaskInput & Record<string, unknown>,
+    actor: TaskActor,
+  ): Promise<void> {
+    if (
+      data.reviewChecklist !== undefined &&
+      (doc.status === 'in_progress' || doc.status === 'awaiting_review')
+    ) {
+      const before = JSON.stringify(
+        (doc.reviewChecklist ?? []).map((i) => [i.id, i.label, i.required, i.checked]),
+      );
+      const after = JSON.stringify(
+        (data.reviewChecklist as ReviewChecklistItemInput[]).map((i) => [
+          i.id ?? null,
+          i.label,
+          i.required ?? true,
+          i.checked ?? false,
+        ]),
+      );
+      if (before !== after) {
+        throw new ConflictException({
+          code: 'CHECKLIST_FROZEN',
+          message:
+            'Review checklist is frozen while the Task is in progress or awaiting review; use submission self-checks or Foreman checklist updates on resolve',
+        });
+      }
+    }
+    if (actor.actorType !== 'artisan') return;
+    const deny = (field: string): never => {
+      throw new ForbiddenException({
+        code: 'FOREMAN_ONLY_FIELD',
+        message: `Artisans cannot loosen "${field}" on a Task; ask the Foreman`,
+      });
+    };
+    if (data.priority !== undefined && data.priority < (doc.priority ?? 1)) deny('priority');
+    if (data.requireReview === false && doc.requireReview) deny('requireReview');
+    if (
+      data.budgetUsd !== undefined &&
+      (data.budgetUsd === null || doc.budgetUsd === null || data.budgetUsd > doc.budgetUsd)
+    ) {
+      deny('budgetUsd');
+    }
+    if ((doc.routingMode ?? 'strict') === 'strict' && data.routingMode === 'prefer_match') {
+      deny('routingMode');
+    }
+    if (data.requiredCapabilities !== undefined) {
+      const removed = (doc.requiredCapabilities ?? []).filter(
+        (c) => !data.requiredCapabilities!.includes(c),
+      );
+      if (removed.length) deny('requiredCapabilities');
+    }
+    if (data.tags !== undefined) {
+      const policy = await this.getReviewPolicy(doc.projectId);
+      const lower = (tags: string[]) => new Set(tags.map((t) => t.toLowerCase()));
+      const beforeTags = lower(doc.tags ?? []);
+      const afterTags = lower(data.tags);
+      const addedAuto = (policy.autoApproveTags ?? []).some(
+        (t) => afterTags.has(t.toLowerCase()) && !beforeTags.has(t.toLowerCase()),
+      );
+      const removedRequire = (policy.requireReviewTags ?? []).some(
+        (t) => beforeTags.has(t.toLowerCase()) && !afterTags.has(t.toLowerCase()),
+      );
+      if (addedAuto || removedRequire) deny('tags');
+    }
+    if (data.reviewChecklist !== undefined) {
+      const existing = new Map((doc.reviewChecklist ?? []).map((i) => [i.id, i]));
+      for (const item of data.reviewChecklist as ReviewChecklistItemInput[]) {
+        const prior = item.id ? existing.get(item.id) : undefined;
+        if (!prior) continue; // new items start unchecked server-side
+        if (prior.required && item.required === false) deny('reviewChecklist');
+        if ((item.checked ?? prior.checked) !== prior.checked) deny('reviewChecklist');
+      }
+      const keptIds = new Set(
+        (data.reviewChecklist as ReviewChecklistItemInput[]).map((i) => i.id).filter(Boolean),
+      );
+      const removedRequired = (doc.reviewChecklist ?? []).some(
+        (i) => i.required && !keptIds.has(i.id),
+      );
+      if (removedRequired) deny('reviewChecklist');
+    }
+  }
 
   async assertNoDependencyCycle(taskId: string | null, blockedBy: string[]): Promise<void> {
     if (blockedBy.length === 0) return;
@@ -161,6 +511,16 @@ export class TasksService {
     }
     const data = parsed.data;
     const projectId = await this.projectsService.resolveProjectId(data.projectId);
+    if (actor.actorType === 'artisan' && data.tags.length) {
+      const policy = await this.getReviewPolicy(projectId);
+      const autoTags = new Set((policy.autoApproveTags ?? []).map((t) => t.toLowerCase()));
+      if (data.tags.some((t) => autoTags.has(t.toLowerCase()))) {
+        throw new ForbiddenException({
+          code: 'FOREMAN_ONLY_FIELD',
+          message: 'Artisans cannot create Tasks with an auto-approve tag; ask the Foreman',
+        });
+      }
+    }
     await this.validateParentTask(data.parentTaskId, projectId);
     const scheduledAt = data.scheduledAt ? new Date(data.scheduledAt) : null;
     const isScheduledFuture =
@@ -190,6 +550,10 @@ export class TasksService {
       leaseExpiresAt: null,
       retryCount: 0,
       result: null,
+      reviewChecklist: normalizeChecklist(data.reviewChecklist ?? [], [], actor.actorId),
+      reviewRounds: [],
+      revisionCount: 0,
+      preferredAssigneeId: null,
       failureReason: null,
       archivedAt: null,
     });
@@ -265,7 +629,7 @@ export class TasksService {
     }
     if (q.summaryOnly) {
       query.select(
-        'projectId parentTaskId title status priority tags requiredCapabilities preferredCapabilities routingMode blockedBy requireReview assigneeId budgetUsd usageTotals unroutableNotifiedAt archivedAt updatedAt',
+        'projectId parentTaskId title status priority tags requiredCapabilities preferredCapabilities routingMode blockedBy requireReview assigneeId budgetUsd usageTotals unroutableNotifiedAt revisionCount archivedAt updatedAt',
       );
       const docs = await query.exec();
       return docs.map(toTaskSummaryDto);
@@ -417,6 +781,7 @@ export class TasksService {
     const prevStatus = doc.status;
     const prevBlockedBy = [...doc.blockedBy];
     const data = parsed.data;
+    await this.assertTaskEditAllowed(doc, data as UpdateTaskInput & Record<string, unknown>, actor);
     if (data.title !== undefined) doc.title = data.title;
     if (data.description !== undefined) doc.description = data.description;
     if (data.priority !== undefined) doc.priority = data.priority;
@@ -449,6 +814,14 @@ export class TasksService {
     if (data.leaseDurationSeconds !== undefined)
       doc.leaseDurationSeconds = data.leaseDurationSeconds;
     if (data.maxRetries !== undefined) doc.maxRetries = data.maxRetries;
+    if (data.reviewChecklist !== undefined) {
+      doc.reviewChecklist = normalizeChecklist(
+        data.reviewChecklist,
+        doc.reviewChecklist ?? [],
+        actor.actorId,
+      );
+      doc.markModified('reviewChecklist');
+    }
 
     if (doc.status === 'pending' || doc.status === 'ready') {
       const isFuture =
@@ -457,6 +830,8 @@ export class TasksService {
       doc.status = isFuture || !depsOk ? 'pending' : 'ready';
     }
 
+    // Invalidate stale transition snapshots (M1 ABA guard).
+    doc.stateVersion = (doc.stateVersion ?? 0) + 1;
     await doc.save();
 
     if (prevStatus !== doc.status) {
@@ -511,7 +886,10 @@ export class TasksService {
           assigneeId,
           leaseExpiresAt,
           unroutableNotifiedAt: null,
+          // Affinity is spent once anyone claims the revision.
+          preferredAssigneeId: null,
         },
+        $inc: { stateVersion: 1 },
       },
       { returnDocument: 'after' },
     );
@@ -536,7 +914,12 @@ export class TasksService {
     return dto;
   }
 
-  private scoreCandidate(task: TaskDocument, offered: string[], now: Date): number {
+  private scoreCandidate(
+    task: TaskDocument,
+    offered: string[],
+    now: Date,
+    artisanHandle?: string,
+  ): number {
     const preferred = task.preferredCapabilities ?? [];
     const preferredMatched = preferred.filter((c) =>
       offered.some((o) => matchesCapability(c, o)),
@@ -549,8 +932,12 @@ export class TasksService {
       : 0;
     const ageMinutes = Math.max(0, (now.getTime() - task.createdAt.getTime()) / 60_000);
     const missing = getMissingCapabilities(required, offered).length;
+    // Revision affinity: scoring only — strict routing, caps, budget and
+    // registration are enforced before/around scoring and never bypassed.
+    const affinityBonus = artisanHandle && task.preferredAssigneeId === artisanHandle ? 80 : 0;
     return (
       (task.priority ?? 1) * 100 +
+      affinityBonus +
       preferredRatio * 40 +
       Math.min(specializationBonus, 1) * 20 +
       Math.min(ageMinutes * 0.5, 30) -
@@ -621,6 +1008,7 @@ export class TasksService {
     setFields: Record<string, unknown>,
     usage: Parameters<TelemetryService['recordUsage']>[2],
     usageActorId: string | null,
+    operation = 'transition',
   ): Promise<{
     updated: TaskDocument;
     resolvedUsage?: ReturnType<TelemetryService['prepareUsage']>['resolvedUsage'];
@@ -628,17 +1016,25 @@ export class TasksService {
   }> {
     const prepared = usage ? this.telemetryService.prepareUsage(usage) : null;
     const key = usage?.idempotencyKey;
+    const scopedKey = scopedUsageKey(operation, key);
     const filter: Record<string, unknown> = {
       _id: doc._id,
       status: expectedStatus,
       assigneeId: doc.assigneeId,
       archivedAt: null,
+      // M1: condition on the snapshot version so a stale caller (e.g. a
+      // round-1 resolve arriving after round 2 was submitted) conflicts
+      // instead of overwriting newer rounds/checklist/revisionCount.
+      // Legacy documents may lack the field (treated as 0).
+      stateVersion: (doc.stateVersion ?? 0) === 0 ? { $in: [0, null] } : doc.stateVersion,
     };
-    const update: Record<string, unknown> = { $set: setFields };
-    if (prepared) update.$inc = prepared.incPayload;
-    if (key) {
-      filter.usageIdempotencyKeys = { $ne: key };
-      update.$addToSet = { usageIdempotencyKeys: key };
+    const update: Record<string, unknown> = {
+      $set: setFields,
+      $inc: { ...(prepared?.incPayload ?? {}), stateVersion: 1 },
+    };
+    if (scopedKey) {
+      filter.usageIdempotencyKeys = { $nin: [scopedKey, key] };
+      update.$addToSet = { usageIdempotencyKeys: scopedKey };
     }
     const before = await this.taskModel.findOneAndUpdate(filter, update, {
       returnDocument: 'before',
@@ -646,7 +1042,7 @@ export class TasksService {
     if (!before) {
       if (key) {
         const fresh = await this.taskModel.findById(doc._id).exec();
-        if (fresh && (fresh.usageIdempotencyKeys ?? []).includes(key)) {
+        if (fresh && hasUsageKey(fresh.usageIdempotencyKeys, operation, key)) {
           return { updated: fresh, resolvedUsage: prepared?.resolvedUsage, duplicate: true };
         }
       }
@@ -657,7 +1053,9 @@ export class TasksService {
     }
     const updated = (await this.taskModel.findById(doc._id).exec()) ?? before;
     if (prepared) {
-      await this.telemetryService.applyArtisanUsage(usageActorId, prepared);
+      await this.bestEffort('artisan usage rollup', () =>
+        this.telemetryService.applyArtisanUsage(usageActorId, prepared),
+      );
       this.telemetryService.emitBudgetCrossing(
         updated,
         before.usageTotals?.totalCostUsd ?? 0,
@@ -705,11 +1103,11 @@ export class TasksService {
     try {
       claimed = await this.atomicClaimById(taskId, resolvedAssignee, 'artisan');
     } catch (err) {
-      if (slot.reserved) await this.artisansService.releaseTaskSlot(resolvedAssignee, taskId);
+      if (slot.reserved) await this.releaseSlotUnlessHeld(resolvedAssignee, taskId);
       throw err;
     }
     if (!claimed) {
-      if (slot.reserved) await this.artisansService.releaseTaskSlot(resolvedAssignee, taskId);
+      if (slot.reserved) await this.releaseSlotUnlessHeld(resolvedAssignee, taskId);
       throw new ConflictException(`Task "${taskId}" is not available to claim`);
     }
     return claimed;
@@ -780,7 +1178,8 @@ export class TasksService {
     });
     eligible.sort(
       (a, b) =>
-        this.scoreCandidate(b, capabilities, now) - this.scoreCandidate(a, capabilities, now),
+        this.scoreCandidate(b, capabilities, now, resolvedAssignee) -
+        this.scoreCandidate(a, capabilities, now, resolvedAssignee),
     );
 
     for (const candidate of eligible) {
@@ -799,7 +1198,7 @@ export class TasksService {
       try {
         claimed = await this.atomicClaimById(candidateId, resolvedAssignee, 'artisan');
       } catch (err) {
-        await this.artisansService.releaseTaskSlot(resolvedAssignee, candidateId);
+        await this.releaseSlotUnlessHeld(resolvedAssignee, candidateId);
         throw err;
       }
       if (claimed) {
@@ -809,7 +1208,7 @@ export class TasksService {
           maxConcurrentTasks,
         };
       }
-      await this.artisansService.releaseTaskSlot(resolvedAssignee, candidateId);
+      await this.releaseSlotUnlessHeld(resolvedAssignee, candidateId);
     }
     return { task: null, activeCount, maxConcurrentTasks, reason: 'no_matching_tasks' };
   }
@@ -841,11 +1240,11 @@ export class TasksService {
     try {
       claimed = await this.atomicClaimById(taskId, resolvedAssignee, 'foreman');
     } catch (err) {
-      if (slot.reserved) await this.artisansService.releaseTaskSlot(resolvedAssignee, taskId);
+      if (slot.reserved) await this.releaseSlotUnlessHeld(resolvedAssignee, taskId);
       throw err;
     }
     if (!claimed) {
-      if (slot.reserved) await this.artisansService.releaseTaskSlot(resolvedAssignee, taskId);
+      if (slot.reserved) await this.releaseSlotUnlessHeld(resolvedAssignee, taskId);
       throw new ConflictException(`Task "${taskId}" must be ready to assign`);
     }
     return claimed;
@@ -854,7 +1253,7 @@ export class TasksService {
   async postStatus(
     taskId: string,
     raw: unknown,
-    fallbackActor: { actorType: 'artisan' | 'foreman'; actorId: string },
+    fallbackActor: TaskActor,
   ): Promise<PostTaskStatusResponse> {
     const parsed = PostTaskStatusSchema.safeParse(raw);
     if (!parsed.success) {
@@ -863,8 +1262,41 @@ export class TasksService {
     const doc = await this.findTaskOrThrow(taskId);
     this.assertTaskMutable(doc, 'post status to');
 
-    const actorId = parsed.data.actorId || fallbackActor.actorId;
-    const actorType = parsed.data.actorType || fallbackActor.actorType;
+    // H2: actorType is derived server-side; a body actorType claiming
+    // foreman/system from an Artisan actor is a spoof attempt. Usage
+    // recording and in-progress status require the assignee (or Foreman
+    // override); plain comments require a registered Artisan identity.
+    const actor = toTaskActor(fallbackActor);
+    if (
+      actor.actorType === 'artisan' &&
+      parsed.data.actorType &&
+      parsed.data.actorType !== 'artisan'
+    ) {
+      throw new ForbiddenException({
+        code: 'ARTISAN_MISMATCH',
+        message: 'Artisans cannot post status as foreman/system',
+      });
+    }
+    let actorId: string;
+    let actorType: 'artisan' | 'foreman';
+    if (parsed.data.usage || doc.status === 'in_progress') {
+      actorId = await this.resolveSubmitter(doc, parsed.data.actorId, actor);
+      actorType = actorId === 'foreman' ? 'foreman' : 'artisan';
+    } else if (actor.actorType === 'artisan') {
+      actorId = await this.resolveSubmitter(
+        { ...doc, assigneeId: null } as TaskDocument,
+        parsed.data.actorId,
+        actor,
+      );
+      actorType = 'artisan';
+    } else {
+      actorType = 'foreman';
+      const named = parsed.data.actorId
+        ? await this.artisansService.findByIdOrHandle(parsed.data.actorId)
+        : null;
+      actorId = named?.handle ?? 'foreman';
+      if (named) actorType = 'artisan';
+    }
 
     // M2/H3: lease renewal + usage $inc + idempotency claim in one atomic
     // update conditioned on the status/assignee we read. A duplicate
@@ -889,8 +1321,8 @@ export class TasksService {
     if (Object.keys(setFields).length) update.$set = setFields;
     if (prepared) update.$inc = prepared.incPayload;
     if (key) {
-      filter.usageIdempotencyKeys = { $ne: key };
-      update.$addToSet = { usageIdempotencyKeys: key };
+      filter.usageIdempotencyKeys = { $nin: [`status:${key}`, key] };
+      update.$addToSet = { usageIdempotencyKeys: `status:${key}` };
     }
     let updatedDoc = doc;
     let duplicate = false;
@@ -900,7 +1332,7 @@ export class TasksService {
       });
       if (!before) {
         const fresh = await this.taskModel.findById(doc._id).exec();
-        if (key && fresh && (fresh.usageIdempotencyKeys ?? []).includes(key)) {
+        if (key && fresh && hasUsageKey(fresh.usageIdempotencyKeys, 'status', key)) {
           duplicate = true;
           updatedDoc = fresh;
         } else {
@@ -909,7 +1341,9 @@ export class TasksService {
       } else {
         updatedDoc = (await this.taskModel.findById(doc._id).exec()) ?? before;
         if (prepared) {
-          await this.telemetryService.applyArtisanUsage(actorId, prepared);
+          await this.bestEffort('artisan usage rollup', () =>
+            this.telemetryService.applyArtisanUsage(actorId, prepared),
+          );
           this.telemetryService.emitBudgetCrossing(
             updatedDoc,
             before.usageTotals?.totalCostUsd ?? 0,
@@ -979,7 +1413,11 @@ export class TasksService {
     };
   }
 
-  async releaseTask(taskId: string, raw: unknown, fallbackActorId: string): Promise<Task> {
+  async releaseTask(
+    taskId: string,
+    raw: unknown,
+    fallbackActor: string | TaskActor,
+  ): Promise<Task> {
     const parsed = ReleaseTaskSchema.safeParse(raw ?? {});
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
@@ -992,6 +1430,7 @@ export class TasksService {
       );
     }
     const prevAssignee = doc.assigneeId;
+    const submitter = await this.resolveSubmitter(doc, parsed.data.actorId, fallbackActor);
     const { updated } = await this.atomicTransition(
       doc,
       'in_progress',
@@ -1003,13 +1442,16 @@ export class TasksService {
       },
       undefined,
       null,
+      'release',
     );
-    await this.artisansService.releaseTaskSlot(prevAssignee, taskId);
+    await this.bestEffort('slot release', () =>
+      this.artisansService.releaseTaskSlot(prevAssignee, taskId),
+    );
 
     await this.activityModel.create({
       taskId,
-      actorType: 'artisan',
-      actorId: parsed.data.actorId || fallbackActorId,
+      actorType: submitter === 'foreman' ? 'foreman' : 'artisan',
+      actorId: submitter,
       kind: 'state_change',
       message: parsed.data.note || 'Task voluntarily released back to ready',
       fromStatus: 'in_progress',
@@ -1025,10 +1467,132 @@ export class TasksService {
     return dto;
   }
 
+  private shouldRequireReview(doc: TaskDocument, policy: ProjectReviewPolicy): boolean {
+    const tags = new Set((doc.tags ?? []).map((t) => t.toLowerCase()));
+    if ((policy.requireReviewTags ?? []).some((t) => tags.has(t.toLowerCase()))) {
+      return true;
+    }
+    if (doc.requireReview) {
+      return true;
+    }
+    if ((policy.autoApproveTags ?? []).some((t) => tags.has(t.toLowerCase()))) {
+      return false;
+    }
+    if (
+      policy.autoApproveMaxPriority !== null &&
+      policy.autoApproveMaxPriority !== undefined &&
+      (doc.priority ?? 1) <= policy.autoApproveMaxPriority
+    ) {
+      return false;
+    }
+    return Boolean(policy.defaultRequireReview);
+  }
+
+  private async getReviewPolicy(projectId: string): Promise<ProjectReviewPolicy> {
+    try {
+      const project = await this.projectsService.getProjectByIdOrSlug(projectId);
+      return { ...createDefaultReviewPolicy(), ...(project.reviewPolicy ?? {}) };
+    } catch (err) {
+      // Legacy/orphaned Tasks keep the pre-policy behaviour (no review
+      // unless the Task itself requires it). Real DB errors propagate.
+      if (err instanceof NotFoundException) return createDefaultReviewPolicy();
+      throw err;
+    }
+  }
+
+  private buildReviewRound(
+    doc: TaskDocument,
+    submittedBy: string,
+    summary: string,
+    deliverables: DeliverableArtifact[],
+  ): ReviewRound {
+    return {
+      round: (doc.reviewRounds?.length ?? 0) + 1,
+      submittedBy,
+      submittedAt: this.clock.now().toISOString(),
+      summary,
+      deliverables,
+      status: 'pending',
+      reviewerId: null,
+      reviewedAt: null,
+      decisionMessage: null,
+      comments: [],
+    };
+  }
+
+  /** Merge top-level + result deliverables, capped at 20 total. */
+  private mergeDeliverables(
+    topLevel: DeliverableArtifactInput[] | undefined,
+    fromResult: DeliverableArtifactInput[] | undefined,
+  ): DeliverableArtifact[] {
+    const merged = [...(topLevel ?? []), ...(fromResult ?? [])];
+    if (merged.length > 20) {
+      throw new BadRequestException('At most 20 deliverables may be submitted per review round');
+    }
+    const totalContent = merged.reduce((sum, d) => sum + (d.content?.length ?? 0), 0);
+    if (totalContent > 1_000_000) {
+      throw new BadRequestException(
+        'Deliverable content exceeds 1,000,000 characters per review round; link large evidence by uri',
+      );
+    }
+    return normalizeDeliverables(merged);
+  }
+
+  async getReviewFeedback(taskId: string): Promise<ReviewFeedbackSummary> {
+    const doc = await this.findTaskOrThrow(taskId);
+    const rounds = doc.reviewRounds ?? [];
+    return {
+      taskId: doc._id.toString(),
+      status: doc.status,
+      revisionCount: doc.revisionCount ?? 0,
+      latestRound: rounds.length ? rounds[rounds.length - 1] : null,
+      // All unchecked items (required and optional); callers can filter
+      // on `required` for the gating subset.
+      uncheckedChecklistItems: (doc.reviewChecklist ?? []).filter((item) => !item.checked),
+    };
+  }
+
+  async listPendingReviews(
+    projectIdOrSlug: string,
+    limit = 100,
+    offset = 0,
+  ): Promise<PendingReviewItem[]> {
+    const projectId = await this.projectsService.resolveProjectId(projectIdOrSlug);
+    // Bounded page (default 100, max 500): the queue endpoint must not
+    // return an unbounded payload as awaiting_review grows.
+    const pageLimit = Math.min(Math.max(Math.trunc(limit) || 100, 1), 500);
+    const pageOffset = Math.max(Math.trunc(offset) || 0, 0);
+    const docs = await this.taskModel
+      .find({
+        projectId: { $eq: String(projectId) },
+        status: { $eq: 'awaiting_review' as TaskStatus },
+        archivedAt: { $eq: null },
+      })
+      .sort({ updatedAt: 1 })
+      .skip(pageOffset)
+      .limit(pageLimit)
+      .exec();
+    const items = docs.map((doc) => {
+      const rounds = doc.reviewRounds ?? [];
+      const latestRound =
+        [...rounds].reverse().find((r) => r.status === 'pending') ??
+        (rounds.length ? rounds[rounds.length - 1] : null);
+      return {
+        task: toTaskSummaryDto(doc),
+        latestRound,
+        waitingSince: latestRound?.submittedAt ?? doc.updatedAt.toISOString(),
+        deliverableCount:
+          latestRound?.deliverables?.length ?? doc.result?.deliverables?.length ?? 0,
+      };
+    });
+    items.sort((a, b) => a.waitingSince.localeCompare(b.waitingSince));
+    return items;
+  }
+
   async completeTask(
     taskId: string,
     raw: unknown,
-    fallbackActorId: string,
+    fallbackActor: string | TaskActor,
   ): Promise<TaskCompletionResult> {
     const parsed = CompleteTaskSchema.safeParse(raw);
     if (!parsed.success) {
@@ -1039,7 +1603,7 @@ export class TasksService {
     if (doc.status !== 'in_progress') {
       // Idempotent retry of a completed submission with the same usage key.
       const key = parsed.data.usage?.idempotencyKey;
-      if (key && (doc.usageIdempotencyKeys ?? []).includes(key)) {
+      if (key && hasUsageKey(doc.usageIdempotencyKeys, 'complete', key)) {
         return { ...toTaskDto(doc), unblockedTasks: [] };
       }
       throw new BadRequestException(
@@ -1047,41 +1611,113 @@ export class TasksService {
       );
     }
 
+    const submitter = await this.resolveSubmitter(doc, parsed.data.actorId, fallbackActor);
+    const policy = await this.getReviewPolicy(doc.projectId);
+    let needsReview = this.shouldRequireReview(doc, policy);
+    // Auto-approve bypass: project defaults to review, but an auto rule
+    // (tag/priority) routed straight to completed. task.requireReview or
+    // a requireReviewTag would have made needsReview true, so they never
+    // count as a bypass.
     const prevAssignee = doc.assigneeId;
-    const usageActor = prevAssignee ?? parsed.data.actorId ?? fallbackActorId;
-    const nextStatus = doc.requireReview ? 'awaiting_review' : 'completed';
+    const usageActor = submitter;
+    const deliverables = this.mergeDeliverables(
+      parsed.data.deliverables,
+      parsed.data.result.deliverables,
+    );
+    const result = {
+      ...parsed.data.result,
+      ...(deliverables.length ? { deliverables } : {}),
+      ...(parsed.data.result.metadata !== undefined
+        ? { metadata: sanitizeMetadataRecord(parsed.data.result.metadata) }
+        : {}),
+    };
+    const reviewChecklist = applyChecklistSelfChecks(
+      doc.reviewChecklist ?? [],
+      parsed.data.checkedChecklistIds,
+      usageActor,
+    );
+    // Checklist gate is not bypassable by auto-approve: with
+    // requireAllChecklistItems on and required items still unchecked
+    // after self-checks, completion routes to Foreman review instead of
+    // completing directly.
+    const checklistGatePending =
+      Boolean(policy.requireAllChecklistItems) &&
+      reviewChecklist.some((i) => i.required && !i.checked);
+    if (checklistGatePending) needsReview = true;
+    const autoApproved =
+      !needsReview && Boolean(policy.defaultRequireReview) && !checklistGatePending;
+    const nextStatus = needsReview ? 'awaiting_review' : 'completed';
+    const setFields: Record<string, unknown> = {
+      status: nextStatus,
+      result,
+      leaseExpiresAt: null,
+      reviewChecklist,
+      preferredAssigneeId: null,
+    };
+    if (needsReview) {
+      setFields.reviewRounds = [
+        ...cloneRounds(doc.reviewRounds),
+        this.buildReviewRound(doc, usageActor, parsed.data.result.summary, deliverables),
+      ];
+    }
     const { updated, resolvedUsage, duplicate } = await this.atomicTransition(
       doc,
       'in_progress',
-      { status: nextStatus, result: parsed.data.result, leaseExpiresAt: null },
+      setFields,
       parsed.data.usage,
       usageActor,
+      'complete',
     );
     if (duplicate) {
       return { ...toTaskDto(updated), unblockedTasks: [] };
     }
-    await this.artisansService.releaseTaskSlot(prevAssignee, taskId);
+    await this.bestEffort('slot release', () =>
+      this.artisansService.releaseTaskSlot(prevAssignee, taskId),
+    );
 
-    await this.activityModel.create({
-      taskId,
-      actorType: 'artisan',
-      actorId: usageActor,
-      kind: doc.requireReview ? 'review_requested' : 'state_change',
-      ...(resolvedUsage ? { usage: resolvedUsage } : {}),
-      message: doc.requireReview
-        ? `Submitted for Foreman review: ${parsed.data.result.summary}`
-        : `Task completed: ${parsed.data.result.summary}`,
-      fromStatus: 'in_progress',
-      toStatus: nextStatus,
-    });
+    await this.bestEffort('activity log', () =>
+      this.activityModel.create({
+        taskId,
+        actorType: usageActor === 'foreman' ? 'foreman' : 'artisan',
+        actorId: usageActor,
+        kind: needsReview ? 'review_requested' : 'state_change',
+        ...(resolvedUsage ? { usage: resolvedUsage } : {}),
+        message: needsReview
+          ? `Submitted for Foreman review: ${parsed.data.result.summary}`
+          : `Task completed: ${parsed.data.result.summary}`,
+        fromStatus: 'in_progress',
+        toStatus: nextStatus,
+      }),
+    );
+    if (autoApproved) {
+      await this.bestEffort('auto-approve activity log', () =>
+        this.activityModel.create({
+          taskId,
+          actorType: 'system',
+          actorId: 'policy',
+          kind: 'review_resolved',
+          message: 'Auto-approved by project review policy',
+          fromStatus: 'in_progress',
+          toStatus: 'completed',
+          metadata: { autoApproved: true },
+        }),
+      );
+    }
 
     const dto = toTaskDto(updated);
     this.eventEmitter.emit('workshop.event', {
-      type: doc.requireReview ? 'task.awaiting_review' : 'task.completed',
+      type: needsReview ? 'task.awaiting_review' : 'task.completed',
       projectId: dto.projectId,
       payload: { task: dto },
     });
-    if (doc.requireReview) {
+    if (autoApproved) {
+      this.eventEmitter.emit('workshop.event', {
+        type: 'task.auto_approved',
+        projectId: dto.projectId,
+        payload: { task: dto },
+      });
+    }
+    if (needsReview) {
       return { ...dto, unblockedTasks: [] };
     }
     const unblockedTasks = await this.unblockDependents(taskId);
@@ -1099,7 +1735,11 @@ export class TasksService {
     return this.schedulerService.promoteReadyTasksDetailed(dependents.map((d) => d._id.toString()));
   }
 
-  async requestReview(taskId: string, raw: unknown, fallbackActorId: string): Promise<Task> {
+  async requestReview(
+    taskId: string,
+    raw: unknown,
+    fallbackActor: string | TaskActor,
+  ): Promise<Task> {
     const parsed = RequestReviewSchema.safeParse(raw);
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
@@ -1111,28 +1751,50 @@ export class TasksService {
         `Only in_progress tasks can request review (current: ${doc.status})`,
       );
     }
+    // Unconditional: an explicit review request always awaits review,
+    // regardless of project auto-approve policy.
     const prevAssignee = doc.assigneeId;
-    const usageActor = prevAssignee ?? parsed.data.actorId ?? fallbackActorId;
+    const usageActor = await this.resolveSubmitter(doc, parsed.data.actorId, fallbackActor);
+    const deliverables = this.mergeDeliverables(parsed.data.deliverables, undefined);
+    const reviewChecklist = applyChecklistSelfChecks(
+      doc.reviewChecklist ?? [],
+      parsed.data.checkedChecklistIds,
+      usageActor,
+    );
     const { updated, resolvedUsage, duplicate } = await this.atomicTransition(
       doc,
       'in_progress',
-      { status: 'awaiting_review', leaseExpiresAt: null },
+      {
+        status: 'awaiting_review',
+        leaseExpiresAt: null,
+        reviewChecklist,
+        preferredAssigneeId: null,
+        reviewRounds: [
+          ...cloneRounds(doc.reviewRounds),
+          this.buildReviewRound(doc, usageActor, parsed.data.message, deliverables),
+        ],
+      },
       parsed.data.usage,
       usageActor,
+      'request-review',
     );
     if (duplicate) return toTaskDto(updated);
-    await this.artisansService.releaseTaskSlot(prevAssignee, taskId);
+    await this.bestEffort('slot release', () =>
+      this.artisansService.releaseTaskSlot(prevAssignee, taskId),
+    );
 
-    await this.activityModel.create({
-      taskId,
-      actorType: 'artisan',
-      actorId: usageActor,
-      kind: 'review_requested',
-      ...(resolvedUsage ? { usage: resolvedUsage } : {}),
-      message: parsed.data.message,
-      fromStatus: 'in_progress',
-      toStatus: 'awaiting_review',
-    });
+    await this.bestEffort('activity log', () =>
+      this.activityModel.create({
+        taskId,
+        actorType: usageActor === 'foreman' ? 'foreman' : 'artisan',
+        actorId: usageActor,
+        kind: 'review_requested',
+        ...(resolvedUsage ? { usage: resolvedUsage } : {}),
+        message: parsed.data.message,
+        fromStatus: 'in_progress',
+        toStatus: 'awaiting_review',
+      }),
+    );
 
     const dto = toTaskDto(updated);
     this.eventEmitter.emit('workshop.event', {
@@ -1143,7 +1805,11 @@ export class TasksService {
     return dto;
   }
 
-  async resolveReview(taskId: string, raw: unknown): Promise<TaskCompletionResult> {
+  async resolveReview(
+    taskId: string,
+    raw: unknown,
+    actor: TaskActor = { actorType: 'foreman', actorId: 'foreman' },
+  ): Promise<TaskCompletionResult> {
     const parsed = ResolveReviewSchema.safeParse(raw);
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
@@ -1156,23 +1822,79 @@ export class TasksService {
       );
     }
 
+    const policy = await this.getReviewPolicy(doc.projectId);
+    const now = this.clock.now();
+    // M6: reviewer identity comes from the authenticated/claimed actor,
+    // not a spoofable body field. Only an open-mode Foreman (local trust
+    // boundary, no credential presented) may name itself via foremanId.
+    const reviewerId =
+      actor.authenticated || actor.actorType === 'artisan' ? actor.actorId : parsed.data.foremanId;
+
+    // Compute the post-update checklist/rounds in memory first. The
+    // CHECKLIST_INCOMPLETE gate (and any validation failure) must throw
+    // before any write; the winning atomicTransition below then persists
+    // checklist + round mutation + status in one conditioned update.
+    let reviewChecklist = doc.reviewChecklist ?? [];
+    if (parsed.data.checklistUpdates?.length) {
+      const updateMap = new Map(parsed.data.checklistUpdates.map((u) => [u.id, u]));
+      reviewChecklist = reviewChecklist.map((item) => {
+        const upd = updateMap.get(item.id);
+        if (!upd) return item;
+        return {
+          ...item,
+          checked: upd.checked,
+          checkedBy: upd.checked ? reviewerId : null,
+          ...(upd.note !== undefined ? { note: upd.note } : {}),
+        };
+      });
+    }
+    const reviewRounds = cloneRounds(doc.reviewRounds);
+    const latestRound = [...reviewRounds].reverse().find((r) => r.status === 'pending');
+    const comments = normalizeComments(parsed.data.comments ?? []);
+
     if (parsed.data.decision === 'approve') {
+      if (policy.requireAllChecklistItems) {
+        const missing = reviewChecklist.filter((i) => i.required && !i.checked);
+        if (missing.length > 0) {
+          throw new BadRequestException({
+            code: 'CHECKLIST_INCOMPLETE',
+            message: 'All required review checklist items must be checked before approval',
+            missingItemIds: missing.map((i) => i.id),
+          });
+        }
+      }
+      if (latestRound) {
+        latestRound.status = 'approved';
+        latestRound.reviewerId = reviewerId;
+        latestRound.reviewedAt = now.toISOString();
+        latestRound.decisionMessage = parsed.data.message || null;
+        latestRound.comments = comments;
+      }
       const { updated } = await this.atomicTransition(
         doc,
         'awaiting_review',
-        { status: 'completed', leaseExpiresAt: null },
+        {
+          status: 'completed',
+          leaseExpiresAt: null,
+          reviewChecklist,
+          reviewRounds,
+          preferredAssigneeId: null,
+        },
         undefined,
         null,
+        'resolve-approve',
       );
-      await this.activityModel.create({
-        taskId,
-        actorType: 'foreman',
-        actorId: parsed.data.foremanId,
-        kind: 'review_resolved',
-        message: parsed.data.message || 'Approved by Foreman',
-        fromStatus: 'awaiting_review',
-        toStatus: 'completed',
-      });
+      await this.bestEffort('activity log', () =>
+        this.activityModel.create({
+          taskId,
+          actorType: 'foreman',
+          actorId: reviewerId,
+          kind: 'review_resolved',
+          message: parsed.data.message || 'Approved by Foreman',
+          fromStatus: 'awaiting_review',
+          toStatus: 'completed',
+        }),
+      );
 
       const dto = toTaskDto(updated);
       this.eventEmitter.emit('workshop.event', {
@@ -1184,13 +1906,33 @@ export class TasksService {
       return { ...dto, unblockedTasks };
     }
 
-    // request_changes: return to the assignee only if a concurrency slot
-    // can actually be re-reserved (H1). At cap (or unregistered), the Task
-    // returns to ready unassigned instead of in_progress with no slot and
-    // a lease heartbeat will never renew.
+    // request_changes: resume in_progress only when the Foreman wants
+    // the same Artisan (reassignToSameArtisan), a concurrency slot can
+    // actually be re-reserved (H1), the Task is within budget, and the
+    // submitter still satisfies strict routing. Otherwise the Task
+    // returns to ready; affinity (preferredAssigneeId) is set only when
+    // the flag is on and the submitter is a registered Artisan.
+    const previousSubmitter = latestRound?.submittedBy ?? doc.assigneeId;
+    if (latestRound) {
+      latestRound.status = 'changes_requested';
+      latestRound.reviewerId = reviewerId;
+      latestRound.reviewedAt = now.toISOString();
+      latestRound.decisionMessage = parsed.data.message || null;
+      latestRound.comments = comments;
+    }
+    const revisionCount = (doc.revisionCount ?? 0) + 1;
     const assignee = doc.assigneeId;
+    const submitterDoc = previousSubmitter
+      ? await this.artisansService.findByIdOrHandle(previousSubmitter)
+      : null;
+    const overBudget = this.telemetryService.isOverBudget(doc);
+    const routingEligible =
+      (doc.routingMode ?? 'strict') !== 'strict' ||
+      (submitterDoc !== null &&
+        getMissingCapabilities(doc.requiredCapabilities ?? [], submitterDoc.capabilities ?? [])
+          .length === 0);
     let slot: Awaited<ReturnType<ArtisansService['tryReserveTaskSlot']>> | null = null;
-    if (assignee) {
+    if (parsed.data.reassignToSameArtisan && assignee && !overBudget && routingEligible) {
       const artisanDoc = await this.artisansService.findByIdOrHandle(assignee);
       if (artisanDoc) {
         slot = await this.artisansService.tryReserveTaskSlot(artisanDoc.handle, taskId);
@@ -1207,48 +1949,67 @@ export class TasksService {
         canResume
           ? {
               status: 'in_progress',
-              leaseExpiresAt: new Date(this.clock.now().getTime() + leaseSeconds * 1000),
+              leaseExpiresAt: new Date(now.getTime() + leaseSeconds * 1000),
+              reviewChecklist,
+              reviewRounds,
+              revisionCount,
+              // Already back with the submitter; affinity is moot.
+              preferredAssigneeId: null,
             }
           : {
               status: 'ready',
               assigneeId: null,
               leaseExpiresAt: null,
               unroutableNotifiedAt: null,
+              reviewChecklist,
+              reviewRounds,
+              revisionCount,
+              preferredAssigneeId:
+                parsed.data.reassignToSameArtisan && submitterDoc ? submitterDoc.handle : null,
             },
         undefined,
         null,
+        'resolve-request-changes',
       ));
     } catch (err) {
       if (slot?.reserved && assignee) {
-        await this.artisansService.releaseTaskSlot(assignee, taskId);
+        await this.releaseSlotUnlessHeld(assignee, taskId);
       }
       throw err;
     }
 
-    await this.activityModel.create({
-      taskId,
-      actorType: 'foreman',
-      actorId: parsed.data.foremanId,
-      kind: 'review_resolved',
-      message:
-        parsed.data.message ||
-        (canResume
-          ? 'Changes requested by Foreman'
-          : 'Changes requested by Foreman; assignee at concurrency cap, returned to ready'),
-      fromStatus: 'awaiting_review',
-      toStatus: nextStatus,
-    });
+    await this.bestEffort('activity log', () =>
+      this.activityModel.create({
+        taskId,
+        actorType: 'foreman',
+        actorId: reviewerId,
+        kind: 'review_resolved',
+        message:
+          parsed.data.message ||
+          (canResume
+            ? 'Changes requested by Foreman'
+            : 'Changes requested by Foreman; returned to ready'),
+        fromStatus: 'awaiting_review',
+        toStatus: nextStatus,
+        metadata: { revisionCount, commentCount: comments.length },
+      }),
+    );
 
     const dto = toTaskDto(updated);
+    this.eventEmitter.emit('workshop.event', {
+      type: 'task.changes_requested',
+      projectId: dto.projectId,
+      payload: { task: dto, round: latestRound ?? null },
+    });
     this.eventEmitter.emit('workshop.event', {
       type: canResume ? 'task.updated' : 'task.ready',
       projectId: dto.projectId,
       payload: { task: dto },
     });
-    return dto;
+    return { ...dto, unblockedTasks: [] };
   }
 
-  async failTask(taskId: string, raw: unknown, fallbackActorId: string): Promise<Task> {
+  async failTask(taskId: string, raw: unknown, fallbackActor: string | TaskActor): Promise<Task> {
     const parsed = FailTaskSchema.safeParse(raw);
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
@@ -1257,7 +2018,7 @@ export class TasksService {
     this.assertTaskMutable(doc, 'fail');
     if (doc.status !== 'in_progress') {
       const key = parsed.data.usage?.idempotencyKey;
-      if (key && (doc.usageIdempotencyKeys ?? []).includes(key)) {
+      if (key && hasUsageKey(doc.usageIdempotencyKeys, 'fail', key)) {
         return toTaskDto(doc);
       }
       throw new BadRequestException(
@@ -1265,27 +2026,32 @@ export class TasksService {
       );
     }
     const prevAssignee = doc.assigneeId;
-    const usageActor = prevAssignee ?? parsed.data.actorId ?? fallbackActorId;
+    const usageActor = await this.resolveSubmitter(doc, parsed.data.actorId, fallbackActor);
     const { updated, resolvedUsage, duplicate } = await this.atomicTransition(
       doc,
       'in_progress',
       { status: 'failed', failureReason: parsed.data.reason, leaseExpiresAt: null },
       parsed.data.usage,
       usageActor,
+      'fail',
     );
     if (duplicate) return toTaskDto(updated);
-    await this.artisansService.releaseTaskSlot(prevAssignee, taskId);
+    await this.bestEffort('slot release', () =>
+      this.artisansService.releaseTaskSlot(prevAssignee, taskId),
+    );
 
-    await this.activityModel.create({
-      taskId,
-      actorType: 'artisan',
-      actorId: usageActor,
-      kind: 'state_change',
-      ...(resolvedUsage ? { usage: resolvedUsage } : {}),
-      message: `Task failed: ${parsed.data.reason}`,
-      fromStatus: 'in_progress',
-      toStatus: 'failed',
-    });
+    await this.bestEffort('activity log', () =>
+      this.activityModel.create({
+        taskId,
+        actorType: usageActor === 'foreman' ? 'foreman' : 'artisan',
+        actorId: usageActor,
+        kind: 'state_change',
+        ...(resolvedUsage ? { usage: resolvedUsage } : {}),
+        message: `Task failed: ${parsed.data.reason}`,
+        fromStatus: 'in_progress',
+        toStatus: 'failed',
+      }),
+    );
 
     const dto = toTaskDto(updated);
     this.eventEmitter.emit('workshop.event', {
@@ -1310,8 +2076,11 @@ export class TasksService {
       { status: 'cancelled', leaseExpiresAt: null },
       undefined,
       null,
+      'cancel',
     );
-    await this.artisansService.releaseTaskSlot(prevAssignee, taskId);
+    await this.bestEffort('slot release', () =>
+      this.artisansService.releaseTaskSlot(prevAssignee, taskId),
+    );
 
     await this.activityModel.create({
       taskId,
@@ -1354,17 +2123,20 @@ export class TasksService {
       },
       undefined,
       null,
+      'requeue',
     );
 
-    await this.activityModel.create({
-      taskId,
-      actorType: 'foreman',
-      actorId: 'foreman',
-      kind: 'state_change',
-      message: 'Task re-queued to ready by Foreman',
-      fromStatus: prevStatus,
-      toStatus: 'ready',
-    });
+    await this.bestEffort('activity log', () =>
+      this.activityModel.create({
+        taskId,
+        actorType: 'foreman',
+        actorId: 'foreman',
+        kind: 'state_change',
+        message: 'Task re-queued to ready by Foreman',
+        fromStatus: prevStatus,
+        toStatus: 'ready',
+      }),
+    );
 
     const dto = toTaskDto(updated);
     this.eventEmitter.emit('workshop.event', {

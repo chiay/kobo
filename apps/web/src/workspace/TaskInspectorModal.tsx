@@ -8,7 +8,7 @@ import {
   type TaskDetail,
   type TaskPriority,
 } from '@kobo/shared';
-import { Archive, CheckCircle2 } from 'lucide-react';
+import { Archive } from 'lucide-react';
 import { getWorkshopErrorMessage } from '../api/transport';
 import { MarkdownDescription } from '../components/MarkdownDescription';
 import { WideModalDialog } from '../components/ModalDialog';
@@ -17,7 +17,8 @@ import {
   TaskOutcomeCallouts,
   TaskSubtasksSection,
 } from './TaskInspectorSections';
-import { useWorkshop } from './WorkshopContext';
+import { ReviewDeliverablesTab } from './ReviewDeliverablesTab';
+import { useWorkshop, type InspectorTab } from './WorkshopContext';
 
 const TaskInspectorContext = createContext<TaskDetail | null>(null);
 
@@ -257,74 +258,6 @@ function TaskInspectorStatusBar() {
         </div>
       ) : null}
     </div>
-  );
-}
-
-function TaskInspectorReviewGate() {
-  const { t } = useTranslation();
-  const task = useInspectedTask();
-  const {
-    actions: { resolveReview },
-    meta: { capabilities },
-  } = useWorkshop();
-  const [reviewMessage, setReviewMessage] = useState('');
-
-  if (task.status !== 'awaiting_review' || !capabilities.canResolveReview) {
-    return null;
-  }
-
-  const handleDecision = async (decision: 'approve' | 'request_changes') => {
-    const fallbackKey =
-      decision === 'approve'
-        ? 'taskDetail.defaultApproveMsg'
-        : 'taskDetail.defaultRequestChangesMsg';
-    await resolveReview(task.id, {
-      decision,
-      message: reviewMessage.trim() || t(fallbackKey),
-      foremanId: 'foreman',
-    });
-    setReviewMessage('');
-  };
-
-  return (
-    <section
-      aria-label={t('taskDetail.reviewSectionAria')}
-      className="space-y-3 rounded-lg border border-amber-500/70 bg-amber-950/35 p-4"
-    >
-      <div className="flex items-center gap-2 text-sm font-semibold text-amber-200">
-        <CheckCircle2 className="h-4 w-4 text-amber-400" aria-hidden="true" />
-        {t('taskDetail.awaitingReviewTitle')}
-      </div>
-      <div className="flex flex-col gap-1">
-        <label htmlFor="foreman-review-note" className="text-xs text-amber-100/80">
-          {t('taskDetail.reviewFeedbackLabel')}
-        </label>
-        <textarea
-          id="foreman-review-note"
-          rows={2}
-          value={reviewMessage}
-          onChange={(e) => setReviewMessage(e.target.value)}
-          placeholder={t('taskDetail.reviewFeedbackPlaceholder')}
-          className="rounded-lg border border-amber-700/60 bg-stone-950 px-3 py-1.5 text-sm text-stone-100"
-        />
-      </div>
-      <div className="flex flex-wrap justify-end gap-2">
-        <button
-          type="button"
-          onClick={() => void handleDecision('request_changes')}
-          className="rounded-lg border border-amber-600/70 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-900/40"
-        >
-          {t('taskDetail.requestChangesBtn')}
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleDecision('approve')}
-          className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-stone-950 hover:bg-emerald-500"
-        >
-          {t('taskDetail.approveBtn')}
-        </button>
-      </div>
-    </section>
   );
 }
 
@@ -588,9 +521,16 @@ function TaskInspectorEditForm() {
 export function TaskInspectorModal() {
   const { t } = useTranslation();
   const {
-    state: { selectedTask },
-    actions: { closeTask },
+    state: { selectedTask, inspectorTab },
+    actions: { closeTask, setInspectorTab },
   } = useWorkshop();
+  const hasReviewTab = Boolean(
+    selectedTask &&
+    ((selectedTask.reviewRounds?.length ?? 0) > 0 ||
+      (selectedTask.reviewChecklist?.length ?? 0) > 0 ||
+      selectedTask.status === 'awaiting_review'),
+  );
+  const activeTab: InspectorTab = hasReviewTab ? inspectorTab : 'details';
 
   return (
     <WideModalDialog
@@ -608,11 +548,45 @@ export function TaskInspectorModal() {
             <TaskInspectorArchivedBanner />
             <TaskInspectorRoutingBanner />
             <TaskInspectorStatusBar />
-            <TaskInspectorReviewGate />
-            <TaskOutcomeCallouts task={selectedTask} />
-            <TaskInspectorEditForm />
-            <TaskSubtasksSection task={selectedTask} />
-            <TaskActivitySection task={selectedTask} />
+            {hasReviewTab ? (
+              <div
+                role="tablist"
+                aria-label={t('review.tabsAria')}
+                className="inline-flex rounded-lg border border-stone-700 bg-stone-950 p-0.5 text-xs"
+              >
+                {(
+                  [
+                    { id: 'details', label: t('review.detailsTab') },
+                    { id: 'review', label: t('review.tab') },
+                  ] as { id: InspectorTab; label: string }[]
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === tab.id}
+                    onClick={() => setInspectorTab(tab.id)}
+                    className={`rounded-md px-3 py-1.5 font-medium transition focus-visible:outline-2 focus-visible:outline-amber-400 ${
+                      activeTab === tab.id
+                        ? 'bg-amber-600 font-semibold text-stone-950'
+                        : 'text-stone-300 hover:text-white'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            {activeTab === 'review' ? (
+              <ReviewDeliverablesTab task={selectedTask} />
+            ) : (
+              <>
+                <TaskOutcomeCallouts task={selectedTask} />
+                <TaskInspectorEditForm />
+                <TaskSubtasksSection task={selectedTask} />
+                <TaskActivitySection task={selectedTask} />
+              </>
+            )}
           </div>
         </TaskInspectorContext>
       ) : null}

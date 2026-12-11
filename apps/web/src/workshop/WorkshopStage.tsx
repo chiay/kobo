@@ -66,9 +66,13 @@ export function WorkshopStage({
             {t('stage.heading')}
           </h2>
           {projection.reviewLanternLit && (
-            <span className="rounded-full border border-amber-500/70 bg-amber-950/80 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+            <button
+              type="button"
+              onClick={() => onSelectStation('review_counter')}
+              className="rounded-full border border-amber-500/70 bg-amber-950/80 px-2 py-0.5 text-[11px] font-medium text-amber-300 transition hover:bg-amber-900/80 focus-visible:outline-2 focus-visible:outline-amber-400"
+            >
               {t('stage.reviewLanternLit', { count: projection.stations.review_counter.count })}
-            </span>
+            </button>
           )}
         </div>
 

@@ -267,7 +267,10 @@ export function useWorkshopStream({
               });
             }
           }
-          if (envelope.type === 'task.completed' && incomingTask.assigneeId) {
+          if (
+            (envelope.type === 'task.completed' || envelope.type === 'task.auto_approved') &&
+            incomingTask.assigneeId
+          ) {
             const handle = incomingTask.assigneeId;
             setCelebrations((prev) => [
               ...prev.filter((c) => c.expiresAtMs > Date.now()).slice(-10),
@@ -302,6 +305,8 @@ export function useWorkshopStream({
           envelope.type === 'task.budget_exceeded' ||
           envelope.type === 'task.status_posted' ||
           envelope.type === 'task.completed' ||
+          envelope.type === 'task.auto_approved' ||
+          envelope.type === 'task.changes_requested' ||
           envelope.type === 'task.failed'
         ) {
           onTelemetryEventRef.current?.();

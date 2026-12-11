@@ -22,6 +22,7 @@ import {
   WorkshopContext,
   type ClearShelfNotice,
   type DescriptionRenderMode,
+  type InspectorTab,
   type TasksPageView,
   type WorkshopActions,
   type WorkshopModalId,
@@ -76,6 +77,8 @@ export function WorkshopProvider({
   const [isClearingShelf, setIsClearingShelf] = useState(false);
   const [clearShelfNotice, setClearShelfNotice] = useState<ClearShelfNotice | null>(null);
   const [telemetry, setTelemetry] = useState<ProjectTelemetrySummary | null>(null);
+  const [reviewQueueOpen, setReviewQueueOpen] = useState(false);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('details');
   const activeModalRef = useRef<WorkshopModalId | null>(null);
   const telemetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [isBootRetrying, setIsBootRetrying] = useState(false);
@@ -384,6 +387,11 @@ export function WorkshopProvider({
     [tasks, artisans, bubbles, celebrations, failures, errands],
   );
 
+  const awaitingReviewCount = useMemo(
+    () => tasks.filter((task) => task.status === 'awaiting_review' && !task.archivedAt).length,
+    [tasks],
+  );
+
   const canClearShelf = useMemo(
     () =>
       Boolean(transport.archiveCompleted) &&
@@ -392,8 +400,9 @@ export function WorkshopProvider({
   );
 
   const openTask = useCallback(
-    async (taskId: string) => {
+    async (taskId: string, tab: InspectorTab = 'details') => {
       try {
+        setInspectorTab(tab);
         setSelectedTask(await transport.getTask(taskId));
       } catch (err) {
         setErrorMessage(err instanceof Error ? err.message : t('errors.loadTaskDetail'));
@@ -457,11 +466,8 @@ export function WorkshopProvider({
       },
       selectStation: (station: WorkshopStation) => {
         if (station === 'review_counter') {
-          const reviewTask = tasks.find((item) => item.status === 'awaiting_review');
-          if (reviewTask) {
-            void openTask(reviewTask.id);
-            return;
-          }
+          setReviewQueueOpen(true);
+          return;
         }
         setStatusFilter(STATION_STATUS_FILTER[station]);
         setViewMode((prev) => (prev === 'stage' ? 'split' : prev));
@@ -488,6 +494,19 @@ export function WorkshopProvider({
           return false;
         }
       },
+      updateProject: async (projectId, input) => {
+        if (!transport.updateProject) return;
+        const updated = await transport.updateProject(projectId, input);
+        setProjects((prev) => prev.map((proj) => (proj.id === updated.id ? updated : proj)));
+      },
+      openReviewQueue: () => setReviewQueueOpen(true),
+      closeReviewQueue: () => setReviewQueueOpen(false),
+      fetchPendingReviews: async () => {
+        const projectId = activeProjectIdRef.current;
+        if (!projectId || !transport.listPendingReviews) return null;
+        return transport.listPendingReviews(projectId);
+      },
+      setInspectorTab,
       createTask: async (input) => {
         try {
           const created = await transport.createTask({
@@ -506,7 +525,10 @@ export function WorkshopProvider({
         }
       },
       openTask,
-      closeTask: () => setSelectedTask(null),
+      closeTask: () => {
+        setSelectedTask(null);
+        setInspectorTab('details');
+      },
       updateTask: async (taskId, input) => {
         try {
           const updated = await transport.updateTask(taskId, input);
@@ -718,6 +740,9 @@ export function WorkshopProvider({
         isClearingShelf,
         clearShelfNotice,
         telemetry,
+        reviewQueueOpen,
+        awaitingReviewCount,
+        inspectorTab,
       },
       actions,
       meta: {
@@ -729,6 +754,7 @@ export function WorkshopProvider({
           canArchiveTask: Boolean(transport.archiveTask),
           canUnarchiveTask: Boolean(transport.unarchiveTask),
           canClearShelf: Boolean(transport.archiveCompleted),
+          canUpdateProject: Boolean(transport.updateProject),
         },
       },
     }),
@@ -756,6 +782,9 @@ export function WorkshopProvider({
       isClearingShelf,
       clearShelfNotice,
       telemetry,
+      reviewQueueOpen,
+      awaitingReviewCount,
+      inspectorTab,
       actions,
       transport,
     ],

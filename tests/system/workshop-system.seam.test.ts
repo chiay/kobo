@@ -24,6 +24,7 @@ import { AppModule, CLOCK_TOKEN, type Clock } from '../../apps/api/src/app.modul
 import { configureUnifiedHosting } from '../../apps/api/src/unified-hosting';
 import { WorkshopSchedulerService } from '../../apps/api/src/tasks/workshop-scheduler.service';
 import { ArtisansService } from '../../apps/api/src/artisans/artisans.service';
+import { TasksService } from '../../apps/api/src/tasks/tasks.service';
 
 dotenv.config();
 
@@ -71,6 +72,10 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       .compile();
 
     app = moduleRef.createNestApplication();
+    // Mirror main.ts JSON body limit (deliverable content caps).
+    (app as unknown as { useBodyParser: (t: string, o: object) => void }).useBodyParser('json', {
+      limit: '4mb',
+    });
     app.setGlobalPrefix('api');
     await app.init();
     await app.listen(0, '127.0.0.1');
@@ -1370,11 +1375,11 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
   });
 
   describe('Slice 04: Full MCP Parity, Unblocked Tasks, Annotations & Origin Hardening', () => {
-    it('exposes all 18 tools with annotations, kobo://meta version, and slug-scoped project resources', async () => {
+    it('exposes all 19 tools with annotations, kobo://meta version, and slug-scoped project resources', async () => {
       const toolsResult = await mcpClient.listTools();
       const toolMap = new Map(toolsResult.tools.map((t) => [t.name, t]));
 
-      expect(toolsResult.tools).toHaveLength(18);
+      expect(toolsResult.tools).toHaveLength(19);
       expect([...toolMap.keys()].sort()).toEqual([
         'assign_task',
         'cancel_task',
@@ -1384,6 +1389,7 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
         'create_project',
         'create_task',
         'fail_task',
+        'get_review_feedback',
         'get_task',
         'heartbeat_artisan',
         'list_tasks',
@@ -1486,6 +1492,7 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       expect(resourceUris).toContain('kobo://meta');
       expect(resourceUris).toContain('kobo://projects/slug-resource-proj/tasks/ready');
       expect(resourceUris).toContain('kobo://projects/slug-resource-proj/tasks');
+      expect(resourceUris).toContain('kobo://projects/slug-resource-proj/reviews/pending');
     });
 
     it('returns unblockedTasks from complete_task and resolve_review and supports fail_task, release_task, heartbeat_artisan, assign_task, cancel_task, requeue_task', async () => {
@@ -1837,7 +1844,7 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       await loopbackClient.connect(loopbackTransport);
       try {
         const listed = await loopbackClient.listTools();
-        expect(listed.tools).toHaveLength(18);
+        expect(listed.tools).toHaveLength(19);
       } finally {
         await loopbackClient.close();
       }
@@ -1848,7 +1855,7 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       await noOriginClient.connect(noOriginTransport);
       try {
         const listed = await noOriginClient.listTools();
-        expect(listed.tools).toHaveLength(18);
+        expect(listed.tools).toHaveLength(19);
       } finally {
         await noOriginClient.close();
       }
@@ -3299,6 +3306,794 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       expect((await getArtisan('prune-race-smith')).activeTaskIds).toEqual([taskB.id]);
       const reserveCAfter = await artisans.tryReserveTaskSlot('prune-race-smith', taskC.id);
       expect(reserveCAfter.reserved).toBe(true);
+    });
+  });
+  describe('Structured Review Loop', () => {
+    async function makeProject(slug: string, reviewPolicy?: Record<string, unknown>) {
+      const res = await axios.post(`${apiUrl}/projects`, {
+        slug,
+        name: slug,
+        ...(reviewPolicy ? { reviewPolicy } : {}),
+      });
+      return res.data;
+    }
+    async function makeArtisan(handle: string, capabilities: string[], maxConcurrentTasks = 1) {
+      const res = await axios.post(`${apiUrl}/artisans/register`, {
+        handle,
+        name: handle,
+        capabilities,
+        maxConcurrentTasks,
+      });
+      return res.data;
+    }
+    async function makeTask(projectId: string, body: Record<string, unknown>) {
+      const res = await axios.post(`${apiUrl}/tasks`, { projectId, ...body });
+      return res.data;
+    }
+    async function claim(taskId: string, artisanId: string) {
+      const res = await axios.post(`${apiUrl}/tasks/${taskId}/claim`, { artisanId });
+      return res.data;
+    }
+    async function complete(taskId: string, body: Record<string, unknown> = {}) {
+      const res = await axios.post(`${apiUrl}/tasks/${taskId}/complete`, {
+        result: { summary: 'Done' },
+        ...body,
+      });
+      return res.data;
+    }
+
+    it('1: structured deliverables, round versioning, ready+preferred at cap, feedback', async () => {
+      const project = await makeProject('review-loop-1');
+      expect(project.reviewPolicy).toMatchObject({
+        defaultRequireReview: false,
+        autoApproveMaxPriority: null,
+        requireAllChecklistItems: false,
+      });
+      await makeArtisan('rev-smith', ['ts'], 1);
+      const task = await makeTask(project.id, {
+        title: 'Reviewed feature',
+        requireReview: true,
+        reviewChecklist: [
+          { id: 'tests-pass', label: 'Tests pass', required: true },
+          { label: 'Docs updated', required: false },
+        ],
+      });
+      expect(task.reviewChecklist).toHaveLength(2);
+      expect(task.reviewChecklist[1].id).toBeTruthy();
+      expect(task.reviewChecklist[1].checkedBy).toBeNull();
+      expect(task.revisionCount).toBe(0);
+      expect(task.preferredAssigneeId).toBeNull();
+      await claim(task.id, 'rev-smith');
+
+      const submitted = parseToolJson<{
+        status: string;
+        reviewRounds: Array<{
+          round: number;
+          status: string;
+          submittedBy: string;
+          deliverables: Array<{ id: string; kind: string; metadata?: Record<string, unknown> }>;
+        }>;
+        reviewChecklist: Array<{ id: string; checked: boolean; checkedBy: string | null }>;
+      }>(
+        (await mcpClient.callTool({
+          name: 'complete_task',
+          arguments: {
+            taskId: task.id,
+            summary: 'Implemented feature',
+            actorId: 'rev-smith',
+            checkedChecklistIds: ['tests-pass'],
+            deliverables: [
+              {
+                kind: 'diff',
+                label: 'Patch',
+                content: '+added line',
+                metadata: { ['__proto__']: { polluted: true }, safe: 1 },
+              },
+              { kind: 'pr', label: 'Pull request', uri: 'https://example.com/pr/1' },
+            ],
+          },
+        })) as never,
+      );
+      expect(submitted.status).toBe('awaiting_review');
+      expect(submitted.reviewRounds).toHaveLength(1);
+      expect(submitted.reviewRounds[0].round).toBe(1);
+      expect(submitted.reviewRounds[0].status).toBe('pending');
+      expect(submitted.reviewRounds[0].submittedBy).toBe('rev-smith');
+      const deliverables = submitted.reviewRounds[0].deliverables;
+      expect(deliverables.map((d) => d.kind)).toEqual(['diff', 'pr']);
+      expect(deliverables[0].id).toBeTruthy();
+      expect(deliverables[1].id).toBeTruthy();
+      expect(deliverables[0].id).not.toBe(deliverables[1].id);
+      // Prototype-pollution keys are stripped from stored metadata.
+      expect(deliverables[0].metadata).toEqual({ safe: 1 });
+      expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+      const testsItem = submitted.reviewChecklist.find((i) => i.id === 'tests-pass');
+      expect(testsItem?.checked).toBe(true);
+      expect(testsItem?.checkedBy).toBe('rev-smith');
+
+      // Pending reviews endpoint + MCP resource.
+      const pending = await axios.get(`${apiUrl}/projects/${project.id}/reviews/pending`);
+      expect(pending.data).toHaveLength(1);
+      expect(pending.data[0].task.id).toBe(task.id);
+      expect(pending.data[0].task.revisionCount).toBe(0);
+      expect(pending.data[0].deliverableCount).toBe(2);
+      expect(pending.data[0].latestRound.round).toBe(1);
+      expect(pending.data[0].waitingSince).toBeTruthy();
+      const pendingResource = await mcpClient.readResource({
+        uri: 'kobo://projects/review-loop-1/reviews/pending',
+      });
+      expect(pendingResource.contents[0]?.text).toContain(task.id);
+
+      // Submitter fills its single slot, so request_changes cannot
+      // re-reserve (H1) and the Task returns to ready with affinity.
+      const filler = await makeTask(project.id, { title: 'Filler' });
+      await claim(filler.id, 'rev-smith');
+
+      const resolved = parseToolJson<{
+        status: string;
+        assigneeId: string | null;
+        revisionCount: number;
+        preferredAssigneeId: string | null;
+        reviewRounds: Array<{
+          status: string;
+          comments: Array<{ id: string; artifactId?: string; body: string }>;
+        }>;
+      }>(
+        (await mcpClient.callTool({
+          name: 'resolve_review',
+          arguments: {
+            taskId: task.id,
+            decision: 'request_changes',
+            message: 'Please fix the diff',
+            comments: [{ artifactId: deliverables[0].id, body: 'This hunk is wrong' }],
+          },
+        })) as never,
+      );
+      expect(resolved.status).toBe('ready');
+      expect(resolved.assigneeId).toBeNull();
+      expect(resolved.revisionCount).toBe(1);
+      expect(resolved.preferredAssigneeId).toBe('rev-smith');
+      expect(resolved.reviewRounds[0].status).toBe('changes_requested');
+      expect(resolved.reviewRounds[0].comments[0].artifactId).toBe(deliverables[0].id);
+      expect(resolved.reviewRounds[0].comments[0].id).toBeTruthy();
+
+      const feedback = parseToolJson<{
+        status: string;
+        revisionCount: number;
+        latestRound: { comments: Array<{ body: string }>; decisionMessage: string } | null;
+        uncheckedChecklistItems: Array<{ label: string }>;
+      }>(
+        (await mcpClient.callTool({
+          name: 'get_review_feedback',
+          arguments: { taskId: task.id },
+        })) as never,
+      );
+      expect(feedback.status).toBe('ready');
+      expect(feedback.revisionCount).toBe(1);
+      expect(feedback.latestRound?.decisionMessage).toBe('Please fix the diff');
+      expect(feedback.latestRound?.comments[0].body).toBe('This hunk is wrong');
+      expect(feedback.uncheckedChecklistItems.map((i) => i.label)).toEqual(['Docs updated']);
+
+      // Non-http(s) deliverable URIs are rejected.
+      const badTask = await makeTask(project.id, { title: 'Bad URI task' });
+      await makeArtisan('uri-smith', ['ts'], 1);
+      await claim(badTask.id, 'uri-smith');
+      await expect(
+        axios.post(`${apiUrl}/tasks/${badTask.id}/complete`, {
+          result: { summary: 'x' },
+          deliverables: [{ kind: 'url', label: 'evil', uri: 'javascript:alert(1)' }],
+        }),
+      ).rejects.toMatchObject({ response: { status: 400 } });
+    });
+
+    it('1b: request_changes re-reserves the slot when the submitter is under cap', async () => {
+      const project = await makeProject('review-loop-reserve');
+      await makeArtisan('resume-smith', ['ts'], 1);
+      const task = await makeTask(project.id, { title: 'Resume me', requireReview: true });
+      await claim(task.id, 'resume-smith');
+      const submitted = await complete(task.id);
+      expect(submitted.status).toBe('awaiting_review');
+      const resolved = await axios.post(`${apiUrl}/tasks/${task.id}/resolve-review`, {
+        decision: 'request_changes',
+        message: 'One more pass',
+      });
+      expect(resolved.data.status).toBe('in_progress');
+      expect(resolved.data.assigneeId).toBe('resume-smith');
+      expect(resolved.data.leaseExpiresAt).toBeTruthy();
+      expect(resolved.data.revisionCount).toBe(1);
+      // Already back with the submitter; affinity is cleared.
+      expect(resolved.data.preferredAssigneeId).toBeNull();
+      expect(resolved.data.reviewRounds[0].status).toBe('changes_requested');
+    });
+
+    it('2: revision affinity wins claim-next scoring; others can still claim', async () => {
+      const project = await makeProject('review-loop-affinity');
+      await makeArtisan('pref-smith', ['ts'], 2);
+      await makeArtisan('alt-smith', ['ts'], 1);
+      const revisedA = await makeTask(project.id, {
+        title: 'Revised A',
+        priority: 1,
+        requireReview: true,
+      });
+      const revisedB = await makeTask(project.id, {
+        title: 'Revised B',
+        priority: 1,
+        requireReview: true,
+      });
+      await claim(revisedA.id, 'pref-smith');
+      await claim(revisedB.id, 'pref-smith');
+      await complete(revisedA.id);
+      await complete(revisedB.id);
+      // Fill pref-smith to cap so both revisions return to ready+preferred.
+      const filler1 = await makeTask(project.id, { title: 'Filler 1', priority: 0 });
+      const filler2 = await makeTask(project.id, { title: 'Filler 2', priority: 0 });
+      await claim(filler1.id, 'pref-smith');
+      await claim(filler2.id, 'pref-smith');
+      for (const revised of [revisedA, revisedB]) {
+        const res = await axios.post(`${apiUrl}/tasks/${revised.id}/resolve-review`, {
+          decision: 'request_changes',
+          message: 'Revise',
+        });
+        expect(res.data.status).toBe('ready');
+        expect(res.data.preferredAssigneeId).toBe('pref-smith');
+      }
+      // Competing task would outscore a plain revision for pref-smith
+      // (preferred-capability bonus) without the +80 affinity bonus.
+      await makeTask(project.id, {
+        title: 'Competing preferred-capability task',
+        priority: 1,
+        preferredCapabilities: ['ts'],
+      });
+
+      // Preferred artisan is at cap: another artisan can still claim B.
+      const altClaim = await claim(revisedB.id, 'alt-smith');
+      expect(altClaim.status).toBe('in_progress');
+      expect(altClaim.assigneeId).toBe('alt-smith');
+      expect(altClaim.preferredAssigneeId).toBeNull();
+
+      // Free one slot; pref-smith claim-next picks its own revision A
+      // over the competing task thanks to affinity scoring.
+      await axios.post(`${apiUrl}/tasks/${filler1.id}/release`, { actorId: 'pref-smith' });
+      const next = await axios.post(`${apiUrl}/tasks/claim-next`, {
+        projectId: project.id,
+        artisanId: 'pref-smith',
+      });
+      expect(next.data.task.id).toBe(revisedA.id);
+      expect(next.data.task.preferredAssigneeId).toBeNull();
+    });
+
+    it('3: checklist gating blocks approval without mutating state', async () => {
+      const project = await makeProject('review-loop-gate', {
+        requireAllChecklistItems: true,
+      });
+      expect(project.reviewPolicy.requireAllChecklistItems).toBe(true);
+      await makeArtisan('gate-smith', ['ts'], 1);
+      const task = await makeTask(project.id, {
+        title: 'Gated task',
+        requireReview: true,
+        reviewChecklist: [{ id: 'gate-item', label: 'Gate item', required: true }],
+      });
+      const dependent = await makeTask(project.id, {
+        title: 'Dependent task',
+        blockedBy: [task.id],
+      });
+      expect(dependent.status).toBe('pending');
+      await claim(task.id, 'gate-smith');
+      await complete(task.id);
+
+      let gateError: unknown;
+      try {
+        await axios.post(`${apiUrl}/tasks/${task.id}/resolve-review`, {
+          decision: 'approve',
+          checklistUpdates: [{ id: 'gate-item', checked: false }],
+        });
+      } catch (err) {
+        gateError = err;
+      }
+      expect(gateError).toMatchObject({ response: { status: 400 } });
+      expect(
+        JSON.stringify((gateError as { response: { data: unknown } }).response.data),
+      ).toContain('CHECKLIST_INCOMPLETE');
+
+      // No state mutated by the rejected approval.
+      const afterReject = await axios.get(`${apiUrl}/tasks/${task.id}`);
+      expect(afterReject.data.status).toBe('awaiting_review');
+      expect(afterReject.data.reviewRounds[0].status).toBe('pending');
+      expect(afterReject.data.reviewChecklist[0].checked).toBe(false);
+      expect(afterReject.data.revisionCount).toBe(0);
+
+      const approved = await axios.post(`${apiUrl}/tasks/${task.id}/resolve-review`, {
+        decision: 'approve',
+        message: 'Ship it',
+        checklistUpdates: [{ id: 'gate-item', checked: true }],
+      });
+      expect(approved.data.status).toBe('completed');
+      expect(approved.data.reviewChecklist[0].checked).toBe(true);
+      expect(approved.data.reviewChecklist[0].checkedBy).toBe('foreman');
+      expect(approved.data.reviewRounds[0].status).toBe('approved');
+      expect((approved.data.unblockedTasks as Array<{ id: string }>).map((t) => t.id)).toContain(
+        dependent.id,
+      );
+      const dependentAfter = await axios.get(`${apiUrl}/tasks/${dependent.id}`);
+      expect(dependentAfter.data.status).toBe('ready');
+    });
+
+    it('4: project review policies auto-approve, tag override, request_review unconditional', async () => {
+      const project = await makeProject('review-loop-policy', {
+        defaultRequireReview: true,
+        autoApproveMaxPriority: 0,
+        requireReviewTags: ['needs-review'],
+      });
+      await makeArtisan('policy-smith', ['ts'], 10);
+
+      // Capture SSE to prove task.auto_approved is emitted for the bypass.
+      const controller = new AbortController();
+      const envelopes: Array<{ type?: string; payload?: { task?: { id?: string } } }> = [];
+      const sseRes = await fetch(`${apiUrl}/events`, {
+        headers: { Accept: 'text/event-stream' },
+        signal: controller.signal,
+      });
+      const reader = sseRes.body!.getReader();
+      const decoder = new TextDecoder();
+      const readLoop = (async () => {
+        let buffer = '';
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n');
+            buffer = lines.pop() ?? '';
+            for (const line of lines) {
+              if (line.startsWith('data:')) {
+                const raw = line.slice(5).trim();
+                if (!raw) continue;
+                try {
+                  envelopes.push(JSON.parse(raw));
+                } catch {
+                  // ignore
+                }
+              }
+            }
+          }
+        } catch {
+          // aborted on cleanup
+        }
+      })();
+      await new Promise((r) => setTimeout(r, 100));
+
+      try {
+        // Low priority auto-approves despite defaultRequireReview.
+        const low = await makeTask(project.id, { title: 'Low task', priority: 0 });
+        await claim(low.id, 'policy-smith');
+        const lowDone = await complete(low.id);
+        expect(lowDone.status).toBe('completed');
+        expect(lowDone.reviewRounds).toHaveLength(0);
+        const lowDetail = await axios.get(`${apiUrl}/tasks/${low.id}`);
+        expect(
+          lowDetail.data.activities.some(
+            (a: { kind: string; actorType: string; actorId: string }) =>
+              a.kind === 'review_resolved' && a.actorType === 'system' && a.actorId === 'policy',
+          ),
+        ).toBe(true);
+
+        // requireReviewTags overrides auto-approve (case-insensitive).
+        const tagged = await makeTask(project.id, {
+          title: 'Tagged low task',
+          priority: 0,
+          tags: ['Needs-Review'],
+        });
+        await claim(tagged.id, 'policy-smith');
+        const taggedDone = await complete(tagged.id);
+        expect(taggedDone.status).toBe('awaiting_review');
+        expect(taggedDone.reviewRounds[0].status).toBe('pending');
+
+        clock.advanceMs(1000);
+        // Medium priority falls through to defaultRequireReview.
+        const medium = await makeTask(project.id, { title: 'Medium task', priority: 1 });
+        await claim(medium.id, 'policy-smith');
+        const mediumDone = await complete(medium.id);
+        expect(mediumDone.status).toBe('awaiting_review');
+
+        // Task-level requireReview is never an auto-approve bypass.
+        const forced = await makeTask(project.id, {
+          title: 'Forced review low task',
+          priority: 0,
+          requireReview: true,
+        });
+        await claim(forced.id, 'policy-smith');
+        const forcedDone = await complete(forced.id);
+        expect(forcedDone.status).toBe('awaiting_review');
+
+        // Pending queue is oldest-first.
+        const pending = await axios.get(`${apiUrl}/projects/${project.id}/reviews/pending`);
+        const pendingIds = (pending.data as Array<{ task: { id: string } }>).map(
+          (item) => item.task.id,
+        );
+        expect(pendingIds.indexOf(tagged.id)).toBeLessThan(pendingIds.indexOf(medium.id));
+        expect(pendingIds).toContain(forced.id);
+        expect(pendingIds).not.toContain(low.id);
+
+        await new Promise((r) => setTimeout(r, 200));
+        expect(
+          envelopes.some((e) => e.type === 'task.auto_approved' && e.payload?.task?.id === low.id),
+        ).toBe(true);
+        expect(
+          envelopes.some(
+            (e) => e.type === 'task.auto_approved' && e.payload?.task?.id === forced.id,
+          ),
+        ).toBe(false);
+      } finally {
+        controller.abort();
+        await readLoop;
+      }
+
+      // autoApproveTags bypass + request_review stays unconditional.
+      const tagProject = await makeProject('review-loop-auto-tag', {
+        defaultRequireReview: true,
+        autoApproveTags: ['trivial'],
+      });
+      const trivial = await makeTask(tagProject.id, {
+        title: 'Trivial urgent task',
+        priority: 3,
+        tags: ['trivial'],
+      });
+      await claim(trivial.id, 'policy-smith');
+      const trivialDone = await complete(trivial.id);
+      expect(trivialDone.status).toBe('completed');
+
+      const asked = await makeTask(tagProject.id, {
+        title: 'Trivial but asks review',
+        priority: 3,
+        tags: ['trivial'],
+      });
+      await claim(asked.id, 'policy-smith');
+      const askedRes = await axios.post(`${apiUrl}/tasks/${asked.id}/request-review`, {
+        message: 'Please look anyway',
+        deliverables: [{ kind: 'markdown', label: 'Report', content: '# Report' }],
+      });
+      expect(askedRes.data.status).toBe('awaiting_review');
+      expect(askedRes.data.reviewRounds[0].deliverables[0].kind).toBe('markdown');
+      expect(askedRes.data.reviewRounds[0].summary).toBe('Please look anyway');
+    });
+    it('H1: Artisan PATCH cannot loosen review controls; checklist starts unchecked and freezes', async () => {
+      const project = await makeProject('review-fix-h1', {
+        defaultRequireReview: true,
+        autoApproveTags: ['trivial'],
+        requireReviewTags: ['security'],
+      });
+      await makeArtisan('h1-rev-smith', ['ts'], 2);
+      const asArtisan = { headers: { 'X-Kobo-Artisan-Handle': 'h1-rev-smith' } };
+      // Artisan cannot create a Task carrying an auto-approve tag.
+      await expect(
+        axios.post(
+          `${apiUrl}/tasks`,
+          { projectId: project.id, title: 'Sneaky', tags: ['trivial'] },
+          asArtisan,
+        ),
+      ).rejects.toMatchObject({ response: { status: 403 } });
+
+      const task = await makeTask(project.id, {
+        title: 'Guarded',
+        priority: 2,
+        requireReview: true,
+        requiredCapabilities: ['ts'],
+        tags: ['security'],
+        reviewChecklist: [{ id: 'gate-1', label: 'Gate', required: true, checked: true }],
+      });
+      // Created pre-checked is forced unchecked server-side.
+      expect(task.reviewChecklist[0].checked).toBe(false);
+      expect(task.reviewChecklist[0].checkedBy).toBeNull();
+      await claim(task.id, 'h1-rev-smith');
+
+      for (const patch of [
+        { tags: ['security', 'trivial'] },
+        { tags: [] },
+        { requireReview: false },
+        { priority: 0 },
+        { budgetUsd: 100 },
+        { routingMode: 'prefer_match' },
+        { requiredCapabilities: [] },
+      ]) {
+        await expect(
+          axios.patch(`${apiUrl}/tasks/${task.id}`, patch, asArtisan),
+        ).rejects.toMatchObject({ response: { status: 403 } });
+      }
+      // Checklist structure frozen in_progress, even for the Foreman.
+      await expect(
+        axios.patch(`${apiUrl}/tasks/${task.id}`, { reviewChecklist: [] }),
+      ).rejects.toMatchObject({ response: { status: 409 } });
+      // Tightening / neutral Artisan edits still work.
+      const raised = await axios.patch(
+        `${apiUrl}/tasks/${task.id}`,
+        { priority: 3, title: 'Guarded (renamed)' },
+        asArtisan,
+      );
+      expect(raised.data.priority).toBe(3);
+      expect(raised.data.title).toBe('Guarded (renamed)');
+      expect(raised.data.requireReview).toBe(true);
+      expect(raised.data.reviewChecklist).toHaveLength(1);
+    });
+
+    it('H2: only the assignee (or Foreman override) can submit; ghosts rejected', async () => {
+      const project = await makeProject('review-fix-h2');
+      await makeArtisan('h2-owner', ['ts'], 2);
+      await makeArtisan('h2-other', ['ts'], 2);
+      const task = await makeTask(project.id, { title: 'Owned', requireReview: true });
+      await claim(task.id, 'h2-owner');
+      const asOther = { headers: { 'X-Kobo-Artisan-Handle': 'h2-other' } };
+      await expect(
+        axios.post(`${apiUrl}/tasks/${task.id}/complete`, { result: { summary: 'x' } }, asOther),
+      ).rejects.toMatchObject({ response: { status: 403 } });
+      await expect(
+        axios.post(
+          `${apiUrl}/tasks/${task.id}/status`,
+          { message: 'x', usage: { model: 'm', inputTokens: 1, outputTokens: 1 } },
+          asOther,
+        ),
+      ).rejects.toMatchObject({ response: { status: 403 } });
+      await expect(
+        axios.post(
+          `${apiUrl}/tasks/${task.id}/status`,
+          { message: 'x', actorType: 'foreman' },
+          asOther,
+        ),
+      ).rejects.toMatchObject({ response: { status: 403 } });
+      await expect(
+        axios.post(
+          `${apiUrl}/tasks/${task.id}/complete`,
+          { result: { summary: 'x' } },
+          { headers: { 'X-Kobo-Artisan-Handle': 'h2-ghost' } },
+        ),
+      ).rejects.toMatchObject({ response: { status: 409 } });
+
+      const submitted = await axios.post(
+        `${apiUrl}/tasks/${task.id}/complete`,
+        { result: { summary: 'mine' } },
+        { headers: { 'X-Kobo-Artisan-Handle': 'h2-owner' } },
+      );
+      expect(submitted.data.status).toBe('awaiting_review');
+      expect(submitted.data.reviewRounds[0].submittedBy).toBe('h2-owner');
+
+      // Legacy in_progress with no assignee: ghost body actor rejected,
+      // registered submitter accepted and attributed.
+      const legacy = await makeTask(project.id, { title: 'Legacy', requireReview: true });
+      await claim(legacy.id, 'h2-owner');
+      const db = app.get<Connection>(getConnectionToken()).db!;
+      await db
+        .collection('tasks')
+        .updateOne({ _id: new Types.ObjectId(legacy.id) }, { $set: { assigneeId: null } });
+      await expect(
+        axios.post(`${apiUrl}/tasks/${legacy.id}/complete`, {
+          result: { summary: 'x' },
+          actorId: 'h2-ghost',
+        }),
+      ).rejects.toMatchObject({ response: { status: 409 } });
+      const legacyDone = await axios.post(`${apiUrl}/tasks/${legacy.id}/complete`, {
+        result: { summary: 'x' },
+        actorId: 'h2-owner',
+      });
+      expect(legacyDone.data.reviewRounds[0].submittedBy).toBe('h2-owner');
+    });
+
+    it('M1/M3: stale snapshot cannot overwrite a newer round; double resolve keeps winner slot', async () => {
+      const project = await makeProject('review-fix-m1');
+      await makeArtisan('m1-rev-smith', ['ts'], 1);
+      const task = await makeTask(project.id, { title: 'ABA', requireReview: true });
+      await claim(task.id, 'm1-rev-smith');
+      await complete(task.id);
+      const service = app.get(TasksService) as unknown as {
+        findTaskOrThrow: (id: string) => Promise<unknown>;
+        atomicTransition: (...args: unknown[]) => Promise<unknown>;
+      };
+      const staleDoc = await service.findTaskOrThrow(task.id);
+      const resolved = await axios.post(`${apiUrl}/tasks/${task.id}/resolve-review`, {
+        decision: 'request_changes',
+        message: 'revise',
+      });
+      expect(resolved.data.status).toBe('in_progress');
+      await complete(task.id);
+      const detail = await axios.get(`${apiUrl}/tasks/${task.id}`);
+      expect(detail.data.reviewRounds).toHaveLength(2);
+      expect(detail.data.revisionCount).toBe(1);
+      // Stale round-1 snapshot transition must conflict, not overwrite.
+      await expect(
+        service.atomicTransition(
+          staleDoc,
+          'awaiting_review',
+          { status: 'completed', reviewRounds: [], revisionCount: 0 },
+          undefined,
+          null,
+          'resolve-approve',
+        ),
+      ).rejects.toMatchObject({ status: 409 });
+      const after = await axios.get(`${apiUrl}/tasks/${task.id}`);
+      expect(after.data.reviewRounds).toHaveLength(2);
+      expect(after.data.revisionCount).toBe(1);
+      expect(after.data.status).toBe('awaiting_review');
+
+      // Double request_changes: exactly one winner, slot retained.
+      const results = await Promise.allSettled([
+        axios.post(`${apiUrl}/tasks/${task.id}/resolve-review`, {
+          decision: 'request_changes',
+          message: 'a',
+        }),
+        axios.post(`${apiUrl}/tasks/${task.id}/resolve-review`, {
+          decision: 'request_changes',
+          message: 'b',
+        }),
+      ]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const final = await axios.get(`${apiUrl}/tasks/${task.id}`);
+      expect(final.data.status).toBe('in_progress');
+      expect(final.data.revisionCount).toBe(2);
+      const artisans = await axios.get(`${apiUrl}/artisans`);
+      const smith = artisans.data.find((a: { handle: string }) => a.handle === 'm1-rev-smith');
+      expect(smith.activeTaskIds).toContain(task.id);
+    });
+
+    it('M2: request_changes honours flag, budget, and strict routing on resume', async () => {
+      const project = await makeProject('review-fix-m2');
+      await makeArtisan('m2-rev-smith', ['ts'], 3);
+      // Flag false: ready + no affinity even under cap.
+      const flagged = await makeTask(project.id, { title: 'No reassign', requireReview: true });
+      await claim(flagged.id, 'm2-rev-smith');
+      await complete(flagged.id);
+      const flaggedRes = await axios.post(`${apiUrl}/tasks/${flagged.id}/resolve-review`, {
+        decision: 'request_changes',
+        message: 'someone else',
+        reassignToSameArtisan: false,
+      });
+      expect(flaggedRes.data.status).toBe('ready');
+      expect(flaggedRes.data.assigneeId).toBeNull();
+      expect(flaggedRes.data.preferredAssigneeId).toBeNull();
+
+      // Over budget: ready + affinity instead of in_progress resume.
+      const pricey = await makeTask(project.id, {
+        title: 'Pricey',
+        requireReview: true,
+        budgetUsd: 0.01,
+      });
+      await claim(pricey.id, 'm2-rev-smith');
+      await complete(pricey.id, {
+        usage: { model: 'm', inputTokens: 1, outputTokens: 1, costUsd: 0.02 },
+      });
+      const priceyRes = await axios.post(`${apiUrl}/tasks/${pricey.id}/resolve-review`, {
+        decision: 'request_changes',
+        message: 'too expensive',
+      });
+      expect(priceyRes.data.status).toBe('ready');
+      expect(priceyRes.data.preferredAssigneeId).toBe('m2-rev-smith');
+    });
+
+    it('M8 + gate + idempotency scope + pending pagination + large deliverable', async () => {
+      const project = await makeProject('review-fix-misc', {
+        defaultRequireReview: true,
+        autoApproveMaxPriority: 3,
+        requireAllChecklistItems: true,
+        autoApproveTags: ['trivial'],
+      });
+      // Partial policy PATCH merges instead of resetting omitted fields.
+      const patched = await axios.patch(`${apiUrl}/projects/${project.id}`, {
+        reviewPolicy: { autoApproveTags: ['docs'] },
+      });
+      expect(patched.data.reviewPolicy).toMatchObject({
+        defaultRequireReview: true,
+        autoApproveMaxPriority: 3,
+        requireAllChecklistItems: true,
+        autoApproveTags: ['docs'],
+      });
+
+      await makeArtisan('misc-smith', ['ts'], 5);
+      // Auto-approve cannot skip the checklist gate.
+      const gated = await makeTask(project.id, {
+        title: 'Gated auto',
+        priority: 0,
+        reviewChecklist: [{ id: 'g1', label: 'Gate', required: true }],
+      });
+      await claim(gated.id, 'misc-smith');
+      const gatedDone = await complete(gated.id);
+      expect(gatedDone.status).toBe('awaiting_review');
+
+      // Same idempotency key on status then complete: both record.
+      const idem = await makeTask(project.id, { title: 'Idem scope', priority: 0 });
+      await claim(idem.id, 'misc-smith');
+      await axios.post(`${apiUrl}/tasks/${idem.id}/status`, {
+        message: 'working',
+        actorId: 'misc-smith',
+        usage: {
+          model: 'm',
+          inputTokens: 1,
+          outputTokens: 1,
+          costUsd: 0.01,
+          idempotencyKey: 'shared-key',
+        },
+      });
+      const idemDone = await complete(idem.id, {
+        actorId: 'misc-smith',
+        usage: {
+          model: 'm',
+          inputTokens: 1,
+          outputTokens: 1,
+          costUsd: 0.02,
+          idempotencyKey: 'shared-key',
+        },
+      });
+      expect(idemDone.usageTotals.totalCostUsd).toBeCloseTo(0.03, 6);
+      const idemRetry = await complete(idem.id, {
+        actorId: 'misc-smith',
+        usage: {
+          model: 'm',
+          inputTokens: 1,
+          outputTokens: 1,
+          costUsd: 0.02,
+          idempotencyKey: 'shared-key',
+        },
+      });
+      expect(idemRetry.usageTotals.totalCostUsd).toBeCloseTo(0.03, 6);
+
+      // Pending reviews paginate.
+      for (const title of ['Pending A', 'Pending B']) {
+        const t = await makeTask(project.id, { title, requireReview: true });
+        await claim(t.id, 'misc-smith');
+        await complete(t.id);
+      }
+      const page1 = await axios.get(`${apiUrl}/projects/${project.id}/reviews/pending?limit=2`);
+      expect(page1.data).toHaveLength(2);
+      const page2 = await axios.get(
+        `${apiUrl}/projects/${project.id}/reviews/pending?limit=2&offset=2`,
+      );
+      expect(page2.data.length).toBeGreaterThanOrEqual(1);
+      expect(page2.data[0].task.id).not.toBe(page1.data[0].task.id);
+
+      // Deliverable content above the old 100kb body limit is accepted.
+      const big = await makeTask(project.id, { title: 'Big diff', requireReview: true });
+      await claim(big.id, 'misc-smith');
+      const bigDone = await complete(big.id, {
+        deliverables: [0, 1, 2].map((i) => ({
+          kind: 'diff',
+          label: `big-${i}.diff`,
+          content: `+${'x'.repeat(49_999)}`,
+        })),
+      });
+      expect(bigDone.status).toBe('awaiting_review');
+      expect(bigDone.reviewRounds[0].deliverables).toHaveLength(3);
+      expect(bigDone.reviewRounds[0].deliverables[0].content.length).toBe(50_000);
+    });
+
+    it('M6: authenticated Foreman identity overrides body foremanId; Artisan key cannot resolve', async () => {
+      const project = await makeProject('review-fix-m6');
+      await makeArtisan('m6-rev-smith', ['ts'], 1);
+      const task = await makeTask(project.id, { title: 'Spoof check', requireReview: true });
+      await claim(task.id, 'm6-rev-smith');
+      await complete(task.id);
+      const keyRes = await axios.post(`${apiUrl}/artisans/m6-rev-smith/api-key`);
+      const prevAuth = process.env.KOBO_REQUIRE_AUTH;
+      const prevToken = process.env.KOBO_ADMIN_TOKEN;
+      try {
+        // Artisan key is rejected on ForemanOnly even with auth off.
+        await expect(
+          axios.post(
+            `${apiUrl}/tasks/${task.id}/resolve-review`,
+            { decision: 'approve' },
+            { headers: { Authorization: `Bearer ${keyRes.data.apiKey}` } },
+          ),
+        ).rejects.toMatchObject({ response: { status: 403 } });
+        process.env.KOBO_REQUIRE_AUTH = 'true';
+        process.env.KOBO_ADMIN_TOKEN = 'm6-foreman-secret';
+        const resolved = await axios.post(
+          `${apiUrl}/tasks/${task.id}/resolve-review`,
+          { decision: 'approve', foremanId: 'mallory' },
+          { headers: { 'X-Kobo-Admin-Token': 'm6-foreman-secret' } },
+        );
+        expect(resolved.data.status).toBe('completed');
+        expect(resolved.data.reviewRounds[0].reviewerId).toBe('foreman');
+      } finally {
+        if (prevAuth === undefined) delete process.env.KOBO_REQUIRE_AUTH;
+        else process.env.KOBO_REQUIRE_AUTH = prevAuth;
+        if (prevToken === undefined) delete process.env.KOBO_ADMIN_TOKEN;
+        else process.env.KOBO_ADMIN_TOKEN = prevToken;
+      }
     });
   });
 });

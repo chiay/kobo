@@ -6,6 +6,7 @@ import type {
   CreateProjectInput,
   CreateTaskInput,
   ListTasksQuery,
+  PendingReviewItem,
   Project,
   ProjectTelemetrySummary,
   RegisterArtisanInput,
@@ -14,6 +15,7 @@ import type {
   TaskDetail,
   UnarchiveTaskResult,
   UpdateArtisanInput,
+  UpdateProjectInput,
   UpdateTaskInput,
   WebhookSubscription,
   WebhookSubscriptionInput,
@@ -36,9 +38,35 @@ export function getWorkshopErrorMessage(error: unknown, fallback: string): strin
   return fallback;
 }
 
+export interface WorkshopErrorDetails {
+  code?: string;
+  missingItemIds?: string[];
+}
+
+/** Extract structured API error fields (e.g. CHECKLIST_INCOMPLETE) when present. */
+export function getWorkshopErrorDetails(error: unknown): WorkshopErrorDetails {
+  if (!axios.isAxiosError(error)) return {};
+  const data = error.response?.data as
+    { code?: unknown; missingItemIds?: unknown; message?: unknown } | undefined;
+  const nested =
+    data?.message && typeof data.message === 'object'
+      ? (data.message as { code?: unknown; missingItemIds?: unknown })
+      : undefined;
+  const code = data?.code ?? nested?.code;
+  const missing = data?.missingItemIds ?? nested?.missingItemIds;
+  return {
+    ...(typeof code === 'string' ? { code } : {}),
+    ...(Array.isArray(missing)
+      ? { missingItemIds: missing.filter((id): id is string => typeof id === 'string') }
+      : {}),
+  };
+}
+
 export interface WorkshopTransport {
   listProjects(): Promise<Project[]>;
   createProject(input: CreateProjectInput): Promise<Project>;
+  updateProject?(projectId: string, input: UpdateProjectInput): Promise<Project>;
+  listPendingReviews?(projectId: string): Promise<PendingReviewItem[]>;
   listTasks(query?: ListTasksQuery): Promise<Task[]>;
   getTask(taskId: string): Promise<TaskDetail>;
   createTask(input: CreateTaskInput): Promise<Task>;
@@ -129,6 +157,21 @@ export class AxiosSseWorkshopTransport implements WorkshopTransport {
 
   async createProject(input: CreateProjectInput): Promise<Project> {
     const { data } = await this.http.post<Project>('/projects', input);
+    return data;
+  }
+
+  async updateProject(projectId: string, input: UpdateProjectInput): Promise<Project> {
+    const { data } = await this.http.patch<Project>(
+      `/projects/${encodeURIComponent(projectId)}`,
+      input,
+    );
+    return data;
+  }
+
+  async listPendingReviews(projectId: string): Promise<PendingReviewItem[]> {
+    const { data } = await this.http.get<PendingReviewItem[]>(
+      `/projects/${encodeURIComponent(projectId)}/reviews/pending`,
+    );
     return data;
   }
 

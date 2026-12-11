@@ -2,6 +2,8 @@ import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import type { HydratedDocument } from 'mongoose';
 import {
   createEmptyUsageRollup,
+  type ReviewChecklistItem,
+  type ReviewRound,
   type RoutingMode,
   type TaskPriority,
   type TaskResult,
@@ -83,8 +85,29 @@ export class TaskModel {
   @Prop({ type: Object, default: null })
   result!: TaskResult | null;
 
+  @Prop({ type: [Object], default: [] })
+  reviewChecklist!: ReviewChecklistItem[];
+
+  @Prop({ type: [Object], default: [] })
+  reviewRounds!: ReviewRound[];
+
+  @Prop({ type: Number, default: 0 })
+  revisionCount!: number;
+
+  @Prop({ type: String, default: null })
+  preferredAssigneeId!: string | null;
+
   @Prop({ type: String, default: null })
   failureReason!: string | null;
+
+  /**
+   * Internal optimistic-concurrency version, incremented on every
+   * lifecycle-significant write. Atomic transitions condition on the
+   * snapshot's version so a stale caller cannot overwrite a newer round
+   * (ABA race). Not exposed in DTOs.
+   */
+  @Prop({ type: Number, default: 0 })
+  stateVersion!: number;
 
   @Prop({ type: Date, default: null })
   archivedAt!: Date | null;

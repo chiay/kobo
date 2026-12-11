@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import './load-env';
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { configureUnifiedHosting } from './unified-hosting';
 
@@ -46,7 +47,10 @@ export function isAllowedCorsOrigin(origin: string | undefined): boolean {
 }
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  // Deliverable content caps (20 x 50k chars, 1M aggregate) need more
+  // than Express's 100kb default JSON body limit.
+  app.useBodyParser('json', { limit: '4mb' });
   app.setGlobalPrefix('api');
   app.enableCors({
     origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) =>

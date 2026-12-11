@@ -1,6 +1,10 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import type { HydratedDocument } from 'mongoose';
-import type { WebhookSubscription } from '@kobo/shared';
+import {
+  createDefaultReviewPolicy,
+  type ProjectReviewPolicy,
+  type WebhookSubscription,
+} from '@kobo/shared';
 
 export type ProjectDocument = HydratedDocument<ProjectModel>;
 
@@ -17,6 +21,9 @@ export class ProjectModel {
 
   @Prop({ type: [Object], default: [] })
   webhooks!: WebhookSubscription[];
+
+  @Prop({ type: Object, default: () => createDefaultReviewPolicy() })
+  reviewPolicy!: ProjectReviewPolicy;
 
   createdAt!: Date;
   updatedAt!: Date;
