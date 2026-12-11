@@ -3,6 +3,7 @@ import type {
   ArchiveCompletedResult,
   ArchiveTaskResult,
   Artisan,
+  ArtisanActivityFeedResponse,
   CreateProjectInput,
   CreateTaskInput,
   PendingReviewItem,
@@ -19,9 +20,11 @@ import type {
   UnarchiveTaskResult,
   UpdateTaskInput,
   WebhookSubscriptionInput,
+  WorkshopEventEnvelope,
   WorkshopStation,
 } from '@kobo/shared';
 import type { WorkshopSceneProjection } from '../workshop/sceneProjection';
+import type { WorkshopReplay } from '../workshop/useWorkshopReplay';
 
 export type WorkspaceView = 'split' | 'stage';
 export type TasksPageView = 'tree' | 'kanban' | 'table';
@@ -62,6 +65,9 @@ export interface WorkshopState {
   reviewQueueOpen: boolean;
   awaitingReviewCount: number;
   inspectorTab: InspectorTab;
+  /** Handle of the Artisan whose Stream drawer is open, if any. */
+  artisanStreamHandle: string | null;
+  replay: WorkshopReplay;
 }
 
 export interface WorkshopActions {
@@ -82,6 +88,11 @@ export interface WorkshopActions {
   updateProject: (projectId: string, input: UpdateProjectInput) => Promise<void>;
   openReviewQueue: () => void;
   closeReviewQueue: () => void;
+  openArtisanStream: (handle: string) => void;
+  closeArtisanStream: () => void;
+  fetchArtisanActivities: (handle: string) => Promise<ArtisanActivityFeedResponse | null>;
+  /** Subscribe to live SSE envelopes (Artisan Stream drawer). */
+  subscribeWorkshopEvents: (listener: (envelope: WorkshopEventEnvelope) => void) => () => void;
   fetchPendingReviews: () => Promise<PendingReviewItem[] | null>;
   setInspectorTab: (tab: InspectorTab) => void;
   createTask: (input: CreateTaskInput) => Promise<boolean>;

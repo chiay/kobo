@@ -284,6 +284,16 @@ export const ArchiveCompletedTasksSchema = z.object({
   projectId: z.string().min(1).optional(),
 });
 
+export const ListProjectTimelineQuerySchema = z.object({
+  from: z.iso.datetime({ offset: true }).optional(),
+  to: z.iso.datetime({ offset: true }).optional(),
+  limit: z.coerce.number().int().min(1).max(2000).default(500),
+});
+
+export const ListArtisanActivitiesQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+
 export type CreateProjectInput = z.input<typeof CreateProjectSchema>;
 export type UpdateProjectInput = z.input<typeof UpdateProjectSchema>;
 export type WebhookSubscriptionInput = z.input<typeof WebhookSubscriptionInputSchema>;
@@ -300,6 +310,8 @@ export type DeliverableArtifactInput = z.input<typeof DeliverableArtifactSchema>
 export type ReviewChecklistItemInput = z.input<typeof ReviewChecklistItemInputSchema>;
 export type ReviewCommentInput = z.input<typeof ReviewCommentInputSchema>;
 export type ProjectReviewPolicyInput = z.input<typeof ProjectReviewPolicySchema>;
+export type ListProjectTimelineQuery = z.input<typeof ListProjectTimelineQuerySchema>;
+export type ListArtisanActivitiesQuery = z.input<typeof ListArtisanActivitiesQuerySchema>;
 
 function computeSchemaFingerprint(): string {
   const schemas = {
@@ -330,6 +342,8 @@ function computeSchemaFingerprint(): string {
     reviewCommentInput: ReviewCommentInputSchema,
     projectReviewPolicy: ProjectReviewPolicySchema,
     projectReviewPolicyPatch: ProjectReviewPolicyPatchSchema,
+    listProjectTimelineQuery: ListProjectTimelineQuerySchema,
+    listArtisanActivitiesQuery: ListArtisanActivitiesQuerySchema,
   };
 
   const jsonSchemas = Object.fromEntries(

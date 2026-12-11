@@ -38,4 +38,5 @@ export class TaskActivityModel {
 
 export const TaskActivitySchema = SchemaFactory.createForClass(TaskActivityModel);
 TaskActivitySchema.index({ taskId: 1, createdAt: 1 });
+TaskActivitySchema.index({ actorId: 1, createdAt: -1 });
 TaskActivitySchema.index({ 'usage.model': 1, createdAt: -1 });

@@ -9,6 +9,7 @@ import {
   type TaskArchiveFilter,
   type TaskDetail,
   type TaskStatus,
+  type WorkshopEventEnvelope,
   type WorkshopStation,
 } from '@kobo/shared';
 import {
@@ -17,6 +18,9 @@ import {
   type WorkshopTransport,
 } from '../api/transport';
 import { projectWorkshopScene } from '../workshop/sceneProjection';
+import { workshopEventTypeForTimelineEvent } from '../workshop/replay';
+import { workshopSoundscape } from '../workshop/soundscape';
+import { useWorkshopReplay } from '../workshop/useWorkshopReplay';
 import {
   matchesTaskFilter,
   WorkshopContext,
@@ -78,6 +82,8 @@ export function WorkshopProvider({
   const [clearShelfNotice, setClearShelfNotice] = useState<ClearShelfNotice | null>(null);
   const [telemetry, setTelemetry] = useState<ProjectTelemetrySummary | null>(null);
   const [reviewQueueOpen, setReviewQueueOpen] = useState(false);
+  const [artisanStreamHandle, setArtisanStreamHandle] = useState<string | null>(null);
+  const eventListenersRef = useRef(new Set<(envelope: WorkshopEventEnvelope) => void>());
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('details');
   const activeModalRef = useRef<WorkshopModalId | null>(null);
   const telemetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -100,6 +106,8 @@ export function WorkshopProvider({
   const loadedScopeKeyRef = useRef('');
   const selectedTaskRef = useRef(selectedTask);
   selectedTaskRef.current = selectedTask;
+  const artisansRef = useRef(artisans);
+  artisansRef.current = artisans;
 
   const clearWorkspaceRetry = useCallback(() => {
     if (workspaceRetryTimerRef.current !== null) {
@@ -342,6 +350,49 @@ export function WorkshopProvider({
     [loadScopedTasks],
   );
 
+  const replay = useWorkshopReplay({
+    fetchTimeline: async () => {
+      const projectId = activeProjectIdRef.current;
+      if (!projectId || !transport.getProjectTimeline) return null;
+      return transport.getProjectTimeline(projectId, 2000);
+    },
+    onCrossEvent: (event, speed) => {
+      const type = workshopEventTypeForTimelineEvent(event);
+      if (type) workshopSoundscape.playForEvent(type, { replaySpeed: speed });
+    },
+  });
+  const replayRef = useRef(replay);
+  replayRef.current = replay;
+
+  const handleWorkshopEvent = useCallback((envelope: WorkshopEventEnvelope) => {
+    for (const listener of eventListenersRef.current) listener(envelope);
+    if (replayRef.current.active) {
+      // Live SSE keeps applying to the hidden live store during replay;
+      // count it as buffered and let replay-crossing sounds play instead.
+      replayRef.current.noteLiveEvent();
+    } else {
+      workshopSoundscape.playForEvent(envelope.type);
+    }
+  }, []);
+
+  const subscribeWorkshopEvents = useCallback(
+    (listener: (envelope: WorkshopEventEnvelope) => void) => {
+      eventListenersRef.current.add(listener);
+      return () => {
+        eventListenersRef.current.delete(listener);
+      };
+    },
+    [],
+  );
+
+  const fetchArtisanActivities = useCallback(
+    async (handle: string) => {
+      if (!transport.getArtisanActivities) return null;
+      return transport.getArtisanActivities(handle, 50);
+    },
+    [transport],
+  );
+
   const {
     streamStatus,
     bubbles,
@@ -357,6 +408,7 @@ export function WorkshopProvider({
     onRefreshTasks: refreshTasks,
     onRefreshScopedTasks: refreshScopedTasks,
     onTelemetryEvent: handleTelemetryEvent,
+    onEvent: handleWorkshopEvent,
     setTasks,
     setScopedTasks,
     setArtisans,
@@ -382,10 +434,33 @@ export function WorkshopProvider({
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
 
-  const sceneProjection = useMemo(
+  const liveSceneProjection = useMemo(
     () => projectWorkshopScene({ tasks, artisans, bubbles, celebrations, failures, errands }),
     [tasks, artisans, bubbles, celebrations, failures, errands],
   );
+
+  // Time-Lapse Replay switches the stage data source without touching the
+  // live store; exiting restores the live projection (including SSE updates
+  // that arrived during replay).
+  const replaySnapshot = replay.active ? replay.snapshot : null;
+  const replayTimeline = replay.active ? replay.timeline : null;
+  const sceneProjection = useMemo(() => {
+    if (!replaySnapshot || !replayTimeline) return liveSceneProjection;
+    return projectWorkshopScene({
+      tasks: replaySnapshot.tasks,
+      // Historical presence is unknowable; never render replay Artisans as
+      // offline ghosts.
+      artisans: replayTimeline.artisans.map((artisan) =>
+        artisan.presenceStatus === 'offline'
+          ? { ...artisan, presenceStatus: 'idle' as const }
+          : artisan,
+      ),
+      bubbles: replaySnapshot.bubbles,
+      celebrations: replaySnapshot.celebrations,
+      failures: replaySnapshot.failures,
+      nowMs: replaySnapshot.cursorMs,
+    });
+  }, [liveSceneProjection, replaySnapshot, replayTimeline]);
 
   const awaitingReviewCount = useMemo(
     () => tasks.filter((task) => task.status === 'awaiting_review' && !task.archivedAt).length,
@@ -394,9 +469,10 @@ export function WorkshopProvider({
 
   const canClearShelf = useMemo(
     () =>
+      !replay.active &&
       Boolean(transport.archiveCompleted) &&
       evaluateClearShelf(tasks).eligibleCompletedIds.length > 0,
-    [transport, tasks],
+    [transport, tasks, replay.active],
   );
 
   const openTask = useCallback(
@@ -425,6 +501,7 @@ export function WorkshopProvider({
   const actions = useMemo<WorkshopActions>(
     () => ({
       selectProject: async (projectId) => {
+        replayRef.current.exit();
         setActiveProjectId(projectId);
         activeProjectIdRef.current = projectId;
         setClearShelfNotice(null);
@@ -472,9 +549,11 @@ export function WorkshopProvider({
         setStatusFilter(STATION_STATUS_FILTER[station]);
         setViewMode((prev) => (prev === 'stage' ? 'split' : prev));
       },
-      selectArtisanFromStage: (_artisanId, activeTaskId) => {
-        if (activeTaskId) void openTask(activeTaskId);
-        else {
+      selectArtisanFromStage: (artisanId) => {
+        const artisan = artisansRef.current.find((a) => a.id === artisanId);
+        if (artisan) {
+          setArtisanStreamHandle(artisan.handle);
+        } else {
           activeModalRef.current = 'artisans';
           setActiveModal('artisans');
         }
@@ -501,6 +580,10 @@ export function WorkshopProvider({
       },
       openReviewQueue: () => setReviewQueueOpen(true),
       closeReviewQueue: () => setReviewQueueOpen(false),
+      openArtisanStream: (handle) => setArtisanStreamHandle(handle),
+      closeArtisanStream: () => setArtisanStreamHandle(null),
+      fetchArtisanActivities,
+      subscribeWorkshopEvents,
       fetchPendingReviews: async () => {
         const projectId = activeProjectIdRef.current;
         if (!projectId || !transport.listPendingReviews) return null;
@@ -710,6 +793,8 @@ export function WorkshopProvider({
       syncMutatedTask,
       triggerStreamReconnect,
       refreshTelemetry,
+      fetchArtisanActivities,
+      subscribeWorkshopEvents,
       t,
     ],
   );
@@ -743,6 +828,8 @@ export function WorkshopProvider({
         reviewQueueOpen,
         awaitingReviewCount,
         inspectorTab,
+        artisanStreamHandle,
+        replay,
       },
       actions,
       meta: {
@@ -785,6 +872,8 @@ export function WorkshopProvider({
       reviewQueueOpen,
       awaitingReviewCount,
       inspectorTab,
+      artisanStreamHandle,
+      replay,
       actions,
       transport,
     ],

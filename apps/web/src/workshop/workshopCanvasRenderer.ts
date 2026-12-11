@@ -1,5 +1,6 @@
-import { resolveSpriteConfig, type WorkshopStation } from '@kobo/shared';
+import { resolveSpriteConfig } from '@kobo/shared';
 import type { ProjectedArtisan, WorkshopSceneProjection } from './sceneProjection';
+import { stageHitTargetKey, type StageHitTarget, type StageTransform } from './hitTest';
 import {
   archetypeToAlcove,
   buildLifecycleErrandWaypoints,
@@ -86,16 +87,9 @@ export interface ActorRuntime {
 }
 
 export interface CanvasHitBoxes {
-  artisans: Array<{
-    id: string;
-    activeTaskId: string | null;
-    x: number;
-    y: number;
-    w: number;
-    h: number;
-  }>;
-  stations: Array<{ station: WorkshopStation; x: number; y: number; w: number; h: number }>;
-  transform: { scale: number; offsetX: number; offsetY: number };
+  /** Populated every frame in render order; see hitTest.ts. */
+  targets: StageHitTarget[];
+  transform: StageTransform;
 }
 
 export interface FrameRenderParams {
@@ -318,10 +312,11 @@ export function renderWorkshopCanvasFrame(args: {
   params: FrameRenderParams;
   actors: Map<string, ActorRuntime>;
   hitBoxes: CanvasHitBoxes;
+  hoveredTarget?: StageHitTarget | null;
   simTime: number;
   dt: number;
 }) {
-  const { ctx, canvas, viewport, params: p, actors, hitBoxes, simTime, dt } = args;
+  const { ctx, canvas, viewport, params: p, actors, hitBoxes, hoveredTarget, simTime, dt } = args;
   const layout = p.mode === 'atelier' ? ATELIER_LAYOUT : STAGE_LAYOUT;
   const worldW = layout.cols * TILE_SIZE;
   const worldH = layout.rows * TILE_SIZE;
@@ -453,17 +448,28 @@ export function renderWorkshopCanvasFrame(args: {
     });
   }
 
-  // Record hit boxes for stations
-  hitBoxes.stations = [
-    { station: 'scroll_board', x: layout.scrollBoard.x, y: layout.scrollBoard.y, w: 48, h: 36 },
-    ...(['forge', 'scriptorium', 'carpentry', 'alchemy'] as const).map((a) => ({
-      station: 'workbenches' as WorkshopStation,
+  // Populate hit targets in render order (background first): station
+  // furniture, then task scrolls / the Review Counter lantern, then
+  // Artisan sprites (appended below) so foreground wins hit-testing.
+  const hitTargets: StageHitTarget[] = [
+    {
+      kind: 'station',
+      station: 'scroll_board',
+      x: layout.scrollBoard.x,
+      y: layout.scrollBoard.y,
+      w: 48,
+      h: 36,
+    },
+    ...(['forge', 'scriptorium', 'carpentry', 'alchemy'] as const).map((a): StageHitTarget => ({
+      kind: 'station',
+      station: 'workbenches',
       x: layout.alcoves[a].x,
       y: layout.alcoves[a].y,
       w: 40,
       h: 32,
     })),
     {
+      kind: 'station',
       station: 'review_counter',
       x: layout.reviewCounter.x,
       y: layout.reviewCounter.y,
@@ -471,6 +477,7 @@ export function renderWorkshopCanvasFrame(args: {
       h: 32,
     },
     {
+      kind: 'station',
       station: 'completed_shelf',
       x: layout.completedShelf.x,
       y: layout.completedShelf.y,
@@ -479,7 +486,48 @@ export function renderWorkshopCanvasFrame(args: {
     },
   ];
 
-  hitBoxes.artisans = [];
+  // Pinned task scrolls on the Scroll Board (positions mirror pixelTileset).
+  p.projection.stations.scroll_board.taskIds.slice(0, 12).forEach((taskId, i) => {
+    hitTargets.push({
+      kind: 'task',
+      taskId,
+      station: 'scroll_board',
+      x: layout.scrollBoard.x + 7 + (i % 6) * 6,
+      y: layout.scrollBoard.y + 8 + Math.floor(i / 6) * 9,
+      w: 5,
+      h: 7,
+    });
+  });
+
+  // Workbench task scrolls: the unrolled scroll / plank on each busy
+  // Artisan's craft alcove desk opens that Artisan's active Task.
+  const alcoveTaskCount = new Map<CraftAlcoveId, number>();
+  for (const art of p.projection.artisans) {
+    if (!art.activeTaskId || art.station !== 'workbenches') continue;
+    const alcoveKey = art.craftAlcove ?? archetypeToAlcove(art.spriteConfig.archetype);
+    const slot = alcoveTaskCount.get(alcoveKey) ?? 0;
+    alcoveTaskCount.set(alcoveKey, slot + 1);
+    const pos = layout.alcoves[alcoveKey];
+    hitTargets.push({
+      kind: 'task',
+      taskId: art.activeTaskId,
+      station: 'workbenches',
+      x: pos.x + 6 + (slot % 2) * 4,
+      y: pos.y + 10 + Math.floor(slot / 2) * 3,
+      w: 24,
+      h: 10,
+    });
+  }
+
+  // Review Counter chochin lantern opens the Review Queue.
+  hitTargets.push({
+    kind: 'review_counter',
+    x: layout.reviewCounter.x + 31,
+    y: layout.reviewCounter.y + 1,
+    w: 12,
+    h: 14,
+  });
+
   const frameIndex =
     p.manualFrame !== null
       ? ((p.manualFrame % FRAMES_PER_ROW) + FRAMES_PER_ROW) % FRAMES_PER_ROW
@@ -497,8 +545,10 @@ export function renderWorkshopCanvasFrame(args: {
     );
     const rowIdx = sheet.rowIndex[rowName];
 
-    hitBoxes.artisans.push({
-      id: item.art.id,
+    hitTargets.push({
+      kind: 'artisan',
+      artisanId: item.art.id,
+      handle: item.art.handle,
       activeTaskId: item.art.activeTaskId,
       x: item.x,
       y: item.y,
@@ -548,6 +598,8 @@ export function renderWorkshopCanvasFrame(args: {
       },
     });
   }
+
+  hitBoxes.targets = hitTargets;
 
   drawables.sort((a, b) => a.footY - b.footY);
   for (const d of drawables) d.draw();
@@ -627,6 +679,22 @@ export function renderWorkshopCanvasFrame(args: {
   // 7. Overhead pixel speech & emote bubbles (always crisp above lighting)
   for (const item of artisanDrawables) {
     drawSpeechAndEmoteBubble(ctx, item.x + SPRITE_W / 2, item.y, item.art);
+  }
+
+  // 8. Hover affordance: 1px warm amber border around the hit target under
+  // the pointer (re-resolved against this frame's targets so it tracks
+  // moving sprites).
+  if (hoveredTarget) {
+    const key = stageHitTargetKey(hoveredTarget);
+    const current = hitTargets.find((t) => stageHitTargetKey(t) === key) ?? hoveredTarget;
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(
+      Math.round(current.x) + 0.5,
+      Math.round(current.y) + 0.5,
+      Math.max(1, Math.round(current.w) - 1),
+      Math.max(1, Math.round(current.h) - 1),
+    );
   }
 
   ctx.restore();

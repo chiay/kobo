@@ -70,6 +70,22 @@ _Avoid_: Approval inbox
 Orthogonal retirement of finished (`completed`, `cancelled`, or `failed`) Tasks via an `archivedAt` timestamp, removing them from the active Task Pool, Home list, and Completed Shelf while preserving their final status and activity history.
 _Avoid_: Soft delete, trash bin
 
+**Project Timeline**:
+The chronological projection of one Project's Task activities, with Task and Artisan summaries, that Time-Lapse Replay reconstructs the stage from.
+_Avoid_: Audit log, history export
+
+**Artisan Stream**:
+One Artisan's newest-first activity feed with their active Tasks, shown in a slide-over drawer and appended live from the Workshop Event Stream.
+_Avoid_: Profile page, activity tab
+
+**Time-Lapse Replay**:
+Scrubbing or playing back the Workshop Stage reconstructed from the Project Timeline at a chosen cursor, with live state buffered and restored on exit.
+_Avoid_: Director Mode (that is rehearsal, not history), playback of recordings
+
+**Pixel Soundscape**:
+Synthesized Web Audio tones for workshop events, muted by default, toggled from the stage HUD.
+_Avoid_: Background music, sound pack
+
 ### Workshop Spaces & Choreography
 
 **Workshop Stage**:

@@ -1,8 +1,11 @@
 import { useState } from 'react';
-import { ArrowLeft, Crosshair, Minus, Plus, RotateCcw, Sparkles, Sun } from 'lucide-react';
+import { ArrowLeft, Crosshair, History, Minus, Plus, RotateCcw, Sparkles, Sun } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { resolveSpriteConfig, type WorkshopStation } from '@kobo/shared';
 import { ArtisanPortrait } from '../components/ArtisanPortrait';
+import { ReplayTransportBar } from '../components/ReplayTransportBar';
+import { SoundscapeControls } from '../components/SoundscapeControls';
+import type { StageHitTarget } from '../workshop/hitTest';
 import type { PortraitExpression } from '../workshop/pixelPortraits';
 import type { AtelierAmbiance } from '../workshop/pixelTileset';
 import type { ProjectedArtisan } from '../workshop/sceneProjection';
@@ -34,7 +37,11 @@ export function AtelierPage({ onBackToDashboard, onNavigate }: AtelierPageProps)
   const { state, actions } = useWorkshop();
   const director = useDirectorMode(state.artisans, state.tasks, t('atelier.director.sampleSpeech'));
 
-  const activeProjection = director.directorProjection ?? state.sceneProjection;
+  // Replay projection (in state.sceneProjection while active) wins over
+  // Director Mode; entering replay turns Director Mode off (see below).
+  const activeProjection = state.replay.active
+    ? state.sceneProjection
+    : (director.directorProjection ?? state.sceneProjection);
 
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -51,6 +58,31 @@ export function AtelierPage({ onBackToDashboard, onNavigate }: AtelierPageProps)
   const handleSelectArtisan = (artisanId: string) => {
     setSelectedStation(null);
     setSelectedArtisanId(artisanId);
+  };
+
+  const handleHitTarget = (target: StageHitTarget) => {
+    switch (target.kind) {
+      case 'artisan':
+        handleSelectArtisan(target.artisanId);
+        // Director demo cast may not exist in the API; only open the live
+        // Artisan Stream outside Director Mode.
+        if (!director.enabled) actions.openArtisanStream(target.handle);
+        break;
+      case 'task':
+        void actions.openTask(target.taskId);
+        break;
+      case 'review_counter':
+        handleSelectStation('review_counter');
+        break;
+      case 'station':
+        handleSelectStation(target.station);
+        break;
+    }
+  };
+
+  const handleEnterReplay = () => {
+    if (director.enabled) director.toggleEnabled();
+    void state.replay.enter();
   };
 
   const handleSelectStation = (station: WorkshopStation) => {
@@ -160,6 +192,21 @@ export function AtelierPage({ onBackToDashboard, onNavigate }: AtelierPageProps)
             </span>
           </div>
 
+          <div className="flex items-center gap-2">
+            <SoundscapeControls />
+            {!state.replay.active && (
+              <button
+                type="button"
+                disabled={state.replay.loading}
+                onClick={handleEnterReplay}
+                className="inline-flex items-center gap-1 rounded-md border border-amber-600/70 bg-amber-950/60 px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-amber-900/60 focus-visible:outline-2 focus-visible:outline-amber-400 disabled:opacity-40"
+              >
+                <History className="h-3 w-3" aria-hidden="true" />
+                {state.replay.loading ? t('workshop.replay.loading') : t('workshop.replay.enter')}
+              </button>
+            )}
+          </div>
+
           <div
             role="group"
             aria-label={t('stage.cameraControlsAria')}
@@ -215,8 +262,18 @@ export function AtelierPage({ onBackToDashboard, onNavigate }: AtelierPageProps)
             manualFrame={director.paused ? director.frameIndex : null}
             onSelectStation={handleSelectStation}
             onSelectArtisan={(id) => handleSelectArtisan(id)}
+            onHitTarget={handleHitTarget}
             className="h-[380px] sm:h-[500px]"
           />
+          {state.replay.error && !state.replay.active && (
+            <p
+              role="alert"
+              className="border-t border-rose-800/60 bg-rose-950/40 px-3 py-2 text-xs text-rose-200 sm:px-4"
+            >
+              {t('workshop.replay.loadError')}
+            </p>
+          )}
+          <ReplayTransportBar />
         </section>
 
         {/* Bottom Interactive Roster + Stardew Character HUD Card */}
@@ -356,6 +413,15 @@ export function AtelierPage({ onBackToDashboard, onNavigate }: AtelierPageProps)
                         <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
                         {t('atelier.followCamera')}
                       </button>
+                      {!director.enabled && (
+                        <button
+                          type="button"
+                          onClick={() => actions.openArtisanStream(selectedArtisan.handle)}
+                          className="rounded-lg border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-stone-200 hover:border-amber-500/60"
+                        >
+                          {t('workshop.stream.open')}
+                        </button>
+                      )}
                       {selectedArtisan.activeTaskId && (
                         <button
                           type="button"

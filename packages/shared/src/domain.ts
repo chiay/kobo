@@ -512,6 +512,40 @@ export interface ProjectTelemetrySummary {
   >;
 }
 
+/**
+ * One TaskActivity projected onto a Project Timeline (Living Workshop,
+ * ADR 0020): chronological, denormalized with the Task title so the
+ * Replay engine can reconstruct the stage without extra lookups.
+ */
+export interface TimelineEvent {
+  id: string;
+  taskId: string;
+  taskTitle: string;
+  actorType: ActorType;
+  actorId: string;
+  kind: ActivityKind;
+  message: string;
+  fromStatus: TaskStatus | null;
+  toStatus: TaskStatus | null;
+  timestamp: string;
+}
+
+export interface ProjectTimelineResponse {
+  projectId: string;
+  rangeStart: string | null;
+  rangeEnd: string | null;
+  events: TimelineEvent[];
+  tasks: TaskSummary[];
+  artisans: Artisan[];
+}
+
+/** Artisan Stream feed: the Artisan, their active Tasks, newest-first activities. */
+export interface ArtisanActivityFeedResponse {
+  artisan: Artisan;
+  activeTasks: TaskSummary[];
+  activities: TaskActivity[];
+}
+
 export interface WorkshopEventEnvelope<T = Record<string, unknown>> {
   eventId: string;
   type: WorkshopEventType;

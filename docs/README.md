@@ -13,6 +13,7 @@ Living architecture, specification, and domain documentation index for **Kobo**,
 - [SPEC-0002: Task Description Markdown Rendering & Preview](./specs/0002-task-description-markdown-rendering.md) (`implemented`)
 - [SPEC-0003: Task Archiving, Completed Shelf Clearing & Dedicated Tasks Tree](./specs/0003-task-archiving-shelf-clearing-and-tasks-tree.md) (`implemented`)
 - [Structured Review Loop & Deliverables Plan](./plans/structured-review-loop.md) (`implemented`, ADR 0019)
+- [Living Workshop Upgrades Plan](./plans/living-workshop-upgrades.md) (ADR 0020)
 - [Kobo MCP Usage & DX Analysis](./mcp-usage-analysis.md) — Empirical telemetry, payload/ergonomics findings, and prioritized MCP improvement roadmap collected during SPEC-0001 execution (P0 and P2 fixes resolved in `b25daf2`).
 
 ## Architectural Decision Records (ADRs)
@@ -36,3 +37,4 @@ Living architecture, specification, and domain documentation index for **Kobo**,
 17. [ADR 0017: Orthogonal Task Archiving, Reactive Shelf Clearing, and Dedicated Tasks Tree Page](./adr/0017-orthogonal-task-archiving-and-tasks-tree-page.md)
 18. [ADR 0018: Capability-Matched Routing, Concurrency Caps & Token/Cost Telemetry](./adr/0018-capability-routing-concurrency-telemetry.md) — plan: [routing-concurrency-telemetry](./plans/routing-concurrency-telemetry.md)
 19. [ADR 0019: Structured Review Loop & Deliverables](./adr/0019-structured-review-loop.md) — plan: [structured-review-loop](./plans/structured-review-loop.md)
+20. [ADR 0020: Living Workshop Upgrades (Timeline, Artisan Stream, Replay, Soundscape)](./adr/0020-living-workshop-upgrades.md) — plan: [living-workshop-upgrades](./plans/living-workshop-upgrades.md)

@@ -2,6 +2,7 @@ import './i18n';
 import { AxiosSseWorkshopTransport, type WorkshopTransport } from './api/transport';
 import { AtelierPage } from './atelier/AtelierPage';
 import { ArtisansModal } from './components/ArtisansModal';
+import { ArtisanStreamDrawer } from './components/ArtisanStreamDrawer';
 import { ReviewQueueDrawer } from './components/ReviewQueueDrawer';
 import { TelemetryModal } from './components/TelemetryModal';
 import { WebhooksModal } from './components/WebhooksModal';
@@ -36,6 +37,7 @@ function WorkshopOverlays() {
       <TaskInspectorModal />
       <ProjectSettingsModal />
       <ReviewQueueDrawer />
+      <ArtisanStreamDrawer />
       <WebhooksModal
         open={state.activeModal === 'webhooks'}
         project={state.activeProject}

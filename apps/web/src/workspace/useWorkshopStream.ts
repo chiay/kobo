@@ -6,7 +6,14 @@ import {
   type Dispatch,
   type SetStateAction,
 } from 'react';
-import type { Artisan, Task, TaskActivity, TaskArchiveFilter, TaskDetail } from '@kobo/shared';
+import type {
+  Artisan,
+  Task,
+  TaskActivity,
+  TaskArchiveFilter,
+  TaskDetail,
+  WorkshopEventEnvelope,
+} from '@kobo/shared';
 import type { WorkshopTransport } from '../api/transport';
 import type {
   CelebrationRecord,
@@ -53,6 +60,8 @@ interface UseWorkshopStreamOptions {
   onRefreshTasks?: (projectId: string) => void;
   onRefreshScopedTasks?: (projectId: string, scope: TaskArchiveFilter) => void;
   onTelemetryEvent?: () => void;
+  /** Every envelope, before state application (soundscape, Artisan Stream). */
+  onEvent?: (envelope: WorkshopEventEnvelope) => void;
   setTasks: Dispatch<SetStateAction<Task[]>>;
   setScopedTasks: Dispatch<SetStateAction<Task[]>>;
   setArtisans: Dispatch<SetStateAction<Artisan[]>>;
@@ -67,6 +76,7 @@ export function useWorkshopStream({
   onRefreshTasks,
   onRefreshScopedTasks,
   onTelemetryEvent,
+  onEvent,
   setTasks,
   setScopedTasks,
   setArtisans,
@@ -90,6 +100,8 @@ export function useWorkshopStream({
   onRefreshScopedTasksRef.current = onRefreshScopedTasks;
   const onTelemetryEventRef = useRef(onTelemetryEvent);
   onTelemetryEventRef.current = onTelemetryEvent;
+  const onEventRef = useRef(onEvent);
+  onEventRef.current = onEvent;
 
   const reconnectStream = useCallback(() => {
     setReconnectNonce((n) => n + 1);
@@ -127,6 +139,7 @@ export function useWorkshopStream({
     const unsubscribe = transport.subscribeEvents(
       activeProjectId,
       (envelope) => {
+        onEventRef.current?.(envelope);
         const payload = envelope.payload as {
           task?: Task;
           artisan?: Artisan;

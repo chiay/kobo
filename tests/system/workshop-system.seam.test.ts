@@ -4096,4 +4096,181 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       }
     });
   });
+
+  describe('Living Workshop: Project Timeline & Artisan Stream (ADR 0020)', () => {
+    async function makeProject(slug: string) {
+      const res = await axios.post(`${apiUrl}/projects`, { slug, name: slug });
+      return res.data;
+    }
+    async function makeArtisan(handle: string) {
+      const res = await axios.post(`${apiUrl}/artisans/register`, {
+        handle,
+        name: handle,
+        capabilities: ['ts'],
+        maxConcurrentTasks: 5,
+      });
+      return res.data;
+    }
+    async function seedTimeline(suffix: string) {
+      const projectA = await makeProject(`living-timeline-a-${suffix}`);
+      const projectB = await makeProject(`living-timeline-b-${suffix}`);
+      const smith = await makeArtisan(`timeline-smith-${suffix}`);
+      const other = await makeArtisan(`timeline-other-${suffix}`);
+      const taskA = (
+        await axios.post(`${apiUrl}/tasks`, { projectId: projectA.id, title: 'Timeline alpha' })
+      ).data;
+      // Create-path activity recorded with the raw Artisan id as actorId.
+      const taskA2 = (
+        await axios.post(`${apiUrl}/tasks`, {
+          projectId: projectA.id,
+          title: 'Timeline alpha two',
+          actorId: smith.id,
+        })
+      ).data;
+      await axios.post(`${apiUrl}/tasks/${taskA.id}/claim`, {
+        artisanId: `timeline-smith-${suffix}`,
+      });
+      await axios.post(`${apiUrl}/tasks/${taskA.id}/status`, {
+        message: 'timeline alpha note',
+        actorId: `timeline-smith-${suffix}`,
+      });
+      const taskB = (
+        await axios.post(`${apiUrl}/tasks`, { projectId: projectB.id, title: 'Timeline beta' })
+      ).data;
+      await axios.post(`${apiUrl}/tasks/${taskB.id}/claim`, {
+        artisanId: `timeline-other-${suffix}`,
+      });
+      await axios.post(`${apiUrl}/tasks/${taskB.id}/status`, {
+        message: 'timeline beta note',
+        actorId: `timeline-other-${suffix}`,
+      });
+      return { projectA, projectB, smith, other, taskA, taskA2, taskB };
+    }
+
+    it('returns chronological, project-isolated timeline events with range bounds', async () => {
+      const { projectA, smith, taskA, taskA2, taskB } = await seedTimeline('one');
+      // Slug resolves to the same Project as the id.
+      const res = await axios.get(`${apiUrl}/projects/living-timeline-a-one/timeline`);
+      expect(res.status).toBe(200);
+      expect(res.data.projectId).toBe(projectA.id);
+      const events = res.data.events as Array<{
+        id: string;
+        taskId: string;
+        taskTitle: string;
+        kind: string;
+        message: string;
+        timestamp: string;
+      }>;
+      expect(events.length).toBeGreaterThanOrEqual(4);
+      // Isolation: no event or Task from the other Project.
+      expect(events.every((e) => e.taskId === taskA.id || e.taskId === taskA2.id)).toBe(true);
+      expect(events.some((e) => e.message === 'timeline beta note')).toBe(false);
+      const taskIds = (res.data.tasks as Array<{ id: string }>).map((t) => t.id);
+      expect(taskIds).toContain(taskA.id);
+      expect(taskIds).not.toContain(taskB.id);
+      expect(
+        (res.data.artisans as Array<{ handle: string }>).some(
+          (a) => a.handle === 'timeline-smith-one',
+        ),
+      ).toBe(true);
+      expect(smith.handle).toBe('timeline-smith-one');
+      // Chronological with matching range bounds and denormalized titles.
+      const stamps = events.map((e) => e.timestamp);
+      expect([...stamps].sort()).toEqual(stamps);
+      expect(res.data.rangeStart).toBe(stamps[0]);
+      expect(res.data.rangeEnd).toBe(stamps[stamps.length - 1]);
+      expect(events[0].kind).toBe('created');
+      expect(events[0].taskTitle).toBe('Timeline alpha');
+      expect(events[events.length - 1].message).toBe('timeline alpha note');
+
+      // Range filter: exact bounds return everything; a future window is empty.
+      const ranged = await axios.get(`${apiUrl}/projects/${projectA.id}/timeline`, {
+        params: { from: res.data.rangeStart, to: res.data.rangeEnd },
+      });
+      expect(ranged.data.events).toHaveLength(events.length);
+      const future = await axios.get(`${apiUrl}/projects/${projectA.id}/timeline`, {
+        params: { from: '2999-01-01T00:00:00.000Z' },
+      });
+      expect(future.data.events).toEqual([]);
+      expect(future.data.rangeStart).toBeNull();
+      expect(future.data.rangeEnd).toBeNull();
+
+      // Limit returns the earliest events first.
+      const limited = await axios.get(`${apiUrl}/projects/${projectA.id}/timeline?limit=1`);
+      expect(limited.data.events).toHaveLength(1);
+      expect(limited.data.events[0].id).toBe(events[0].id);
+      expect(limited.data.events[0].timestamp).toBe(stamps[0]);
+    });
+
+    it('validates timeline range and query bounds', async () => {
+      const { projectA } = await seedTimeline('two');
+      await expect(
+        axios.get(`${apiUrl}/projects/${projectA.id}/timeline`, {
+          params: { from: '2026-12-02T00:00:00.000Z', to: '2026-12-01T00:00:00.000Z' },
+        }),
+      ).rejects.toMatchObject({ response: { status: 400 } });
+      await expect(
+        axios.get(`${apiUrl}/projects/${projectA.id}/timeline`, {
+          params: { from: 'not-a-date' },
+        }),
+      ).rejects.toMatchObject({ response: { status: 400 } });
+      await expect(
+        axios.get(`${apiUrl}/projects/${projectA.id}/timeline?limit=0`),
+      ).rejects.toMatchObject({ response: { status: 400 } });
+      await expect(
+        axios.get(`${apiUrl}/projects/${projectA.id}/timeline?limit=2001`),
+      ).rejects.toMatchObject({ response: { status: 400 } });
+      await expect(axios.get(`${apiUrl}/projects/no-such-project/timeline`)).rejects.toMatchObject({
+        response: { status: 404 },
+      });
+    });
+
+    it("returns only that Artisan's activities newest-first, with active Tasks; 404 unknown", async () => {
+      await seedTimeline('three');
+      const smithRes = await axios.get(`${apiUrl}/artisans/timeline-smith-three/activities`);
+      expect(smithRes.status).toBe(200);
+      expect(smithRes.data.artisan.handle).toBe('timeline-smith-three');
+      const smithId = smithRes.data.artisan.id as string;
+      const activities = smithRes.data.activities as Array<{
+        actorType: string;
+        actorId: string;
+        message: string;
+        createdAt: string;
+      }>;
+      expect(activities.length).toBeGreaterThanOrEqual(3);
+      // Only theirs: handle- and id-recorded rows, never the other Artisan's.
+      expect(
+        activities.every(
+          (a) =>
+            a.actorType === 'artisan' &&
+            (a.actorId === 'timeline-smith-three' || a.actorId === smithId),
+        ),
+      ).toBe(true);
+      expect(activities.some((a) => a.actorId === smithId)).toBe(true);
+      expect(activities.some((a) => a.message === 'timeline beta note')).toBe(false);
+      // Newest-first.
+      const stamps = activities.map((a) => a.createdAt);
+      expect([...stamps].sort().reverse()).toEqual(stamps);
+      expect(activities[0].message).toBe('timeline alpha note');
+      // Active Tasks come from activeTaskIds/currentTaskId.
+      const activeTitles = (smithRes.data.activeTasks as Array<{ title: string }>).map(
+        (t) => t.title,
+      );
+      expect(activeTitles).toContain('Timeline alpha');
+      expect(activeTitles).not.toContain('Timeline beta');
+
+      // Lookup by id and limit bound.
+      const byId = await axios.get(`${apiUrl}/artisans/${smithId}/activities?limit=1`);
+      expect(byId.data.artisan.handle).toBe('timeline-smith-three');
+      expect(byId.data.activities).toHaveLength(1);
+      expect(byId.data.activities[0].message).toBe('timeline alpha note');
+
+      await expect(
+        axios.get(`${apiUrl}/artisans/no-such-artisan/activities`),
+      ).rejects.toMatchObject({ response: { status: 404 } });
+      await expect(
+        axios.get(`${apiUrl}/artisans/timeline-smith-three/activities?limit=101`),
+      ).rejects.toMatchObject({ response: { status: 400 } });
+    });
+  });
 });

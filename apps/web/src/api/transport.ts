@@ -3,12 +3,14 @@ import type {
   ArchiveCompletedResult,
   ArchiveTaskResult,
   Artisan,
+  ArtisanActivityFeedResponse,
   CreateProjectInput,
   CreateTaskInput,
   ListTasksQuery,
   PendingReviewItem,
   Project,
   ProjectTelemetrySummary,
+  ProjectTimelineResponse,
   RegisterArtisanInput,
   ResolveReviewInput,
   Task,
@@ -75,6 +77,8 @@ export interface WorkshopTransport {
   registerArtisan?(input: RegisterArtisanInput): Promise<Artisan>;
   updateArtisan?(id: string, input: UpdateArtisanInput): Promise<Artisan>;
   getProjectTelemetry?(projectId: string): Promise<ProjectTelemetrySummary>;
+  getProjectTimeline?(projectId: string, limit?: number): Promise<ProjectTimelineResponse>;
+  getArtisanActivities?(idOrHandle: string, limit?: number): Promise<ArtisanActivityFeedResponse>;
   rotateArtisanApiKey?(id: string): Promise<{ apiKey: string; artisan: Artisan }>;
   revokeArtisanApiKey?(id: string): Promise<Artisan>;
   assignTask?(taskId: string, assigneeId: string): Promise<Task>;
@@ -213,6 +217,22 @@ export class AxiosSseWorkshopTransport implements WorkshopTransport {
   async getProjectTelemetry(projectId: string): Promise<ProjectTelemetrySummary> {
     const { data } = await this.http.get<ProjectTelemetrySummary>(
       `/projects/${encodeURIComponent(projectId)}/telemetry`,
+    );
+    return data;
+  }
+
+  async getProjectTimeline(projectId: string, limit = 2000): Promise<ProjectTimelineResponse> {
+    const { data } = await this.http.get<ProjectTimelineResponse>(
+      `/projects/${encodeURIComponent(projectId)}/timeline`,
+      { params: { limit } },
+    );
+    return data;
+  }
+
+  async getArtisanActivities(idOrHandle: string, limit = 50): Promise<ArtisanActivityFeedResponse> {
+    const { data } = await this.http.get<ArtisanActivityFeedResponse>(
+      `/artisans/${encodeURIComponent(idOrHandle)}/activities`,
+      { params: { limit } },
     );
     return data;
   }

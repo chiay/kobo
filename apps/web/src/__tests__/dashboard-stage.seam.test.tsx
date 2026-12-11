@@ -14,8 +14,12 @@ import {
   type CreateProjectInput,
   type CreateTaskInput,
   type ListTasksQuery,
+  type ArtisanActivityFeedResponse,
   type PendingReviewItem,
   type Project,
+  type ProjectTimelineResponse,
+  type TaskActivity,
+  type TimelineEvent,
   type ResolveReviewInput,
   type Task,
   type TaskDetail,
@@ -446,6 +450,81 @@ class FakeWorkshopTransport implements WorkshopTransport {
       archivedCount: archivedIds.length,
       archivedIds,
       skippedActiveParentCount: evaluation.skippedActiveParentCount,
+    };
+  }
+
+  artisanActivities: TaskActivity[] = [];
+  timelineEvents: TimelineEvent[] = [];
+
+  async getArtisanActivities(idOrHandle: string): Promise<ArtisanActivityFeedResponse> {
+    const artisan = this.artisans.find((a) => a.handle === idOrHandle || a.id === idOrHandle);
+    if (!artisan) throw new Error('Artisan not found');
+    return {
+      artisan,
+      activeTasks: this.tasks
+        .filter(
+          (t) =>
+            t.assigneeId === artisan.handle &&
+            (t.status === 'in_progress' || t.status === 'awaiting_review'),
+        )
+        .map((t) => ({
+          id: t.id,
+          projectId: t.projectId,
+          parentTaskId: t.parentTaskId,
+          title: t.title,
+          status: t.status,
+          priority: t.priority,
+          tags: t.tags,
+          requiredCapabilities: t.requiredCapabilities,
+          preferredCapabilities: t.preferredCapabilities,
+          routingMode: t.routingMode,
+          blockedBy: t.blockedBy,
+          requireReview: t.requireReview,
+          assigneeId: t.assigneeId,
+          budgetUsd: t.budgetUsd,
+          totalCostUsd: 0,
+          unroutableNotifiedAt: t.unroutableNotifiedAt,
+          revisionCount: t.revisionCount,
+          archivedAt: t.archivedAt,
+          updatedAt: t.updatedAt,
+        })),
+      activities: [...this.artisanActivities].sort((a, b) =>
+        b.createdAt.localeCompare(a.createdAt),
+      ),
+    };
+  }
+
+  async getProjectTimeline(projectId: string): Promise<ProjectTimelineResponse> {
+    const events = [...this.timelineEvents].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+    return {
+      projectId,
+      rangeStart: events[0]?.timestamp ?? null,
+      rangeEnd: events[events.length - 1]?.timestamp ?? null,
+      events,
+      tasks: this.tasks
+        .filter((t) => t.projectId === projectId)
+        .map((t) => ({
+          id: t.id,
+          projectId: t.projectId,
+          parentTaskId: t.parentTaskId,
+          title: t.title,
+          status: t.status,
+          priority: t.priority,
+          tags: t.tags,
+          requiredCapabilities: t.requiredCapabilities,
+          preferredCapabilities: t.preferredCapabilities,
+          routingMode: t.routingMode,
+          blockedBy: t.blockedBy,
+          requireReview: t.requireReview,
+          assigneeId: t.assigneeId,
+          budgetUsd: t.budgetUsd,
+          totalCostUsd: 0,
+          unroutableNotifiedAt: t.unroutableNotifiedAt,
+          revisionCount: t.revisionCount,
+          archivedAt: t.archivedAt,
+          updatedAt: t.updatedAt,
+        })),
+      artisans: [...this.artisans],
     };
   }
 
@@ -2783,6 +2862,128 @@ describe('Dashboard & Workshop Stage Seam', () => {
       ([q]) => q?.projectId === 'proj-2' && q?.archived === 'archived',
     );
     expect(archivedCallsForProj2).toHaveLength(1);
+  });
+  it('opens the Artisan Stream drawer live and enters/exits Time-Lapse Replay', async () => {
+    const user = userEvent.setup();
+    const transport = new FakeWorkshopTransport();
+    const artisan = await transport.registerArtisan({
+      handle: 'smith-alpha',
+      name: 'Smith Alpha',
+      capabilities: ['typescript'],
+    });
+    artisan.presenceStatus = 'working';
+    const task = await transport.createTask({ title: 'Forge replay lantern' });
+    task.status = 'in_progress';
+    task.assigneeId = 'smith-alpha';
+    artisan.activeTaskIds = [task.id];
+    artisan.currentTaskId = task.id;
+    const t0 = '2026-12-11T10:00:00.000Z';
+    transport.artisanActivities = [
+      {
+        id: 'act-stream-1',
+        taskId: task.id,
+        actorType: 'artisan',
+        actorId: 'smith-alpha',
+        kind: 'status_post',
+        message: 'Tempering the lantern frame',
+        fromStatus: 'in_progress',
+        toStatus: 'in_progress',
+        createdAt: t0,
+      },
+    ];
+    transport.timelineEvents = [
+      {
+        id: 'tl-1',
+        taskId: task.id,
+        taskTitle: task.title,
+        actorType: 'foreman',
+        actorId: 'foreman',
+        kind: 'created',
+        message: 'Task created',
+        fromStatus: null,
+        toStatus: 'ready',
+        timestamp: t0,
+      },
+      {
+        id: 'tl-2',
+        taskId: task.id,
+        taskTitle: task.title,
+        actorType: 'artisan',
+        actorId: 'smith-alpha',
+        kind: 'state_change',
+        message: 'Task claimed by smith-alpha',
+        fromStatus: 'ready',
+        toStatus: 'in_progress',
+        timestamp: '2026-12-11T10:05:00.000Z',
+      },
+    ];
+
+    render(<App transport={transport} />);
+    expect(await screen.findByText('Forge replay lantern')).toBeInTheDocument();
+
+    // Soundscape starts muted and toggles from the HUD.
+    const muteToggle = screen.getByRole('button', { name: /Unmute Pixel Soundscape/i });
+    expect(muteToggle).toHaveAttribute('aria-pressed', 'false');
+    await user.click(muteToggle);
+    expect(screen.getByRole('button', { name: /Mute Pixel Soundscape/i })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await user.click(screen.getByRole('button', { name: /Mute Pixel Soundscape/i }));
+
+    // Roster click opens the Artisan Stream drawer with history + active task.
+    await user.click(screen.getByRole('button', { name: /Smith Alpha/i }));
+    const drawer = await screen.findByRole('dialog', {
+      name: /Artisan Stream for @smith-alpha/i,
+    });
+    expect(within(drawer).getByText('Tempering the lantern frame')).toBeInTheDocument();
+    expect(within(drawer).getByText('@smith-alpha · working')).toBeInTheDocument();
+    expect(
+      within(drawer).getByRole('button', { name: /Forge replay lantern\s*in progress/i }),
+    ).toBeInTheDocument();
+
+    // Live SSE status post appends to the stream.
+    await act(async () => {
+      transport.emit({
+        eventId: 'evt-stream-2',
+        type: 'task.status_posted',
+        projectId: 'proj-default',
+        timestamp: new Date().toISOString(),
+        payload: {
+          task: { ...task },
+          activity: {
+            id: 'act-stream-2',
+            taskId: task.id,
+            actorType: 'artisan',
+            actorId: 'smith-alpha',
+            kind: 'status_post',
+            message: 'Lantern frame polished',
+            fromStatus: 'in_progress',
+            toStatus: 'in_progress',
+            createdAt: new Date().toISOString(),
+          },
+        },
+      });
+    });
+    expect(within(drawer).getByText('Lantern frame polished')).toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+    expect(
+      screen.queryByRole('dialog', { name: /Artisan Stream for @smith-alpha/i }),
+    ).not.toBeInTheDocument();
+
+    // Enter replay: transport bar with scrubber/counter, then exit to live.
+    await user.click(screen.getByRole('button', { name: /Time-Lapse Replay/i }));
+    const transportBar = await screen.findByRole('group', {
+      name: /Time-Lapse Replay controls/i,
+    });
+    expect(within(transportBar).getByLabelText(/Replay timeline scrubber/i)).toBeInTheDocument();
+    expect(within(transportBar).getByText(/Event \d+ \/ 2/i)).toBeInTheDocument();
+    await user.click(within(transportBar).getByRole('button', { name: /Exit Replay/i }));
+    expect(
+      screen.queryByRole('group', { name: /Time-Lapse Replay controls/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Time-Lapse Replay/i })).toBeInTheDocument();
   });
 });
 
