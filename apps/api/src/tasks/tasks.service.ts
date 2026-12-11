@@ -921,7 +921,10 @@ export class TasksService {
 
     if (duplicate) {
       const existing = await this.activityModel
-        .findOne({ taskId: doc._id.toString(), 'usage.idempotencyKey': key })
+        .findOne({
+          taskId: { $eq: doc._id.toString() },
+          'usage.idempotencyKey': { $eq: String(key) },
+        })
         .sort({ createdAt: -1 })
         .exec();
       const dto = toTaskDto(updatedDoc);
