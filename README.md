@@ -94,7 +94,8 @@ stateDiagram-v2
     ready --> in_progress : Atomic Claim / Foreman Assign\n(grants rolling TTL Claim Lease)
     in_progress --> in_progress : post_task_status / heartbeat\n(renews Claim Lease)
     in_progress --> awaiting_review : request_review or\ncomplete_task (requireReview=true)\n[Lease Paused · Lantern Lit]
-    awaiting_review --> in_progress : Foreman replies / requests changes
+    awaiting_review --> in_progress : Foreman requests changes (slot re-reserved)
+    awaiting_review --> ready : Foreman requests changes (submitter at cap, revision affinity)
     awaiting_review --> completed : Foreman approves
     in_progress --> completed : complete_task (unblocks dependents)
     in_progress --> ready : release_task or lease expired (<= maxRetries)
@@ -111,9 +112,9 @@ stateDiagram-v2
 
 ## The Artisan's MCP Armory
 
-### 18 MCP Tools
+### 19 MCP Tools
 
-All 18 tools are registered via `registerTool` with MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`). Archive, unarchive, and `Clear Shelf` remain strictly `@ForemanOnly()` REST operations (`POST /api/tasks/:id/archive`, `POST /api/tasks/:id/unarchive`, `POST /api/tasks/archive-completed`) and are intentionally omitted from Artisan MCP tools.
+All 19 tools are registered via `registerTool` with MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`). Archive, unarchive, and `Clear Shelf` remain strictly `@ForemanOnly()` REST operations (`POST /api/tasks/:id/archive`, `POST /api/tasks/:id/unarchive`, `POST /api/tasks/archive-completed`) and are intentionally omitted from Artisan MCP tools.
 
 | Category                 | Tool                     | What It Does in the Workshop                                                                                                                                                                                                                                                                                                                                               |
 | :----------------------- | :----------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -125,18 +126,19 @@ All 18 tools are registered via `registerTool` with MCP `ToolAnnotations` (`read
 | **Atomic Claims**        | `claim_next_task`        | Atomically claim the best-scoring `ready` Task for this Artisan (strict capability routing with `prefix:*` wildcards unless `routingMode=prefer_match`, preferred-capability scoring, concurrency cap). Returns `{task, activeCount, maxConcurrentTasks, reason?}`; optional `capabilitiesOverride` (may only narrow registered capabilities; Artisan must be registered). |
 |                          | `claim_task`             | Atomically claim a specific `ready` Task by ID (returns conflict on concurrent race loss).                                                                                                                                                                                                                                                                                 |
 | **Execution & Review**   | `post_task_status`       | Append a Status Post (shows as an overhead pixel speech bubble in the 2D Workshop Stage & Atelier), renew the Claim Lease, and return a compact `{ task, activity }` payload.                                                                                                                                                                                              |
-|                          | `request_review`         | Move to `awaiting_review`, pause Claim Lease expiration, and light up the Foreman's Review Lantern.                                                                                                                                                                                                                                                                        |
-|                          | `complete_task`          | Submit structured `result` (`summary`, `artifacts`, `metadata`) and return `unblockedTasks` for newly promoted downstream `blockedBy` dependents (or route to `awaiting_review`).                                                                                                                                                                                          |
+|                          | `request_review`         | Move to `awaiting_review` (always, regardless of auto-approve policy), pause Claim Lease expiration, append a pending Review Round with typed `deliverables` + `checkedChecklistIds`, and light up the Foreman's Review Lantern.                                                                                                                                           |
+|                          | `complete_task`          | Submit structured `result` (`summary`, `artifacts`, `metadata`, typed `deliverables`) and return `unblockedTasks` for newly promoted downstream `blockedBy` dependents, route to `awaiting_review` per Task/Project review policy, or auto-approve (`task.auto_approved`) when policy bypasses a default-review Project.                                                   |
 |                          | `fail_task`              | Record failure reason and free the Artisan.                                                                                                                                                                                                                                                                                                                                |
 |                          | `release_task`           | Voluntarily return a claimed Task to `ready` with a handoff note.                                                                                                                                                                                                                                                                                                          |
 | **Foreman Controls**     | `assign_task`            | Assign a `ready` Task directly to a specific Artisan (`@ForemanOnly`, forwards `X-Kobo-Admin-Token` when configured).                                                                                                                                                                                                                                                      |
-|                          | `resolve_review`         | Approve an `awaiting_review` Task to `completed` (returning `unblockedTasks` for promoted dependents) or request changes back to `in_progress`/`ready` (`@ForemanOnly`).                                                                                                                                                                                                   |
+|                          | `resolve_review`         | Approve an `awaiting_review` Task to `completed` (returning `unblockedTasks`; `CHECKLIST_INCOMPLETE` when policy requires all required checklist items) or request changes with inline `comments`, `checklistUpdates`, and `reassignToSameArtisan` affinity back to `in_progress`/`ready` (`@ForemanOnly`).                                                                |
 |                          | `cancel_task`            | Cancel a non-terminal Task and clear any active Claim Lease (`@ForemanOnly`).                                                                                                                                                                                                                                                                                              |
 |                          | `requeue_task`           | Requeue a `failed` or `cancelled` Task back to `pending`/`ready` based on blocker completion (`@ForemanOnly`).                                                                                                                                                                                                                                                             |
+| **Execution & Review**   | `get_review_feedback`    | Read the latest Review Round (decision, inline comments), `revisionCount`, and unchecked checklist items for a Task — the revision brief after `request_changes`.                                                                                                                                                                                                          |
 | **Identity & Presence**  | `upsert_artisan_profile` | Register or customize handle, display name, capability tags, `maxConcurrentTasks`, and layered `spriteConfig` traits, while rebinding the active MCP session handle and stdio presence heartbeat.                                                                                                                                                                          |
 |                          | `heartbeat_artisan`      | Send an explicit presence heartbeat for an Artisan (defaults to the active session handle); renews Claim Leases for **all** active tasks and returns `renewedTaskIds`.                                                                                                                                                                                                     |
 
-### 7 Live `kobo://` MCP Resources
+### 9 Live `kobo://` MCP Resources
 
 - `kobo://projects` — All workshop Projects and metadata.
 - `kobo://tasks/ready` — Compact (`summaryOnly`) `ready` Task Pool ordered by priority (optionally scoped by `KOBO_PROJECT_ID`).
@@ -145,13 +147,14 @@ All 18 tools are registered via `registerTool` with MCP `ToolAnnotations` (`read
 - `kobo://tasks/{taskId}` — Full `TaskDetail` snapshot with compact Subtask summaries and Activity Log.
 - `kobo://artisans` — Registered Artisans, capabilities, sprite configs, and live presence.
 - `kobo://projects/{projectId}/telemetry` — Project token/cost telemetry: usage rollup by model and Artisan, task counts, retries, and budget-exceeded task IDs (also `GET /api/projects/:id/telemetry`).
+- `kobo://projects/{projectId}/reviews/pending` — Review Queue: `awaiting_review` Tasks oldest-first with latest round, `waitingSince`, and deliverable counts (also `GET /api/projects/:id/reviews/pending`).
 - `kobo://meta` — Server metadata (`name`, `version`, `KOBO_SCHEMA_VERSION`, `startedAt`, active `agentHandle`, `defaultProjectId`).
 
 ---
 
 ## Dashboard Views, Tasks Tree, Atelier & UI Capabilities
 
-Unified top navigation links **Workshop (`/`)**, **Tasks (`/tasks`)**, and **Atelier (`/atelier`)**, preserving the active `Project`, live `@Sse('/api/events')` stream (`task.*`, including `task.archived` and `task.unarchived`, `artisan.presence`, and 15s `ping` keep-alives), and any open `Task Inspector` modal across routes. The frontend stream client automatically recovers from `EventSource.CLOSED` HTTP/proxy errors and silent half-open connections via capped exponential backoff (`1s`–`30s` + jitter), a `40s` `ping` staleness watchdog, `online`/`visibilitychange` fast-retry, initial boot retry, open `Task Inspector` resync on reconnect, and a clickable `Reconnecting` header pill for immediate manual reconnect.
+Unified top navigation links **Workshop (`/`)**, **Tasks (`/tasks`)**, and **Atelier (`/atelier`)**, preserving the active `Project`, live `@Sse('/api/events')` stream (`task.*`, including `task.archived`, `task.unarchived`, `task.changes_requested`, and `task.auto_approved`, `artisan.presence`, and 15s `ping` keep-alives), and any open `Task Inspector` modal across routes. The frontend stream client automatically recovers from `EventSource.CLOSED` HTTP/proxy errors and silent half-open connections via capped exponential backoff (`1s`–`30s` + jitter), a `40s` `ping` staleness watchdog, `online`/`visibilitychange` fast-retry, initial boot retry, open `Task Inspector` resync on reconnect, and a clickable `Reconnecting` header pill for immediate manual reconnect.
 
 ### Workshop-First Home (`/`)
 
@@ -178,6 +181,12 @@ Navigate to `/atelier` (`大工房`) from the header or Workshop Stage for an ex
 - **Camera & Ambiance:** Crisp pixel zoom, drag-to-pan, optional Artisan camera follow-lock, and shoji window lighting/weather presets (`Auto`, `Morning`, `Dusk`, `Night`, `Rain`) alongside task-count-reactive scroll and completed-artifact props.
 - **Director Mode:** Non-mutating client-side rehearsal controls to spawn a 4-archetype demo cast, trigger choreography beats (`Claim Scroll`, `Craft`, `Speech`, `Review`, `Complete`, `Fail`, `Rest at Tea Hearth`), and control playback (`0.25×`, `1×`, `2×`, pause, and single-frame `◀`/`▶` stepping).
 - **Sprite Loupe:** Close-up inspection lens displaying the selected Artisan's `16×32` animation frame strip and animated `48×48` pixel portrait expressions.
+
+### Structured Review Loop & Deliverables
+
+- **Review Queue Drawer:** Clicking the amber Review Counter lantern (Workshop Stage or Atelier) or the header awaiting-review pill opens a slide-over queue of `awaiting_review` Tasks oldest-first (`GET /api/projects/:id/reviews/pending?limit=&offset=`, paginated), showing submitter, relative wait, and deliverable summary (e.g. `1 PR · 2 diffs`); clicking an item opens the Task Inspector on its Review & Deliverables tab.
+- **Review & Deliverables Tab:** Typed deliverable cards (`pr`/`url` external links, highlighted `diff`, safe-Markdown reports, click-to-load screenshot thumbnails with lightbox (Artisan-supplied URIs never auto-load), collapsible `log`/`file` with copy — `http(s)` URIs only), an interactive acceptance checklist (`Required` badges; Approve disabled with hint when policy requires all required items), per-card `+ Comment` draft inline comments, a Foreman decision bar (feedback, prefer-same-Artisan affinity, Approve / Request Changes; only while `awaiting_review`), and a versioned round-history accordion with deliverables, comments, and decision notes.
+- **Project Review Policy:** Project Settings edits `reviewPolicy` via `PATCH /api/projects/:id` — default-require-review, auto-approve up to priority (`Disabled` / `Low (0)` / `Medium (1)`), auto-approve and always-require-review tag lists, and require-all-checklist-items gating. See `docs/plans/structured-review-loop.md` and ADR 0019.
 
 ### Markdown Task Descriptions, Localization & Mobile Controls
 

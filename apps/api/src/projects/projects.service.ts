@@ -11,6 +11,7 @@ import type {
   WebhookSubscriptionInput,
 } from '@kobo/shared';
 import {
+  createDefaultReviewPolicy,
   CreateProjectSchema,
   UpdateProjectSchema,
   WebhookSubscriptionInputSchema,
@@ -24,6 +25,7 @@ export function toProjectDto(doc: ProjectDocument): Project {
     name: doc.name,
     description: doc.description ?? '',
     webhooks: doc.webhooks ?? [],
+    reviewPolicy: { ...createDefaultReviewPolicy(), ...(doc.reviewPolicy ?? {}) },
     createdAt: doc.createdAt.toISOString(),
     updatedAt: doc.updatedAt.toISOString(),
   };
@@ -51,6 +53,7 @@ export class ProjectsService implements OnModuleInit {
           name: 'Default Workshop',
           description: 'Built-in Kobo task workshop pool',
           webhooks: [],
+          reviewPolicy: createDefaultReviewPolicy(),
         },
       },
       { upsert: true, returnDocument: 'after' },
@@ -112,6 +115,7 @@ export class ProjectsService implements OnModuleInit {
       name: parsed.data.name,
       description: parsed.data.description,
       webhooks: [],
+      reviewPolicy: parsed.data.reviewPolicy ?? createDefaultReviewPolicy(),
     });
     return toProjectDto(created);
   }
@@ -128,6 +132,17 @@ export class ProjectsService implements OnModuleInit {
     }
     if (parsed.data.name !== undefined) doc.name = parsed.data.name;
     if (parsed.data.description !== undefined) doc.description = parsed.data.description;
+    // Merge semantics: a partial reviewPolicy patches only the fields it
+    // names; omitted fields keep their stored values instead of resetting
+    // to defaults.
+    if (parsed.data.reviewPolicy !== undefined) {
+      doc.reviewPolicy = {
+        ...createDefaultReviewPolicy(),
+        ...(doc.reviewPolicy ?? {}),
+        ...parsed.data.reviewPolicy,
+      };
+      doc.markModified('reviewPolicy');
+    }
     await doc.save();
     return toProjectDto(doc);
   }

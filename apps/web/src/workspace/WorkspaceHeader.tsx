@@ -4,8 +4,10 @@ import {
   ClipboardList,
   Columns2,
   Hammer,
+  Lamp,
   Languages,
   Plus,
+  Settings,
   Radio,
   Sparkles,
   Users,
@@ -229,8 +231,9 @@ function WorkspaceHeaderLanguageSwitcher() {
 function WorkspaceHeaderModalTriggers() {
   const { t } = useTranslation();
   const {
-    state: { artisans, tasks },
-    actions: { openModal },
+    state: { artisans, tasks, awaitingReviewCount, activeProject },
+    actions: { openModal, openReviewQueue },
+    meta: { capabilities },
   } = useWorkshop();
   const unroutableCount = tasks.filter(
     (task) => task.status === 'ready' && task.unroutableNotifiedAt,
@@ -250,6 +253,16 @@ function WorkspaceHeaderModalTriggers() {
 
   return (
     <>
+      {awaitingReviewCount > 0 && (
+        <button
+          type="button"
+          onClick={openReviewQueue}
+          className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/80 bg-amber-950/70 px-2.5 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-900/70 focus-visible:outline-2 focus-visible:outline-amber-300"
+        >
+          <Lamp className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+          {t('review.queue.pill', { count: awaitingReviewCount })}
+        </button>
+      )}
       {unroutableCount > 0 && (
         <a
           href="/tasks?filter=unroutable"
@@ -274,6 +287,16 @@ function WorkspaceHeaderModalTriggers() {
       >
         ${totalCost.toFixed(2)} · {Math.round(totalTokens / 1000)}k tok
       </button>
+      {activeProject && capabilities.canUpdateProject && (
+        <button
+          type="button"
+          onClick={() => openModal('projectSettings')}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 px-2.5 py-1.5 text-xs text-stone-200 hover:bg-stone-800 sm:px-3 sm:py-2 sm:text-sm"
+        >
+          <Settings className="h-4 w-4 text-amber-400" aria-hidden="true" />
+          <span>{t('header.projectSettings')}</span>
+        </button>
+      )}
       <button
         type="button"
         onClick={() => openModal('webhooks')}

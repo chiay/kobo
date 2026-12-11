@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Inject, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Inject, Param, Patch, Post, Query } from '@nestjs/common';
 import type {
   CreateProjectInput,
   UpdateProjectInput,
@@ -7,6 +7,7 @@ import type {
 import { ForemanOnly } from '../artisans/kobo-auth.guard';
 import { ProjectsService } from './projects.service';
 import { TelemetryService } from '../tasks/telemetry.service';
+import { TasksService } from '../tasks/tasks.service';
 
 @Controller()
 export class ProjectsController {
@@ -15,6 +16,8 @@ export class ProjectsController {
     private readonly projectsService: ProjectsService,
     @Inject(TelemetryService)
     private readonly telemetryService: TelemetryService,
+    @Inject(TasksService)
+    private readonly tasksService: TasksService,
   ) {}
 
   @Get('health')
@@ -38,6 +41,19 @@ export class ProjectsController {
   async getProjectTelemetry(@Param('id') id: string) {
     const resolvedProjectId = await this.projectsService.resolveProjectId(id);
     return this.telemetryService.getProjectTelemetry(resolvedProjectId);
+  }
+
+  @Get('projects/:id/reviews/pending')
+  async listPendingReviews(
+    @Param('id') id: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.tasksService.listPendingReviews(
+      id,
+      limit !== undefined ? Number(limit) : undefined,
+      offset !== undefined ? Number(offset) : undefined,
+    );
   }
 
   @Get('projects/:id')

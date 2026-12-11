@@ -33,6 +33,10 @@ export function toTaskDto(doc: TaskDocument): Task {
     usageTotals: doc.usageTotals ?? createEmptyUsageRollup(),
     unroutableNotifiedAt: doc.unroutableNotifiedAt ? doc.unroutableNotifiedAt.toISOString() : null,
     result: doc.result ?? null,
+    reviewChecklist: doc.reviewChecklist ?? [],
+    reviewRounds: doc.reviewRounds ?? [],
+    revisionCount: doc.revisionCount ?? 0,
+    preferredAssigneeId: doc.preferredAssigneeId ?? null,
     failureReason: doc.failureReason ?? null,
     archivedAt: doc.archivedAt ? doc.archivedAt.toISOString() : null,
     createdAt: doc.createdAt.toISOString(),
@@ -58,6 +62,7 @@ export function toTaskSummaryDto(doc: TaskDocument): TaskSummary {
     budgetUsd: doc.budgetUsd ?? null,
     totalCostUsd: doc.usageTotals?.totalCostUsd ?? 0,
     unroutableNotifiedAt: doc.unroutableNotifiedAt ? doc.unroutableNotifiedAt.toISOString() : null,
+    revisionCount: doc.revisionCount ?? 0,
     archivedAt: doc.archivedAt ? doc.archivedAt.toISOString() : null,
     updatedAt: doc.updatedAt.toISOString(),
   };

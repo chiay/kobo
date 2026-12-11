@@ -246,48 +246,99 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
     'request_review',
     {
       description:
-        'Pause an in_progress Task into awaiting_review with a question or summary for a human Foreman (pauses Claim Lease expiration).',
+        'Pause an in_progress Task into awaiting_review with a question or summary for a human Foreman (pauses Claim Lease expiration). Accepts typed deliverables and checkedChecklistIds self-checks; always awaits review regardless of project auto-approve policy.',
       inputSchema: {
         taskId: z.string().min(1),
         ...RequestReviewSchema.shape,
       },
       annotations: { openWorldHint: false },
     },
-    async ({ taskId, message, actorId, usage }) =>
-      runTool(() => api.requestReview(taskId, message, actorId || activeHandle, usage)),
+    async ({ taskId, message, actorId, usage, deliverables, checkedChecklistIds }) =>
+      runTool(() =>
+        api.requestReview(taskId, message, actorId || activeHandle, usage, {
+          deliverables,
+          checkedChecklistIds,
+        }),
+      ),
   );
 
   server.registerTool(
     'resolve_review',
     {
       description:
-        'Resolve an awaiting_review Task by approving it to completed or requesting changes back to in_progress/ready (Foreman-scoped).',
+        'Resolve an awaiting_review Task by approving it to completed or requesting changes back to in_progress/ready (Foreman-scoped). Supports inline comments (artifactId/checklistItemId), checklistUpdates, and reassignToSameArtisan affinity.',
       inputSchema: {
         taskId: z.string().min(1),
         ...ResolveReviewSchema.shape,
       },
       annotations: { openWorldHint: false },
     },
-    async ({ taskId, decision, message, foremanId }) =>
-      runTool(() => api.resolveReview(taskId, { decision, message, foremanId })),
+    async ({
+      taskId,
+      decision,
+      message,
+      foremanId,
+      comments,
+      checklistUpdates,
+      reassignToSameArtisan,
+    }) =>
+      runTool(() =>
+        api.resolveReview(taskId, {
+          decision,
+          message,
+          foremanId,
+          comments,
+          checklistUpdates,
+          reassignToSameArtisan,
+        }),
+      ),
+  );
+
+  server.registerTool(
+    'get_review_feedback',
+    {
+      description:
+        'Fetch structured review feedback for a Task: latest review round (decision message, inline comments, deliverables), revisionCount, status, and unchecked checklist items. Call this after task.changes_requested before revising.',
+      inputSchema: {
+        taskId: z.string().min(1),
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ taskId }) => runTool(() => api.getReviewFeedback(taskId)),
   );
 
   server.registerTool(
     'complete_task',
     {
       description:
-        'Mark an in_progress Task completed with a structured result summary (or route to awaiting_review if requireReview is set).',
+        'Mark an in_progress Task completed with a structured result summary (routes to awaiting_review when the Task or project review policy requires review; auto-approve rules may bypass). Accepts typed deliverables and checkedChecklistIds self-checks.',
       inputSchema: {
         taskId: z.string().min(1),
-        ...TaskResultSchema.shape,
+        summary: TaskResultSchema.shape.summary,
+        artifacts: TaskResultSchema.shape.artifacts,
+        metadata: TaskResultSchema.shape.metadata,
         actorId: CompleteTaskSchema.shape.actorId,
         usage: CompleteTaskSchema.shape.usage,
+        deliverables: CompleteTaskSchema.shape.deliverables,
+        checkedChecklistIds: CompleteTaskSchema.shape.checkedChecklistIds,
       },
       annotations: { openWorldHint: false },
     },
-    async ({ taskId, summary, artifacts, metadata, actorId, usage }) =>
+    async ({
+      taskId,
+      summary,
+      artifacts,
+      metadata,
+      actorId,
+      usage,
+      deliverables,
+      checkedChecklistIds,
+    }) =>
       runTool(() =>
-        api.completeTask(taskId, { summary, artifacts, metadata }, actorId || activeHandle, usage),
+        api.completeTask(taskId, { summary, artifacts, metadata }, actorId || activeHandle, usage, {
+          deliverables,
+          checkedChecklistIds,
+        }),
       ),
   );
 
@@ -530,6 +581,36 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
     async (uri, { projectId }) => {
       const resolvedId = Array.isArray(projectId) ? projectId[0] : String(projectId);
       return runResource(uri, () => api.getProjectTelemetry(resolvedId));
+    },
+  );
+
+  server.registerResource(
+    'kobo-project-pending-reviews',
+    new ResourceTemplate('kobo://projects/{projectId}/reviews/pending', {
+      list: async () => {
+        try {
+          const projects = await api.listProjects();
+          return {
+            resources: projects.map((project) => ({
+              uri: `kobo://projects/${project.slug}/reviews/pending`,
+              name: `${project.name} pending reviews`,
+              description: `Pending reviews in project ${project.slug}`,
+              mimeType: 'application/json',
+            })),
+          };
+        } catch {
+          return { resources: [] };
+        }
+      },
+    }),
+    {
+      description:
+        'List awaiting_review Tasks for a specific Project (by ObjectId or slug), oldest first, with latest round and deliverable count.',
+      mimeType: 'application/json',
+    },
+    async (uri, { projectId }) => {
+      const id = Array.isArray(projectId) ? projectId[0] : String(projectId);
+      return runResource(uri, () => api.listPendingReviews(id));
     },
   );
 

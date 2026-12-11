@@ -54,6 +54,18 @@ _Avoid_: Parallelism limit, slot count (in prose)
 Structured token/cost records (`usage`) attached to Task activity and rolled up per Task, Artisan, model, and Project, with optional per-Task `budgetUsd` guardrails.
 _Avoid_: Billing, metering
 
+**Review Round**:
+One versioned submission of a Task for Foreman review, carrying its summary, typed Deliverables, decision, and inline comments (`pending`, `approved`, or `changes_requested`).
+_Avoid_: Review attempt, submission version
+
+**Deliverable**:
+A typed artifact attached to a Review Round (`pr`, `diff`, `file`, `log`, `screenshot`, `markdown`, or `url`) that the Foreman inspects at the Review Counter.
+_Avoid_: Attachment, output file
+
+**Review Queue**:
+The oldest-first list of Tasks awaiting Foreman review, opened from the Review Counter lantern or header pill.
+_Avoid_: Approval inbox
+
 **Task Archive**:
 Orthogonal retirement of finished (`completed`, `cancelled`, or `failed`) Tasks via an `archivedAt` timestamp, removing them from the active Task Pool, Home list, and Completed Shelf while preserving their final status and activity history.
 _Avoid_: Soft delete, trash bin

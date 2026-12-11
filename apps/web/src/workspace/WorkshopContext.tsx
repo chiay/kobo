@@ -5,11 +5,13 @@ import type {
   Artisan,
   CreateProjectInput,
   CreateTaskInput,
+  PendingReviewItem,
   Project,
   ProjectTelemetrySummary,
   RegisterArtisanInput,
   ResolveReviewInput,
   UpdateArtisanInput,
+  UpdateProjectInput,
   Task,
   TaskArchiveFilter,
   TaskDetail,
@@ -24,7 +26,8 @@ import type { WorkshopSceneProjection } from '../workshop/sceneProjection';
 export type WorkspaceView = 'split' | 'stage';
 export type TasksPageView = 'tree' | 'kanban' | 'table';
 export type WorkshopModalId =
-  'createTask' | 'createProject' | 'artisans' | 'webhooks' | 'telemetry';
+  'createTask' | 'createProject' | 'artisans' | 'webhooks' | 'telemetry' | 'projectSettings';
+export type InspectorTab = 'details' | 'review';
 export type DescriptionRenderMode = 'markdown' | 'plain';
 
 export interface ClearShelfNotice {
@@ -56,6 +59,9 @@ export interface WorkshopState {
   isClearingShelf: boolean;
   clearShelfNotice: ClearShelfNotice | null;
   telemetry: ProjectTelemetrySummary | null;
+  reviewQueueOpen: boolean;
+  awaitingReviewCount: number;
+  inspectorTab: InspectorTab;
 }
 
 export interface WorkshopActions {
@@ -73,8 +79,13 @@ export interface WorkshopActions {
   selectStation: (station: WorkshopStation) => void;
   selectArtisanFromStage: (artisanId: string, activeTaskId: string | null) => void;
   createProject: (input: CreateProjectInput) => Promise<boolean>;
+  updateProject: (projectId: string, input: UpdateProjectInput) => Promise<void>;
+  openReviewQueue: () => void;
+  closeReviewQueue: () => void;
+  fetchPendingReviews: () => Promise<PendingReviewItem[] | null>;
+  setInspectorTab: (tab: InspectorTab) => void;
   createTask: (input: CreateTaskInput) => Promise<boolean>;
-  openTask: (taskId: string) => Promise<void>;
+  openTask: (taskId: string, tab?: InspectorTab) => Promise<void>;
   closeTask: () => void;
   updateTask: (taskId: string, input: UpdateTaskInput) => Promise<void>;
   addSubtask: (parentTaskId: string, projectId: string, title: string) => Promise<boolean>;
@@ -104,6 +115,7 @@ export interface WorkshopMeta {
     canArchiveTask: boolean;
     canUnarchiveTask: boolean;
     canClearShelf: boolean;
+    canUpdateProject: boolean;
   };
 }
 

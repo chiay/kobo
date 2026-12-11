@@ -210,8 +210,8 @@ export class TelemetryService {
     const filter: Record<string, unknown> = { _id: task._id };
     const update: Record<string, unknown> = { $inc: prepared.incPayload };
     if (key) {
-      filter.usageIdempotencyKeys = { $ne: key };
-      update.$addToSet = { usageIdempotencyKeys: key };
+      filter.usageIdempotencyKeys = { $nin: [`status:${key}`, key] };
+      update.$addToSet = { usageIdempotencyKeys: `status:${key}` };
     }
     const before = await this.taskModel.findOneAndUpdate(filter, update, {
       returnDocument: 'before',

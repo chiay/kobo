@@ -98,6 +98,8 @@ export const WORKSHOP_EVENT_TYPES = [
   'task.unarchived',
   'task.unroutable',
   'task.budget_exceeded',
+  'task.changes_requested',
+  'task.auto_approved',
   'artisan.presence',
 ] as const;
 export type WorkshopEventType = (typeof WORKSHOP_EVENT_TYPES)[number];
@@ -126,12 +128,81 @@ export interface WebhookSubscription {
   enabled: boolean;
 }
 
+export const DELIVERABLE_KINDS = [
+  'pr',
+  'diff',
+  'file',
+  'log',
+  'screenshot',
+  'markdown',
+  'url',
+] as const;
+export type DeliverableKind = (typeof DELIVERABLE_KINDS)[number];
+
+export interface DeliverableArtifact {
+  id: string;
+  kind: DeliverableKind;
+  label: string;
+  uri?: string;
+  content?: string;
+  mimeType?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface ReviewChecklistItem {
+  id: string;
+  label: string;
+  required: boolean;
+  checked: boolean;
+  checkedBy?: string | null;
+  note?: string;
+}
+
+export interface ReviewComment {
+  id: string;
+  artifactId?: string;
+  checklistItemId?: string;
+  body: string;
+}
+
+export interface ReviewRound {
+  round: number;
+  submittedBy: string;
+  submittedAt: string;
+  summary: string;
+  deliverables: DeliverableArtifact[];
+  status: 'pending' | 'approved' | 'changes_requested';
+  reviewerId: string | null;
+  reviewedAt: string | null;
+  decisionMessage: string | null;
+  comments: ReviewComment[];
+}
+
+export interface ProjectReviewPolicy {
+  defaultRequireReview: boolean;
+  autoApproveMaxPriority: TaskPriority | null;
+  autoApproveTags: string[];
+  requireReviewTags: string[];
+  requireAllChecklistItems: boolean;
+}
+
+export function createDefaultReviewPolicy(): ProjectReviewPolicy {
+  return {
+    defaultRequireReview: false,
+    autoApproveMaxPriority: null,
+    autoApproveTags: [],
+    requireReviewTags: [],
+    requireAllChecklistItems: false,
+  };
+}
+
 export interface Project {
   id: string;
   slug: string;
   name: string;
   description: string;
   webhooks: WebhookSubscription[];
+  reviewPolicy: ProjectReviewPolicy;
   createdAt: string;
   updatedAt: string;
 }
@@ -262,6 +333,7 @@ export interface Artisan {
 export interface TaskResult {
   summary: string;
   artifacts?: string[];
+  deliverables?: DeliverableArtifact[];
   metadata?: Record<string, unknown>;
 }
 
@@ -289,6 +361,10 @@ export interface Task {
   usageTotals: UsageRollup;
   unroutableNotifiedAt: string | null;
   result: TaskResult | null;
+  reviewChecklist: ReviewChecklistItem[];
+  reviewRounds: ReviewRound[];
+  revisionCount: number;
+  preferredAssigneeId: string | null;
   failureReason: string | null;
   archivedAt: string | null;
   createdAt: string;
@@ -354,8 +430,24 @@ export interface TaskSummary {
   budgetUsd: number | null;
   totalCostUsd: number;
   unroutableNotifiedAt: string | null;
+  revisionCount: number;
   archivedAt: string | null;
   updatedAt: string;
+}
+
+export interface ReviewFeedbackSummary {
+  taskId: string;
+  status: TaskStatus;
+  revisionCount: number;
+  latestRound: ReviewRound | null;
+  uncheckedChecklistItems: ReviewChecklistItem[];
+}
+
+export interface PendingReviewItem {
+  task: TaskSummary;
+  latestRound: ReviewRound | null;
+  waitingSince: string;
+  deliverableCount: number;
 }
 
 export interface ArchiveTaskResult {

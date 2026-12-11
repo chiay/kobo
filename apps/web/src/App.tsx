@@ -2,10 +2,12 @@ import './i18n';
 import { AxiosSseWorkshopTransport, type WorkshopTransport } from './api/transport';
 import { AtelierPage } from './atelier/AtelierPage';
 import { ArtisansModal } from './components/ArtisansModal';
+import { ReviewQueueDrawer } from './components/ReviewQueueDrawer';
 import { TelemetryModal } from './components/TelemetryModal';
 import { WebhooksModal } from './components/WebhooksModal';
 import { CreateProjectModal } from './workspace/CreateProjectModal';
 import { CreateTaskModal } from './workspace/CreateTaskModal';
+import { ProjectSettingsModal } from './workspace/ProjectSettingsModal';
 import { TaskInspectorModal } from './workspace/TaskInspectorModal';
 import { TasksPage } from './workspace/TasksPage';
 import { usePathnameRoute, type KoboRoute } from './workspace/usePathnameRoute';
@@ -32,6 +34,8 @@ function WorkshopOverlays() {
       <CreateTaskModal />
       <CreateProjectModal />
       <TaskInspectorModal />
+      <ProjectSettingsModal />
+      <ReviewQueueDrawer />
       <WebhooksModal
         open={state.activeModal === 'webhooks'}
         project={state.activeProject}
