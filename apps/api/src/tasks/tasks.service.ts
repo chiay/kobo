@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
@@ -28,9 +29,12 @@ import {
   canTransitionTask,
   computeSubtaskRollup,
   evaluateClearShelf,
+  getMissingCapabilities,
+  matchesCapability,
   isArchivableTaskStatus,
   isTerminalTaskStatus,
   type ArchiveCompletedResult,
+  type ClaimNextTaskResult,
   type ArchiveTaskResult,
   type CreateTaskInput,
   type GetTaskQuery,
@@ -52,6 +56,7 @@ import { TaskModel, type TaskDocument } from './task.schema';
 import { TaskActivityModel, type TaskActivityDocument } from './task-activity.schema';
 import { toActivityDto, toSubtaskSummaryDto, toTaskDto, toTaskSummaryDto } from './task.mapper';
 import { WorkshopSchedulerService } from './workshop-scheduler.service';
+import { TelemetryService } from './telemetry.service';
 
 export { toActivityDto, toSubtaskSummaryDto, toTaskDto, toTaskSummaryDto };
 
@@ -105,6 +110,8 @@ export class TasksService {
     private readonly artisansService: ArtisansService,
     @Inject(WorkshopSchedulerService)
     private readonly schedulerService: WorkshopSchedulerService,
+    @Inject(TelemetryService)
+    private readonly telemetryService: TelemetryService,
     @Inject(CLOCK_TOKEN)
     private readonly clock: Clock,
     @Inject(EventEmitter2)
@@ -170,11 +177,15 @@ export class TasksService {
       priority: data.priority,
       tags: data.tags,
       requiredCapabilities: data.requiredCapabilities,
+      preferredCapabilities: data.preferredCapabilities,
+      routingMode: data.routingMode,
       blockedBy: data.blockedBy,
       scheduledAt,
       requireReview: data.requireReview,
       leaseDurationSeconds: data.leaseDurationSeconds,
       maxRetries: data.maxRetries,
+      budgetUsd: data.budgetUsd ?? null,
+      unroutableNotifiedAt: null,
       assigneeId: null,
       leaseExpiresAt: null,
       retryCount: 0,
@@ -254,7 +265,7 @@ export class TasksService {
     }
     if (q.summaryOnly) {
       query.select(
-        'projectId parentTaskId title status priority tags requiredCapabilities blockedBy requireReview assigneeId archivedAt updatedAt',
+        'projectId parentTaskId title status priority tags requiredCapabilities preferredCapabilities routingMode blockedBy requireReview assigneeId budgetUsd usageTotals unroutableNotifiedAt archivedAt updatedAt',
       );
       const docs = await query.exec();
       return docs.map(toTaskSummaryDto);
@@ -412,6 +423,17 @@ export class TasksService {
     if (data.tags !== undefined) doc.tags = data.tags;
     if (data.requiredCapabilities !== undefined)
       doc.requiredCapabilities = data.requiredCapabilities;
+    if (data.preferredCapabilities !== undefined)
+      doc.preferredCapabilities = data.preferredCapabilities;
+    if (data.routingMode !== undefined) doc.routingMode = data.routingMode;
+    if (data.budgetUsd !== undefined) doc.budgetUsd = data.budgetUsd;
+    if (
+      data.requiredCapabilities !== undefined ||
+      data.preferredCapabilities !== undefined ||
+      data.routingMode !== undefined
+    ) {
+      doc.unroutableNotifiedAt = null;
+    }
     if (data.blockedBy !== undefined) {
       await this.assertNoDependencyCycle(doc._id.toString(), data.blockedBy);
       doc.blockedBy = data.blockedBy;
@@ -488,13 +510,13 @@ export class TasksService {
           status: 'in_progress',
           assigneeId,
           leaseExpiresAt,
+          unroutableNotifiedAt: null,
         },
       },
       { returnDocument: 'after' },
     );
     if (!claimed) return null;
 
-    await this.artisansService.setWorkingTask(assigneeId, claimed._id.toString());
     await this.activityModel.create({
       taskId: claimed._id.toString(),
       actorType,
@@ -514,68 +536,282 @@ export class TasksService {
     return dto;
   }
 
-  async claimTask(taskId: string, raw: unknown, fallbackActorId: string): Promise<Task> {
+  private scoreCandidate(task: TaskDocument, offered: string[], now: Date): number {
+    const preferred = task.preferredCapabilities ?? [];
+    const preferredMatched = preferred.filter((c) =>
+      offered.some((o) => matchesCapability(c, o)),
+    ).length;
+    const preferredRatio = preferred.length ? preferredMatched / preferred.length : 0;
+    const required = task.requiredCapabilities ?? [];
+    const specializationBonus = required.length
+      ? required.filter((c) => offered.some((o) => matchesCapability(c, o))).length /
+        Math.max(offered.length, 1)
+      : 0;
+    const ageMinutes = Math.max(0, (now.getTime() - task.createdAt.getTime()) / 60_000);
+    const missing = getMissingCapabilities(required, offered).length;
+    return (
+      (task.priority ?? 1) * 100 +
+      preferredRatio * 40 +
+      Math.min(specializationBonus, 1) * 20 +
+      Math.min(ageMinutes * 0.5, 30) -
+      missing * 200
+    );
+  }
+
+  /**
+   * Resolve who is claiming (H4). An authenticated/claimed Artisan actor may
+   * only claim as itself; a Foreman may name the Artisan in the body.
+   */
+  private async resolveClaimant(
+    bodyArtisanId: string | undefined,
+    fallback: string | TaskActor,
+  ): Promise<{
+    assigneeId: string;
+    artisanDoc: Awaited<ReturnType<ArtisansService['findByIdOrHandle']>>;
+  }> {
+    const actor: TaskActor =
+      typeof fallback === 'string' ? { actorType: 'artisan', actorId: fallback } : fallback;
+    if (actor.actorType === 'artisan' && bodyArtisanId && bodyArtisanId !== actor.actorId) {
+      const [actorDoc, bodyDoc] = await Promise.all([
+        this.artisansService.findByIdOrHandle(actor.actorId),
+        this.artisansService.findByIdOrHandle(bodyArtisanId),
+      ]);
+      const sameArtisan = actorDoc && bodyDoc && actorDoc._id.toString() === bodyDoc._id.toString();
+      if (!sameArtisan) {
+        throw new ForbiddenException({
+          code: 'ARTISAN_MISMATCH',
+          message: `Artisan "${actor.actorId}" cannot claim tasks as "${bodyArtisanId}"`,
+        });
+      }
+    }
+    const assigneeId = bodyArtisanId || actor.actorId;
+    const artisanDoc = await this.artisansService.findByIdOrHandle(assigneeId);
+    if (!artisanDoc) {
+      // H4: unregistered ('ghost') claimants bypassed capability routing
+      // and concurrency caps entirely. Registration is required to claim.
+      throw new ConflictException({
+        code: 'UNREGISTERED_ARTISAN',
+        message: `Artisan "${assigneeId}" is not registered; register before claiming tasks`,
+      });
+    }
+    return { assigneeId: artisanDoc.handle, artisanDoc };
+  }
+
+  private assertWithinBudget(doc: TaskDocument): void {
+    if (this.telemetryService.isOverBudget(doc)) {
+      throw new ConflictException({
+        code: 'BUDGET_EXCEEDED',
+        message: `Task "${doc._id.toString()}" has exceeded its budget and cannot be claimed until the budget is raised`,
+        budgetUsd: doc.budgetUsd,
+        totalCostUsd: doc.usageTotals?.totalCostUsd ?? 0,
+      });
+    }
+  }
+
+  /**
+   * Atomic lifecycle transition (H3/M2): the status+assignee condition, the
+   * field changes, the usage $inc, and the usage idempotency-key claim all
+   * land in one findOneAndUpdate. Only the winning caller releases slots,
+   * records Artisan usage, or writes the activity — stale/double
+   * transitions conflict instead of corrupting slots or double-counting.
+   */
+  private async atomicTransition(
+    doc: TaskDocument,
+    expectedStatus: TaskStatus,
+    setFields: Record<string, unknown>,
+    usage: Parameters<TelemetryService['recordUsage']>[2],
+    usageActorId: string | null,
+  ): Promise<{
+    updated: TaskDocument;
+    resolvedUsage?: ReturnType<TelemetryService['prepareUsage']>['resolvedUsage'];
+    duplicate: boolean;
+  }> {
+    const prepared = usage ? this.telemetryService.prepareUsage(usage) : null;
+    const key = usage?.idempotencyKey;
+    const filter: Record<string, unknown> = {
+      _id: doc._id,
+      status: expectedStatus,
+      assigneeId: doc.assigneeId,
+      archivedAt: null,
+    };
+    const update: Record<string, unknown> = { $set: setFields };
+    if (prepared) update.$inc = prepared.incPayload;
+    if (key) {
+      filter.usageIdempotencyKeys = { $ne: key };
+      update.$addToSet = { usageIdempotencyKeys: key };
+    }
+    const before = await this.taskModel.findOneAndUpdate(filter, update, {
+      returnDocument: 'before',
+    });
+    if (!before) {
+      if (key) {
+        const fresh = await this.taskModel.findById(doc._id).exec();
+        if (fresh && (fresh.usageIdempotencyKeys ?? []).includes(key)) {
+          return { updated: fresh, resolvedUsage: prepared?.resolvedUsage, duplicate: true };
+        }
+      }
+      const fresh = await this.taskModel.findById(doc._id).exec();
+      throw new ConflictException(
+        `Task "${doc._id.toString()}" changed concurrently (expected ${expectedStatus}, now ${fresh?.status ?? 'missing'}); transition not applied`,
+      );
+    }
+    const updated = (await this.taskModel.findById(doc._id).exec()) ?? before;
+    if (prepared) {
+      await this.telemetryService.applyArtisanUsage(usageActorId, prepared);
+      this.telemetryService.emitBudgetCrossing(
+        updated,
+        before.usageTotals?.totalCostUsd ?? 0,
+        prepared.costUsd,
+      );
+    }
+    return { updated, resolvedUsage: prepared?.resolvedUsage, duplicate: false };
+  }
+
+  async claimTask(taskId: string, raw: unknown, fallbackActor: string | TaskActor): Promise<Task> {
     const parsed = ClaimTaskSchema.safeParse(raw ?? {});
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
-    const assigneeId = parsed.data.artisanId || fallbackActorId;
-    const objectId = toValidObjectId(taskId);
-    if (!objectId) {
-      throw new NotFoundException(`Task "${taskId}" not found`);
+    const doc = await this.findTaskOrThrow(taskId);
+    this.assertTaskMutable(doc, 'claim');
+    const { assigneeId: resolvedAssignee, artisanDoc } = await this.resolveClaimant(
+      parsed.data.artisanId,
+      fallbackActor,
+    );
+    this.assertWithinBudget(doc);
+    const offered = artisanDoc?.capabilities ?? [];
+    if ((doc.routingMode ?? 'strict') === 'strict') {
+      const missingCapabilities = getMissingCapabilities(doc.requiredCapabilities ?? [], offered);
+      if (missingCapabilities.length > 0) {
+        throw new ConflictException({
+          code: 'MISSING_CAPABILITIES',
+          message: `Artisan "${resolvedAssignee}" is missing required capabilities`,
+          missingCapabilities,
+        });
+      }
     }
-    const exists = await this.taskModel
-      .findOne({ _id: { $eq: objectId } })
-      .select('_id status archivedAt')
-      .exec();
-    if (!exists) {
-      throw new NotFoundException(`Task "${taskId}" not found`);
+    const slot = await this.artisansService.tryReserveTaskSlot(resolvedAssignee, taskId);
+    if (!slot.reserved && !slot.alreadyReserved) {
+      throw new ConflictException({
+        code: 'CONCURRENCY_CAP_REACHED',
+        message: `Artisan "${resolvedAssignee}" is at concurrency cap`,
+        activeCount: slot.activeCount,
+        maxConcurrentTasks: slot.maxConcurrentTasks,
+      });
     }
-    this.assertTaskMutable(exists, 'claim');
-    const claimed = await this.atomicClaimById(taskId, assigneeId, 'artisan');
+    // alreadyReserved (L2): the slot is already ours for this Task; proceed
+    // without owning a rollback of a slot we did not just take.
+    let claimed: Task | null;
+    try {
+      claimed = await this.atomicClaimById(taskId, resolvedAssignee, 'artisan');
+    } catch (err) {
+      if (slot.reserved) await this.artisansService.releaseTaskSlot(resolvedAssignee, taskId);
+      throw err;
+    }
     if (!claimed) {
+      if (slot.reserved) await this.artisansService.releaseTaskSlot(resolvedAssignee, taskId);
       throw new ConflictException(`Task "${taskId}" is not available to claim`);
     }
     return claimed;
   }
 
-  async claimNextTask(raw: unknown, fallbackActorId: string): Promise<{ task: Task | null }> {
+  async claimNextTask(
+    raw: unknown,
+    fallbackActor: string | TaskActor,
+  ): Promise<ClaimNextTaskResult> {
     const parsed = ClaimNextTaskSchema.safeParse(raw ?? {});
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
-    const assigneeId = parsed.data.artisanId || fallbackActorId;
-    const artisanDoc = await this.artisansService.findByIdOrHandle(assigneeId);
-    const capabilities = artisanDoc?.capabilities ?? [];
-    const resolvedAssignee = artisanDoc?.handle ?? assigneeId;
+    const { assigneeId: resolvedAssignee, artisanDoc } = await this.resolveClaimant(
+      parsed.data.artisanId,
+      fallbackActor,
+    );
+    const registered = artisanDoc?.capabilities ?? [];
+    let capabilities = registered;
+    if (parsed.data.capabilitiesOverride) {
+      // H4: an override may only narrow the registered capability set,
+      // never invent capabilities the Artisan does not hold.
+      const exceeds = parsed.data.capabilitiesOverride.filter(
+        (cap) => getMissingCapabilities([cap], registered).length > 0,
+      );
+      if (exceeds.length > 0) {
+        throw new BadRequestException({
+          code: 'CAPABILITIES_OVERRIDE_EXCEEDS_REGISTERED',
+          message: 'capabilitiesOverride may only narrow registered capabilities',
+          exceeds,
+        });
+      }
+      capabilities = parsed.data.capabilitiesOverride;
+    }
+    const maxConcurrentTasks = artisanDoc?.maxConcurrentTasks ?? 1;
+    const activeIds = artisanDoc ? await this.artisansService.pruneStaleSlots(artisanDoc) : [];
+    const activeCount = activeIds.length;
+    if (activeCount >= maxConcurrentTasks) {
+      return {
+        task: null,
+        activeCount,
+        maxConcurrentTasks,
+        reason: 'concurrency_cap_reached',
+      };
+    }
 
     const filter: FilterQuery<TaskDocument> = {
       status: { $eq: 'ready' },
       archivedAt: { $eq: null },
-      requiredCapabilities: { $not: { $elemMatch: { $nin: capabilities } } },
     };
     if (parsed.data.projectId) {
       const resolvedProjectId = await this.projectsService.resolveProjectId(parsed.data.projectId);
       filter.projectId = { $eq: String(resolvedProjectId) };
     }
 
+    // L1: scan beyond the old 50-candidate window so a matchable Task
+    // behind many unmatchable ones is not starved.
     const candidates = await this.taskModel
       .find(filter)
       .sort({ priority: -1, createdAt: 1 })
-      .limit(20)
+      .limit(500)
       .exec();
+    const now = this.clock.now();
+    const eligible = candidates.filter((task) => {
+      if (this.telemetryService.isOverBudget(task)) return false;
+      if ((task.routingMode ?? 'strict') === 'prefer_match') return true;
+      return getMissingCapabilities(task.requiredCapabilities ?? [], capabilities).length === 0;
+    });
+    eligible.sort(
+      (a, b) =>
+        this.scoreCandidate(b, capabilities, now) - this.scoreCandidate(a, capabilities, now),
+    );
 
-    for (const candidate of candidates) {
-      const claimed = await this.atomicClaimById(
-        candidate._id.toString(),
-        resolvedAssignee,
-        'artisan',
-      );
-      if (claimed) {
-        return { task: claimed };
+    for (const candidate of eligible) {
+      const candidateId = candidate._id.toString();
+      const slot = await this.artisansService.tryReserveTaskSlot(resolvedAssignee, candidateId);
+      if (!slot.reserved) {
+        if (slot.alreadyReserved) continue;
+        return {
+          task: null,
+          activeCount: slot.activeCount,
+          maxConcurrentTasks: slot.maxConcurrentTasks,
+          reason: 'concurrency_cap_reached',
+        };
       }
+      let claimed: Task | null;
+      try {
+        claimed = await this.atomicClaimById(candidateId, resolvedAssignee, 'artisan');
+      } catch (err) {
+        await this.artisansService.releaseTaskSlot(resolvedAssignee, candidateId);
+        throw err;
+      }
+      if (claimed) {
+        return {
+          task: claimed,
+          activeCount: slot.activeCount,
+          maxConcurrentTasks,
+        };
+      }
+      await this.artisansService.releaseTaskSlot(resolvedAssignee, candidateId);
     }
-    return { task: null };
+    return { task: null, activeCount, maxConcurrentTasks, reason: 'no_matching_tasks' };
   }
 
   async assignTask(taskId: string, raw: unknown): Promise<Task> {
@@ -585,8 +821,31 @@ export class TasksService {
     }
     const doc = await this.findTaskOrThrow(taskId);
     this.assertTaskMutable(doc, 'assign');
-    const claimed = await this.atomicClaimById(taskId, parsed.data.assigneeId, 'foreman');
+    // Foreman assignment bypasses capability routing but not registration,
+    // budget, or concurrency caps (H4).
+    const { assigneeId: resolvedAssignee } = await this.resolveClaimant(parsed.data.assigneeId, {
+      actorType: 'foreman',
+      actorId: 'foreman',
+    });
+    this.assertWithinBudget(doc);
+    const slot = await this.artisansService.tryReserveTaskSlot(resolvedAssignee, taskId);
+    if (!slot.reserved && !slot.alreadyReserved) {
+      throw new ConflictException({
+        code: 'CONCURRENCY_CAP_REACHED',
+        message: `Artisan "${resolvedAssignee}" is at concurrency cap`,
+        activeCount: slot.activeCount,
+        maxConcurrentTasks: slot.maxConcurrentTasks,
+      });
+    }
+    let claimed: Task | null;
+    try {
+      claimed = await this.atomicClaimById(taskId, resolvedAssignee, 'foreman');
+    } catch (err) {
+      if (slot.reserved) await this.artisansService.releaseTaskSlot(resolvedAssignee, taskId);
+      throw err;
+    }
     if (!claimed) {
+      if (slot.reserved) await this.artisansService.releaseTaskSlot(resolvedAssignee, taskId);
       throw new ConflictException(`Task "${taskId}" must be ready to assign`);
     }
     return claimed;
@@ -607,27 +866,103 @@ export class TasksService {
     const actorId = parsed.data.actorId || fallbackActor.actorId;
     const actorType = parsed.data.actorType || fallbackActor.actorType;
 
-    if (doc.status === 'in_progress') {
+    // M2/H3: lease renewal + usage $inc + idempotency claim in one atomic
+    // update conditioned on the status/assignee we read. A duplicate
+    // idempotencyKey records usage once and returns the original activity.
+    const prepared = parsed.data.usage
+      ? this.telemetryService.prepareUsage(parsed.data.usage)
+      : null;
+    const key = parsed.data.usage?.idempotencyKey;
+    const overBudget = this.telemetryService.isOverBudget(doc);
+    const setFields: Record<string, unknown> = {};
+    if (doc.status === 'in_progress' && !overBudget) {
       const leaseSeconds = doc.leaseDurationSeconds ?? 900;
-      doc.leaseExpiresAt = new Date(this.clock.now().getTime() + leaseSeconds * 1000);
-      await doc.save();
+      setFields.leaseExpiresAt = new Date(this.clock.now().getTime() + leaseSeconds * 1000);
+    }
+    const filter: Record<string, unknown> = {
+      _id: doc._id,
+      status: doc.status,
+      assigneeId: doc.assigneeId,
+      archivedAt: null,
+    };
+    const update: Record<string, unknown> = {};
+    if (Object.keys(setFields).length) update.$set = setFields;
+    if (prepared) update.$inc = prepared.incPayload;
+    if (key) {
+      filter.usageIdempotencyKeys = { $ne: key };
+      update.$addToSet = { usageIdempotencyKeys: key };
+    }
+    let updatedDoc = doc;
+    let duplicate = false;
+    if (Object.keys(update).length) {
+      const before = await this.taskModel.findOneAndUpdate(filter, update, {
+        returnDocument: 'before',
+      });
+      if (!before) {
+        const fresh = await this.taskModel.findById(doc._id).exec();
+        if (key && fresh && (fresh.usageIdempotencyKeys ?? []).includes(key)) {
+          duplicate = true;
+          updatedDoc = fresh;
+        } else {
+          throw new ConflictException(`Task "${taskId}" changed concurrently; status not posted`);
+        }
+      } else {
+        updatedDoc = (await this.taskModel.findById(doc._id).exec()) ?? before;
+        if (prepared) {
+          await this.telemetryService.applyArtisanUsage(actorId, prepared);
+          this.telemetryService.emitBudgetCrossing(
+            updatedDoc,
+            before.usageTotals?.totalCostUsd ?? 0,
+            prepared.costUsd,
+          );
+        }
+      }
+    }
+
+    if (duplicate) {
+      const existing = await this.activityModel
+        .findOne({
+          taskId: { $eq: doc._id.toString() },
+          'usage.idempotencyKey': { $eq: String(key) },
+        })
+        .sort({ createdAt: -1 })
+        .exec();
+      const dto = toTaskDto(updatedDoc);
+      return {
+        task: dto,
+        activity: existing
+          ? toActivityDto(existing)
+          : {
+              id: '',
+              taskId: doc._id.toString(),
+              actorType,
+              actorId,
+              kind: 'usage_recorded',
+              message: parsed.data.message,
+              fromStatus: updatedDoc.status,
+              toStatus: updatedDoc.status,
+              usage: prepared?.resolvedUsage,
+              createdAt: this.clock.now().toISOString(),
+            },
+      };
     }
 
     const activity = await this.activityModel.create({
       taskId: doc._id.toString(),
       actorType,
       actorId,
-      kind: 'status_post',
+      kind: prepared ? 'usage_recorded' : 'status_post',
+      ...(prepared ? { usage: prepared.resolvedUsage } : {}),
       message: parsed.data.message,
-      fromStatus: doc.status,
-      toStatus: doc.status,
+      fromStatus: updatedDoc.status,
+      toStatus: updatedDoc.status,
     });
 
     if (actorType === 'artisan') {
       await this.artisansService.heartbeat(actorId).catch(() => {});
     }
 
-    const dto = toTaskDto(doc);
+    const dto = toTaskDto(updatedDoc);
     const activityDto = toActivityDto(activity);
     this.eventEmitter.emit('workshop.event', {
       type: 'task.status_posted',
@@ -657,14 +992,22 @@ export class TasksService {
       );
     }
     const prevAssignee = doc.assigneeId;
-    doc.status = 'ready';
-    doc.assigneeId = null;
-    doc.leaseExpiresAt = null;
-    await doc.save();
-    await this.artisansService.setWorkingTask(prevAssignee, null);
+    const { updated } = await this.atomicTransition(
+      doc,
+      'in_progress',
+      {
+        status: 'ready',
+        assigneeId: null,
+        leaseExpiresAt: null,
+        unroutableNotifiedAt: null,
+      },
+      undefined,
+      null,
+    );
+    await this.artisansService.releaseTaskSlot(prevAssignee, taskId);
 
     await this.activityModel.create({
-      taskId: doc._id.toString(),
+      taskId,
       actorType: 'artisan',
       actorId: parsed.data.actorId || fallbackActorId,
       kind: 'state_change',
@@ -673,7 +1016,7 @@ export class TasksService {
       toStatus: 'ready',
     });
 
-    const dto = toTaskDto(doc);
+    const dto = toTaskDto(updated);
     this.eventEmitter.emit('workshop.event', {
       type: 'task.ready',
       projectId: dto.projectId,
@@ -694,62 +1037,54 @@ export class TasksService {
     const doc = await this.findTaskOrThrow(taskId);
     this.assertTaskMutable(doc, 'complete');
     if (doc.status !== 'in_progress') {
+      // Idempotent retry of a completed submission with the same usage key.
+      const key = parsed.data.usage?.idempotencyKey;
+      if (key && (doc.usageIdempotencyKeys ?? []).includes(key)) {
+        return { ...toTaskDto(doc), unblockedTasks: [] };
+      }
       throw new BadRequestException(
         `Only in_progress tasks can be completed (current: ${doc.status})`,
       );
     }
 
     const prevAssignee = doc.assigneeId;
-    doc.result = parsed.data.result;
-    doc.leaseExpiresAt = null;
-
-    if (doc.requireReview) {
-      doc.status = 'awaiting_review';
-      await doc.save();
-      await this.artisansService.setWorkingTask(prevAssignee, null);
-
-      await this.activityModel.create({
-        taskId: doc._id.toString(),
-        actorType: 'artisan',
-        actorId: parsed.data.actorId || fallbackActorId,
-        kind: 'review_requested',
-        message: `Submitted for Foreman review: ${parsed.data.result.summary}`,
-        fromStatus: 'in_progress',
-        toStatus: 'awaiting_review',
-      });
-
-      const dto = toTaskDto(doc);
-      this.eventEmitter.emit('workshop.event', {
-        type: 'task.awaiting_review',
-        projectId: dto.projectId,
-        payload: { task: dto },
-      });
-      return { ...dto, unblockedTasks: [] };
+    const usageActor = prevAssignee ?? parsed.data.actorId ?? fallbackActorId;
+    const nextStatus = doc.requireReview ? 'awaiting_review' : 'completed';
+    const { updated, resolvedUsage, duplicate } = await this.atomicTransition(
+      doc,
+      'in_progress',
+      { status: nextStatus, result: parsed.data.result, leaseExpiresAt: null },
+      parsed.data.usage,
+      usageActor,
+    );
+    if (duplicate) {
+      return { ...toTaskDto(updated), unblockedTasks: [] };
     }
-
-    doc.status = 'completed';
-    await doc.save();
-    await this.artisansService.setWorkingTask(prevAssignee, null);
+    await this.artisansService.releaseTaskSlot(prevAssignee, taskId);
 
     await this.activityModel.create({
-      taskId: doc._id.toString(),
+      taskId,
       actorType: 'artisan',
-      actorId: parsed.data.actorId || fallbackActorId,
-      kind: 'state_change',
-      message: `Task completed: ${parsed.data.result.summary}`,
+      actorId: usageActor,
+      kind: doc.requireReview ? 'review_requested' : 'state_change',
+      ...(resolvedUsage ? { usage: resolvedUsage } : {}),
+      message: doc.requireReview
+        ? `Submitted for Foreman review: ${parsed.data.result.summary}`
+        : `Task completed: ${parsed.data.result.summary}`,
       fromStatus: 'in_progress',
-      toStatus: 'completed',
+      toStatus: nextStatus,
     });
 
-    const dto = toTaskDto(doc);
+    const dto = toTaskDto(updated);
     this.eventEmitter.emit('workshop.event', {
-      type: 'task.completed',
+      type: doc.requireReview ? 'task.awaiting_review' : 'task.completed',
       projectId: dto.projectId,
       payload: { task: dto },
     });
-
-    // Immediately unblock any downstream pending tasks referencing this task
-    const unblockedTasks = await this.unblockDependents(doc._id.toString());
+    if (doc.requireReview) {
+      return { ...dto, unblockedTasks: [] };
+    }
+    const unblockedTasks = await this.unblockDependents(taskId);
     return { ...dto, unblockedTasks };
   }
 
@@ -777,22 +1112,29 @@ export class TasksService {
       );
     }
     const prevAssignee = doc.assigneeId;
-    doc.status = 'awaiting_review';
-    doc.leaseExpiresAt = null;
-    await doc.save();
-    await this.artisansService.setWorkingTask(prevAssignee, null);
+    const usageActor = prevAssignee ?? parsed.data.actorId ?? fallbackActorId;
+    const { updated, resolvedUsage, duplicate } = await this.atomicTransition(
+      doc,
+      'in_progress',
+      { status: 'awaiting_review', leaseExpiresAt: null },
+      parsed.data.usage,
+      usageActor,
+    );
+    if (duplicate) return toTaskDto(updated);
+    await this.artisansService.releaseTaskSlot(prevAssignee, taskId);
 
     await this.activityModel.create({
-      taskId: doc._id.toString(),
+      taskId,
       actorType: 'artisan',
-      actorId: parsed.data.actorId || fallbackActorId,
+      actorId: usageActor,
       kind: 'review_requested',
+      ...(resolvedUsage ? { usage: resolvedUsage } : {}),
       message: parsed.data.message,
       fromStatus: 'in_progress',
       toStatus: 'awaiting_review',
     });
 
-    const dto = toTaskDto(doc);
+    const dto = toTaskDto(updated);
     this.eventEmitter.emit('workshop.event', {
       type: 'task.awaiting_review',
       projectId: dto.projectId,
@@ -815,12 +1157,15 @@ export class TasksService {
     }
 
     if (parsed.data.decision === 'approve') {
-      doc.status = 'completed';
-      doc.leaseExpiresAt = null;
-      await doc.save();
-
+      const { updated } = await this.atomicTransition(
+        doc,
+        'awaiting_review',
+        { status: 'completed', leaseExpiresAt: null },
+        undefined,
+        null,
+      );
       await this.activityModel.create({
-        taskId: doc._id.toString(),
+        taskId,
         actorType: 'foreman',
         actorId: parsed.data.foremanId,
         kind: 'review_resolved',
@@ -829,41 +1174,74 @@ export class TasksService {
         toStatus: 'completed',
       });
 
-      const dto = toTaskDto(doc);
+      const dto = toTaskDto(updated);
       this.eventEmitter.emit('workshop.event', {
         type: 'task.completed',
         projectId: dto.projectId,
         payload: { task: dto },
       });
-      const unblockedTasks = await this.unblockDependents(doc._id.toString());
+      const unblockedTasks = await this.unblockDependents(taskId);
       return { ...dto, unblockedTasks };
     }
 
-    // request_changes -> return to in_progress with fresh lease (or ready if unassigned)
-    const nextStatus = doc.assigneeId ? 'in_progress' : 'ready';
-    doc.status = nextStatus;
-    if (nextStatus === 'in_progress') {
-      const leaseSeconds = doc.leaseDurationSeconds ?? 900;
-      doc.leaseExpiresAt = new Date(this.clock.now().getTime() + leaseSeconds * 1000);
-      await this.artisansService.setWorkingTask(doc.assigneeId, doc._id.toString());
-    } else {
-      doc.leaseExpiresAt = null;
+    // request_changes: return to the assignee only if a concurrency slot
+    // can actually be re-reserved (H1). At cap (or unregistered), the Task
+    // returns to ready unassigned instead of in_progress with no slot and
+    // a lease heartbeat will never renew.
+    const assignee = doc.assigneeId;
+    let slot: Awaited<ReturnType<ArtisansService['tryReserveTaskSlot']>> | null = null;
+    if (assignee) {
+      const artisanDoc = await this.artisansService.findByIdOrHandle(assignee);
+      if (artisanDoc) {
+        slot = await this.artisansService.tryReserveTaskSlot(artisanDoc.handle, taskId);
+      }
     }
-    await doc.save();
+    const canResume = Boolean(assignee && slot && (slot.reserved || slot.alreadyReserved));
+    const nextStatus = canResume ? 'in_progress' : 'ready';
+    const leaseSeconds = doc.leaseDurationSeconds ?? 900;
+    let updated: TaskDocument;
+    try {
+      ({ updated } = await this.atomicTransition(
+        doc,
+        'awaiting_review',
+        canResume
+          ? {
+              status: 'in_progress',
+              leaseExpiresAt: new Date(this.clock.now().getTime() + leaseSeconds * 1000),
+            }
+          : {
+              status: 'ready',
+              assigneeId: null,
+              leaseExpiresAt: null,
+              unroutableNotifiedAt: null,
+            },
+        undefined,
+        null,
+      ));
+    } catch (err) {
+      if (slot?.reserved && assignee) {
+        await this.artisansService.releaseTaskSlot(assignee, taskId);
+      }
+      throw err;
+    }
 
     await this.activityModel.create({
-      taskId: doc._id.toString(),
+      taskId,
       actorType: 'foreman',
       actorId: parsed.data.foremanId,
       kind: 'review_resolved',
-      message: parsed.data.message || 'Changes requested by Foreman',
+      message:
+        parsed.data.message ||
+        (canResume
+          ? 'Changes requested by Foreman'
+          : 'Changes requested by Foreman; assignee at concurrency cap, returned to ready'),
       fromStatus: 'awaiting_review',
       toStatus: nextStatus,
     });
 
-    const dto = toTaskDto(doc);
+    const dto = toTaskDto(updated);
     this.eventEmitter.emit('workshop.event', {
-      type: 'task.updated',
+      type: canResume ? 'task.updated' : 'task.ready',
       projectId: dto.projectId,
       payload: { task: dto },
     });
@@ -878,28 +1256,38 @@ export class TasksService {
     const doc = await this.findTaskOrThrow(taskId);
     this.assertTaskMutable(doc, 'fail');
     if (doc.status !== 'in_progress') {
+      const key = parsed.data.usage?.idempotencyKey;
+      if (key && (doc.usageIdempotencyKeys ?? []).includes(key)) {
+        return toTaskDto(doc);
+      }
       throw new BadRequestException(
         `Only in_progress tasks can be marked failed (current: ${doc.status})`,
       );
     }
     const prevAssignee = doc.assigneeId;
-    doc.status = 'failed';
-    doc.failureReason = parsed.data.reason;
-    doc.leaseExpiresAt = null;
-    await doc.save();
-    await this.artisansService.setWorkingTask(prevAssignee, null);
+    const usageActor = prevAssignee ?? parsed.data.actorId ?? fallbackActorId;
+    const { updated, resolvedUsage, duplicate } = await this.atomicTransition(
+      doc,
+      'in_progress',
+      { status: 'failed', failureReason: parsed.data.reason, leaseExpiresAt: null },
+      parsed.data.usage,
+      usageActor,
+    );
+    if (duplicate) return toTaskDto(updated);
+    await this.artisansService.releaseTaskSlot(prevAssignee, taskId);
 
     await this.activityModel.create({
-      taskId: doc._id.toString(),
+      taskId,
       actorType: 'artisan',
-      actorId: parsed.data.actorId || fallbackActorId,
+      actorId: usageActor,
       kind: 'state_change',
+      ...(resolvedUsage ? { usage: resolvedUsage } : {}),
       message: `Task failed: ${parsed.data.reason}`,
       fromStatus: 'in_progress',
       toStatus: 'failed',
     });
 
-    const dto = toTaskDto(doc);
+    const dto = toTaskDto(updated);
     this.eventEmitter.emit('workshop.event', {
       type: 'task.failed',
       projectId: dto.projectId,
@@ -916,13 +1304,17 @@ export class TasksService {
     }
     const prevStatus = doc.status;
     const prevAssignee = doc.assigneeId;
-    doc.status = 'cancelled';
-    doc.leaseExpiresAt = null;
-    await doc.save();
-    await this.artisansService.setWorkingTask(prevAssignee, null);
+    const { updated } = await this.atomicTransition(
+      doc,
+      prevStatus,
+      { status: 'cancelled', leaseExpiresAt: null },
+      undefined,
+      null,
+    );
+    await this.artisansService.releaseTaskSlot(prevAssignee, taskId);
 
     await this.activityModel.create({
-      taskId: doc._id.toString(),
+      taskId,
       actorType: 'foreman',
       actorId: 'foreman',
       kind: 'state_change',
@@ -931,7 +1323,7 @@ export class TasksService {
       toStatus: 'cancelled',
     });
 
-    const dto = toTaskDto(doc);
+    const dto = toTaskDto(updated);
     this.eventEmitter.emit('workshop.event', {
       type: 'task.cancelled',
       projectId: dto.projectId,
@@ -949,15 +1341,23 @@ export class TasksService {
       );
     }
     const prevStatus = doc.status;
-    doc.status = 'ready';
-    doc.assigneeId = null;
-    doc.leaseExpiresAt = null;
-    doc.retryCount = 0;
-    doc.failureReason = null;
-    await doc.save();
+    const { updated } = await this.atomicTransition(
+      doc,
+      prevStatus,
+      {
+        status: 'ready',
+        assigneeId: null,
+        leaseExpiresAt: null,
+        retryCount: 0,
+        failureReason: null,
+        unroutableNotifiedAt: null,
+      },
+      undefined,
+      null,
+    );
 
     await this.activityModel.create({
-      taskId: doc._id.toString(),
+      taskId,
       actorType: 'foreman',
       actorId: 'foreman',
       kind: 'state_change',
@@ -966,7 +1366,7 @@ export class TasksService {
       toStatus: 'ready',
     });
 
-    const dto = toTaskDto(doc);
+    const dto = toTaskDto(updated);
     this.eventEmitter.emit('workshop.event', {
       type: 'task.ready',
       projectId: dto.projectId,

@@ -3,6 +3,7 @@ import {
   ARCHIVABLE_TASK_STATUSES,
   ARTISAN_ACCESSORIES,
   HAIR_STYLES,
+  ROUTING_MODES,
   SKIN_TONES,
   SPRITE_ARCHETYPES,
   TASK_ARCHIVE_FILTERS,
@@ -18,6 +19,19 @@ export const SkinToneSchema = z.enum(SKIN_TONES);
 export const HairStyleSchema = z.enum(HAIR_STYLES);
 export const ArtisanAccessorySchema = z.enum(ARTISAN_ACCESSORIES);
 export const WorkshopEventTypeSchema = z.enum(WORKSHOP_EVENT_TYPES);
+export const RoutingModeSchema = z.enum(ROUTING_MODES);
+
+export const UsageMetricsSchema = z.object({
+  provider: z.string().min(1).max(64).optional(),
+  model: z.string().min(1).max(120),
+  inputTokens: z.number().int().min(0),
+  outputTokens: z.number().int().min(0),
+  cacheReadTokens: z.number().int().min(0).default(0),
+  cacheWriteTokens: z.number().int().min(0).default(0),
+  costUsd: z.number().finite().min(0).optional(),
+  durationMs: z.number().int().min(0).optional(),
+  idempotencyKey: z.string().min(1).max(128).optional(),
+});
 
 export const SpriteConfigSchema = z.object({
   archetype: SpriteArchetypeSchema.default('blacksmith'),
@@ -68,12 +82,14 @@ export const RegisterArtisanSchema = z.object({
     .regex(/^[a-z0-9_-]+$/i),
   name: z.string().min(1).max(120),
   capabilities: z.array(z.string().min(1)).default([]),
+  maxConcurrentTasks: z.number().int().min(1).max(20).default(1),
   spriteConfig: SpriteConfigSchema.optional(),
 });
 
 export const UpdateArtisanSchema = z.object({
   name: z.string().min(1).max(120).optional(),
   capabilities: z.array(z.string().min(1)).optional(),
+  maxConcurrentTasks: z.number().int().min(1).max(20).optional(),
   spriteConfig: SpriteConfigSchema.optional(),
 });
 
@@ -91,11 +107,14 @@ export const CreateTaskSchema = z.object({
   priority: TaskPrioritySchema.default(1),
   tags: z.array(z.string().min(1)).default([]),
   requiredCapabilities: z.array(z.string().min(1)).default([]),
+  preferredCapabilities: z.array(z.string().min(1)).default([]),
+  routingMode: RoutingModeSchema.default('strict'),
   blockedBy: z.array(z.string().min(1)).default([]),
   scheduledAt: z.iso.datetime({ offset: true }).nullable().optional(),
   requireReview: z.boolean().default(false),
   leaseDurationSeconds: z.number().int().min(10).max(86400).default(900),
   maxRetries: z.number().int().min(0).max(20).default(3),
+  budgetUsd: z.number().positive().nullable().optional(),
   actorId: z.string().min(1).optional(),
 });
 
@@ -105,12 +124,15 @@ export const UpdateTaskSchema = z.object({
   priority: TaskPrioritySchema.optional(),
   tags: z.array(z.string().min(1)).optional(),
   requiredCapabilities: z.array(z.string().min(1)).optional(),
+  preferredCapabilities: z.array(z.string().min(1)).optional(),
+  routingMode: RoutingModeSchema.optional(),
   blockedBy: z.array(z.string().min(1)).optional(),
   parentTaskId: z.string().min(1).nullable().optional(),
   scheduledAt: z.iso.datetime({ offset: true }).nullable().optional(),
   requireReview: z.boolean().optional(),
   leaseDurationSeconds: z.number().int().min(10).max(86400).optional(),
   maxRetries: z.number().int().min(0).max(20).optional(),
+  budgetUsd: z.number().positive().nullable().optional(),
   actorId: z.string().min(1).optional(),
 });
 
@@ -135,6 +157,7 @@ export const GetTaskQuerySchema = z.object({
 export const ClaimNextTaskSchema = z.object({
   projectId: z.string().optional(),
   artisanId: z.string().optional(),
+  capabilitiesOverride: z.array(z.string().min(1)).optional(),
 });
 
 export const ClaimTaskSchema = z.object({
@@ -149,11 +172,13 @@ export const PostTaskStatusSchema = z.object({
   message: z.string().min(1).max(4000),
   actorId: z.string().optional(),
   actorType: z.enum(['artisan', 'foreman', 'system']).optional(),
+  usage: UsageMetricsSchema.optional(),
 });
 
 export const RequestReviewSchema = z.object({
   message: z.string().min(1).max(4000),
   actorId: z.string().optional(),
+  usage: UsageMetricsSchema.optional(),
 });
 
 export const ResolveReviewSchema = z.object({
@@ -165,11 +190,13 @@ export const ResolveReviewSchema = z.object({
 export const CompleteTaskSchema = z.object({
   result: TaskResultSchema,
   actorId: z.string().optional(),
+  usage: UsageMetricsSchema.optional(),
 });
 
 export const FailTaskSchema = z.object({
   reason: z.string().min(1).max(4000),
   actorId: z.string().optional(),
+  usage: UsageMetricsSchema.optional(),
 });
 
 export const ReleaseTaskSchema = z.object({
@@ -192,6 +219,7 @@ export type ListTasksQuery = z.input<typeof ListTasksQuerySchema>;
 export type GetTaskQuery = z.input<typeof GetTaskQuerySchema>;
 export type ResolveReviewInput = z.input<typeof ResolveReviewSchema>;
 export type ArchiveCompletedTasksInput = z.input<typeof ArchiveCompletedTasksSchema>;
+export type UsageMetricsInput = z.input<typeof UsageMetricsSchema>;
 
 function computeSchemaFingerprint(): string {
   const schemas = {
@@ -201,6 +229,7 @@ function computeSchemaFingerprint(): string {
     registerArtisan: RegisterArtisanSchema,
     updateArtisan: UpdateArtisanSchema,
     spriteConfig: SpriteConfigSchema,
+    usageMetrics: UsageMetricsSchema,
     taskResult: TaskResultSchema,
     createTask: CreateTaskSchema,
     updateTask: UpdateTaskSchema,
@@ -234,6 +263,7 @@ function computeSchemaFingerprint(): string {
     skinTones: SKIN_TONES,
     hairStyles: HAIR_STYLES,
     artisanAccessories: ARTISAN_ACCESSORIES,
+    routingModes: ROUTING_MODES,
     workshopEventTypes: WORKSHOP_EVENT_TYPES,
   });
 

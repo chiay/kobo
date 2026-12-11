@@ -1,6 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import type { HydratedDocument } from 'mongoose';
-import type { ActivityKind, ActorType, TaskStatus } from '@kobo/shared';
+import type { ActivityKind, ActorType, TaskStatus, UsageMetrics } from '@kobo/shared';
 
 export type TaskActivityDocument = HydratedDocument<TaskActivityModel>;
 
@@ -28,6 +28,9 @@ export class TaskActivityModel {
   toStatus!: TaskStatus | null;
 
   @Prop({ type: Object, default: undefined })
+  usage?: UsageMetrics;
+
+  @Prop({ type: Object, default: undefined })
   metadata?: Record<string, unknown>;
 
   createdAt!: Date;
@@ -35,3 +38,4 @@ export class TaskActivityModel {
 
 export const TaskActivitySchema = SchemaFactory.createForClass(TaskActivityModel);
 TaskActivitySchema.index({ taskId: 1, createdAt: 1 });
+TaskActivitySchema.index({ 'usage.model': 1, createdAt: -1 });

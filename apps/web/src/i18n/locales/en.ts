@@ -121,6 +121,7 @@ export const en = {
     comment: 'comment',
     archived: 'archived',
     unarchived: 'unarchived',
+    usage_recorded: 'usage_recorded',
   },
   station: {
     scroll_board: 'Scroll Board',
@@ -389,6 +390,46 @@ export const en = {
         flustered: 'flustered',
       },
     },
+  },
+  artisan: {
+    concurrency: {
+      slots: 'Concurrency slots',
+      capReached: 'at cap',
+      maxTasks: 'Max concurrent tasks',
+    },
+  },
+  task: {
+    routing: {
+      section: 'Routing & Budget',
+      mode: 'Routing mode',
+      strict: 'Strict',
+      preferMatch: 'Prefer match',
+      preferredCapabilities: 'Preferred capabilities',
+      unroutableAlert: 'No online Artisan matches this task’s required capabilities.',
+      switchToPreferMatch: 'Switch to Prefer Match',
+      noMatchingArtisan: 'No matching Artisan',
+      unroutableCount: '{{count}} unroutable',
+      unroutableFilter: 'Unroutable',
+    },
+    budget: {
+      limit: 'Budget (USD)',
+      exceeded: 'Budget exceeded',
+      usage: 'Budget usage',
+      overCount: '{{count}} over budget',
+    },
+  },
+  telemetry: {
+    title: 'Project Telemetry',
+    totalSpend: 'Total spend',
+    tokens: 'Tokens (in / out)',
+    retries: 'Lease retries',
+    byModel: 'Spend by model',
+    byArtisan: 'Spend by Artisan',
+    loading: 'Loading telemetry…',
+    empty: 'No usage recorded yet.',
+    completedFailed: 'Completed / Failed',
+    completed: 'Completed',
+    failed: 'Failed',
   },
 } as const;
 

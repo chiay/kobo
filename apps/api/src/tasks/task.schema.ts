@@ -1,6 +1,13 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import type { HydratedDocument } from 'mongoose';
-import type { TaskPriority, TaskResult, TaskStatus } from '@kobo/shared';
+import {
+  createEmptyUsageRollup,
+  type RoutingMode,
+  type TaskPriority,
+  type TaskResult,
+  type TaskStatus,
+  type UsageRollup,
+} from '@kobo/shared';
 
 export type TaskDocument = HydratedDocument<TaskModel>;
 
@@ -31,6 +38,12 @@ export class TaskModel {
   requiredCapabilities!: string[];
 
   @Prop({ type: [String], default: [] })
+  preferredCapabilities!: string[];
+
+  @Prop({ type: String, default: 'strict' })
+  routingMode!: RoutingMode;
+
+  @Prop({ type: [String], default: [] })
   blockedBy!: string[];
 
   @Prop({ type: Date, default: null })
@@ -54,6 +67,19 @@ export class TaskModel {
   @Prop({ type: Number, default: 3 })
   maxRetries!: number;
 
+  @Prop({ type: Number, default: null })
+  budgetUsd!: number | null;
+
+  @Prop({ type: Object, default: () => createEmptyUsageRollup() })
+  usageTotals!: UsageRollup;
+
+  @Prop({ type: Date, default: null })
+  unroutableNotifiedAt!: Date | null;
+
+  /** Internal deduplication keys for usage submissions; not exposed in DTOs. */
+  @Prop({ type: [String], default: [] })
+  usageIdempotencyKeys!: string[];
+
   @Prop({ type: Object, default: null })
   result!: TaskResult | null;
 
@@ -74,3 +100,4 @@ TaskSchema.index({ projectId: 1, status: 1, priority: -1, createdAt: 1 });
 TaskSchema.index({ status: 1, leaseExpiresAt: 1 });
 TaskSchema.index({ status: 1, scheduledAt: 1 });
 TaskSchema.index({ blockedBy: 1 });
+TaskSchema.index({ status: 1, archivedAt: 1, priority: -1, createdAt: 1 });

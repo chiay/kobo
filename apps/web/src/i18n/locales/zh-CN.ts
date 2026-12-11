@@ -123,6 +123,7 @@ export const zhCN: TranslationSchema = {
     comment: '备注',
     archived: '已归档',
     unarchived: '已取消归档',
+    usage_recorded: 'usage_recorded',
   },
   station: {
     scroll_board: '任务卷轴板',
@@ -390,5 +391,45 @@ export const zhCN: TranslationSchema = {
         flustered: '慌张',
       },
     },
+  },
+  artisan: {
+    concurrency: {
+      slots: '并发槽位',
+      capReached: '已达上限',
+      maxTasks: '最大并发任务',
+    },
+  },
+  task: {
+    routing: {
+      section: '路由与预算',
+      mode: '路由模式',
+      strict: '严格',
+      preferMatch: '优先匹配',
+      preferredCapabilities: '偏好能力',
+      unroutableAlert: '没有在线工匠匹配此任务所需能力。',
+      switchToPreferMatch: '切换为优先匹配',
+      noMatchingArtisan: '无匹配工匠',
+      unroutableCount: '{{count}} 个不可路由',
+      unroutableFilter: '不可路由',
+    },
+    budget: {
+      limit: '预算 (USD)',
+      exceeded: '超出预算',
+      usage: '预算用量',
+      overCount: '{{count}} 个超预算',
+    },
+  },
+  telemetry: {
+    title: '项目遥测',
+    totalSpend: '总支出',
+    tokens: 'Token（输入 / 输出）',
+    retries: '租约重试',
+    byModel: '按模型支出',
+    byArtisan: '按工匠支出',
+    loading: '正在加载遥测…',
+    empty: '尚未记录用量。',
+    completedFailed: '已完成 / 已失败',
+    completed: '已完成',
+    failed: '已失败',
   },
 };

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { TASK_ARCHIVE_FILTERS, type TaskArchiveFilter } from '@kobo/shared';
 import { LayoutGrid, ListTree, Table2, type LucideIcon } from 'lucide-react';
@@ -33,6 +34,18 @@ export function TasksPage({ onNavigate }: TasksPageProps) {
     actions,
     meta: { capabilities },
   } = useWorkshop();
+
+  const [unroutableOnly, setUnroutableOnly] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('filter') === 'unroutable',
+  );
+  const visibleTasks = unroutableOnly
+    ? filteredTasksPageTasks.filter((task) => task.status === 'ready' && task.unroutableNotifiedAt)
+    : filteredTasksPageTasks;
+  const visibleTreeTasks = unroutableOnly
+    ? tasksPageTasks.filter((task) => task.status === 'ready' && task.unroutableNotifiedAt)
+    : tasksPageTasks;
 
   const emptyMessage =
     tasksPageTasks.length === 0
@@ -128,9 +141,23 @@ export function TasksPage({ onNavigate }: TasksPageProps) {
           </div>
         </section>
 
-        <TaskFilterBar />
+        <div className="flex flex-wrap items-center gap-2">
+          <TaskFilterBar />
+          <button
+            type="button"
+            aria-pressed={unroutableOnly}
+            onClick={() => setUnroutableOnly((v) => !v)}
+            className={`rounded-full border px-3 py-1.5 text-xs font-medium ${
+              unroutableOnly
+                ? 'border-amber-500 bg-amber-600 text-stone-950'
+                : 'border-amber-700/60 bg-amber-950/40 text-amber-200'
+            }`}
+          >
+            {t('task.routing.unroutableFilter')}
+          </button>
+        </div>
 
-        {filteredTasksPageTasks.length === 0 && (
+        {visibleTasks.length === 0 && (
           <div
             role="status"
             className="rounded-xl border border-stone-800 bg-stone-900/50 px-4 py-3 text-sm text-stone-300"
@@ -141,7 +168,7 @@ export function TasksPage({ onNavigate }: TasksPageProps) {
 
         {tasksPageView === 'tree' ? (
           <TaskTree
-            tasks={tasksPageTasks}
+            tasks={visibleTreeTasks}
             searchText={searchText}
             statusFilter={statusFilter}
             canArchive={capabilities.canArchiveTask}
@@ -152,9 +179,9 @@ export function TasksPage({ onNavigate }: TasksPageProps) {
             onUnarchiveTask={actions.unarchiveTask}
           />
         ) : tasksPageView === 'kanban' ? (
-          <KanbanBoard tasks={filteredTasksPageTasks} onSelectTask={actions.openTask} />
+          <KanbanBoard tasks={visibleTasks} onSelectTask={actions.openTask} />
         ) : (
-          <TaskTable tasks={filteredTasksPageTasks} onSelectTask={actions.openTask} />
+          <TaskTable tasks={visibleTasks} onSelectTask={actions.openTask} />
         )}
       </main>
     </div>

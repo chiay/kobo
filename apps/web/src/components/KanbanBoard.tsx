@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { TaskRoutingBadges } from './TaskRoutingBadges';
 import type { Task, TaskStatus } from '@kobo/shared';
 
 interface KanbanColumnDef {
@@ -99,6 +100,7 @@ export function KanbanBoard({ tasks, onSelectTask }: KanbanBoardProps) {
                           {t('kanban.reviewBadge')}
                         </span>
                       )}
+                      <TaskRoutingBadges task={task} />
                       {task.requiredCapabilities.map((c) => (
                         <span key={c} className="rounded bg-stone-800 px-1.5 py-0.5 font-mono">
                           {c}

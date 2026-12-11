@@ -123,6 +123,7 @@ export const zhTW: TranslationSchema = {
     comment: '備註',
     archived: '已封存',
     unarchived: '已取消封存',
+    usage_recorded: 'usage_recorded',
   },
   station: {
     scroll_board: '任務卷軸板',
@@ -390,5 +391,45 @@ export const zhTW: TranslationSchema = {
         flustered: '慌張',
       },
     },
+  },
+  artisan: {
+    concurrency: {
+      slots: '並發槽位',
+      capReached: '已達上限',
+      maxTasks: '最大並發任務',
+    },
+  },
+  task: {
+    routing: {
+      section: '路由與預算',
+      mode: '路由模式',
+      strict: '嚴格',
+      preferMatch: '優先匹配',
+      preferredCapabilities: '偏好能力',
+      unroutableAlert: '沒有線上工匠匹配此任務所需能力。',
+      switchToPreferMatch: '切換為優先匹配',
+      noMatchingArtisan: '無匹配工匠',
+      unroutableCount: '{{count}} 個不可路由',
+      unroutableFilter: '不可路由',
+    },
+    budget: {
+      limit: '預算 (USD)',
+      exceeded: '超出預算',
+      usage: '預算用量',
+      overCount: '{{count}} 個超預算',
+    },
+  },
+  telemetry: {
+    title: '專案遙測',
+    totalSpend: '總支出',
+    tokens: 'Token（輸入 / 輸出）',
+    retries: '租約重試',
+    byModel: '按模型支出',
+    byArtisan: '按工匠支出',
+    loading: '正在載入遙測…',
+    empty: '尚未記錄用量。',
+    completedFailed: '已完成 / 已失敗',
+    completed: '已完成',
+    failed: '已失敗',
   },
 };

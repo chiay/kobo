@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { TASK_PRIORITIES, type TaskPriority } from '@kobo/shared';
+import { TASK_PRIORITIES, type RoutingMode, type TaskPriority } from '@kobo/shared';
 import { MarkdownDescription } from '../components/MarkdownDescription';
 import { ModalDialog } from '../components/ModalDialog';
 import { useWorkshop } from './WorkshopContext';
@@ -29,6 +29,9 @@ function CreateTaskForm() {
   const [scheduledAt, setScheduledAt] = useState('');
   const [blockedBy, setBlockedBy] = useState<string[]>([]);
   const [requireReview, setRequireReview] = useState(false);
+  const [preferredCapabilities, setPreferredCapabilities] = useState('');
+  const [routingMode, setRoutingMode] = useState<RoutingMode>('strict');
+  const [budgetUsd, setBudgetUsd] = useState('');
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -44,6 +47,9 @@ function CreateTaskForm() {
         scheduledAt: scheduledAt ? new Date(scheduledAt).toISOString() : null,
         blockedBy,
         requireReview,
+        preferredCapabilities: parseCsvList(preferredCapabilities),
+        routingMode,
+        budgetUsd: budgetUsd.trim() ? Number(budgetUsd) : null,
       });
     } finally {
       setIsSubmitting(false);
@@ -210,6 +216,57 @@ function CreateTaskForm() {
           </label>
         </div>
       </div>
+
+      <details className="rounded-lg border border-stone-800 px-3 py-2">
+        <summary className="cursor-pointer text-sm font-medium text-stone-300">
+          {t('task.routing.section')}
+        </summary>
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="flex flex-col gap-1">
+            <label htmlFor="create-preferred-capabilities" className="text-sm text-stone-300">
+              {t('task.routing.preferredCapabilities')}
+            </label>
+            <input
+              id="create-preferred-capabilities"
+              type="text"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              value={preferredCapabilities}
+              onChange={(e) => setPreferredCapabilities(e.target.value)}
+              className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label htmlFor="create-routing-mode" className="text-sm text-stone-300">
+              {t('task.routing.mode')}
+            </label>
+            <select
+              id="create-routing-mode"
+              value={routingMode}
+              onChange={(e) => setRoutingMode(e.target.value as RoutingMode)}
+              className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
+            >
+              <option value="strict">{t('task.routing.strict')}</option>
+              <option value="prefer_match">{t('task.routing.preferMatch')}</option>
+            </select>
+          </div>
+          <div className="flex flex-col gap-1">
+            <label htmlFor="create-budget-usd" className="text-sm text-stone-300">
+              {t('task.budget.limit')}
+            </label>
+            <input
+              id="create-budget-usd"
+              type="number"
+              min="0"
+              step="0.01"
+              value={budgetUsd}
+              onChange={(e) => setBudgetUsd(e.target.value)}
+              className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
+            />
+          </div>
+        </div>
+      </details>
 
       {tasks.length > 0 ? (
         <div className="flex flex-col gap-1">

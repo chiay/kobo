@@ -4,6 +4,7 @@ import {
   isArchivableTaskStatus,
   isTerminalTaskStatus,
   TASK_PRIORITIES,
+  type RoutingMode,
   type TaskDetail,
   type TaskPriority,
 } from '@kobo/shared';
@@ -46,6 +47,53 @@ function TaskInspectorArchivedBanner() {
           {t('taskDetail.archivedBannerAtSuffix')}
         </p>
       </div>
+    </div>
+  );
+}
+
+function TaskInspectorRoutingBanner() {
+  const { t } = useTranslation();
+  const task = useInspectedTask();
+  const {
+    actions: { updateTask },
+  } = useWorkshop();
+  const spent = task.usageTotals?.totalCostUsd ?? 0;
+  const showUnroutable = task.status === 'ready' && Boolean(task.unroutableNotifiedAt);
+  const showBudget = task.budgetUsd !== null && task.budgetUsd !== undefined;
+  if (!showUnroutable && !showBudget) return null;
+  return (
+    <div className="space-y-2">
+      {showUnroutable ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-700/60 bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-100"
+        >
+          <span>{t('task.routing.unroutableAlert')}</span>
+          <button
+            type="button"
+            onClick={() => void updateTask(task.id, { routingMode: 'prefer_match' })}
+            className="rounded bg-amber-600 px-2.5 py-1 font-semibold text-stone-950 hover:bg-amber-500"
+          >
+            {t('task.routing.switchToPreferMatch')}
+          </button>
+        </div>
+      ) : null}
+      {showBudget ? (
+        <div className="rounded-lg border border-stone-800 bg-stone-950/70 px-3.5 py-2.5 text-xs text-stone-300">
+          <div className="flex justify-between">
+            <span>{t('task.budget.usage')}</span>
+            <span className="font-mono">
+              ${spent.toFixed(2)} / ${task.budgetUsd!.toFixed(2)}
+            </span>
+          </div>
+          <div className="mt-1.5 h-1.5 rounded bg-stone-800">
+            <div
+              className={`h-full rounded ${spent >= task.budgetUsd! ? 'bg-rose-500' : 'bg-emerald-500'}`}
+              style={{ width: `${Math.min(100, (spent / task.budgetUsd!) * 100)}%` }}
+            />
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -292,6 +340,11 @@ function TaskInspectorEditForm() {
   const [editTitle, setEditTitle] = useState(task.title);
   const [editDescription, setEditDescription] = useState(task.description);
   const [editPriority, setEditPriority] = useState<TaskPriority>(task.priority);
+  const [editPreferred, setEditPreferred] = useState((task.preferredCapabilities ?? []).join(', '));
+  const [editRoutingMode, setEditRoutingMode] = useState<RoutingMode>(task.routingMode ?? 'strict');
+  const [editBudget, setEditBudget] = useState(
+    task.budgetUsd != null ? String(task.budgetUsd) : '',
+  );
   const [isEditingDescription, setIsEditingDescription] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
 
@@ -300,8 +353,19 @@ function TaskInspectorEditForm() {
       setEditTitle(task.title);
       setEditDescription(task.description);
       setEditPriority(task.priority);
+      setEditPreferred((task.preferredCapabilities ?? []).join(', '));
+      setEditRoutingMode(task.routingMode ?? 'strict');
+      setEditBudget(task.budgetUsd != null ? String(task.budgetUsd) : '');
     }
-  }, [task.title, task.description, task.priority, isDirty]);
+  }, [
+    task.title,
+    task.description,
+    task.priority,
+    task.preferredCapabilities,
+    task.routingMode,
+    task.budgetUsd,
+    isDirty,
+  ]);
 
   const showDescriptionEditor = isEditingDescription && !isReadOnly;
 
@@ -312,6 +376,12 @@ function TaskInspectorEditForm() {
       title: editTitle.trim(),
       description: editDescription.trim(),
       priority: editPriority,
+      preferredCapabilities: editPreferred
+        .split(',')
+        .map((c) => c.trim())
+        .filter(Boolean),
+      routingMode: editRoutingMode,
+      budgetUsd: editBudget.trim() === '' ? null : Number(editBudget),
     });
     setIsDirty(false);
     setIsEditingDescription(false);
@@ -418,6 +488,66 @@ function TaskInspectorEditForm() {
         )}
       </div>
 
+      <details className="rounded-lg border border-stone-800 px-3 py-2">
+        <summary className="cursor-pointer text-xs font-medium text-stone-300">
+          {t('task.routing.section')}
+        </summary>
+        <div className="mt-3 grid gap-3 sm:grid-cols-3">
+          <div className="flex flex-col gap-1">
+            <label htmlFor="edit-preferred" className="text-xs font-medium text-stone-400">
+              {t('task.routing.preferredCapabilities')}
+            </label>
+            <input
+              id="edit-preferred"
+              type="text"
+              disabled={isReadOnly}
+              value={editPreferred}
+              onChange={(e) => {
+                setEditPreferred(e.target.value);
+                setIsDirty(true);
+              }}
+              className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100 disabled:opacity-70"
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label htmlFor="edit-routing-mode" className="text-xs font-medium text-stone-400">
+              {t('task.routing.mode')}
+            </label>
+            <select
+              id="edit-routing-mode"
+              disabled={isReadOnly}
+              value={editRoutingMode}
+              onChange={(e) => {
+                setEditRoutingMode(e.target.value as RoutingMode);
+                setIsDirty(true);
+              }}
+              className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100 disabled:opacity-70"
+            >
+              <option value="strict">{t('task.routing.strict')}</option>
+              <option value="prefer_match">{t('task.routing.preferMatch')}</option>
+            </select>
+          </div>
+          <div className="flex flex-col gap-1">
+            <label htmlFor="edit-budget" className="text-xs font-medium text-stone-400">
+              {t('task.budget.limit')}
+            </label>
+            <input
+              id="edit-budget"
+              type="number"
+              min="0"
+              step="0.01"
+              disabled={isReadOnly}
+              value={editBudget}
+              onChange={(e) => {
+                setEditBudget(e.target.value);
+                setIsDirty(true);
+              }}
+              className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100 disabled:opacity-70"
+            />
+          </div>
+        </div>
+      </details>
+
       <div className="flex items-end justify-between gap-3">
         <div className="flex flex-col gap-1">
           <label htmlFor="edit-priority" className="text-xs font-medium text-stone-400">
@@ -476,6 +606,7 @@ export function TaskInspectorModal() {
         <TaskInspectorContext value={selectedTask}>
           <div key={selectedTask.id} className="space-y-5">
             <TaskInspectorArchivedBanner />
+            <TaskInspectorRoutingBanner />
             <TaskInspectorStatusBar />
             <TaskInspectorReviewGate />
             <TaskOutcomeCallouts task={selectedTask} />

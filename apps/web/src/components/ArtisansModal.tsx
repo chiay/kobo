@@ -11,9 +11,11 @@ import {
   type SkinTone,
   type SpriteArchetype,
   type SpriteConfig,
+  type UpdateArtisanInput,
 } from '@kobo/shared';
 import { KeyRound, ShieldOff, Users } from 'lucide-react';
 import { ArtisanPortrait } from './ArtisanPortrait';
+import { ArtisanSlotBar } from './ArtisanSlotBar';
 import { WideModalDialog } from './ModalDialog';
 
 interface ArtisansModalProps {
@@ -28,6 +30,8 @@ interface ArtisansModalProps {
   }) => Promise<void>;
   onRotateKey: (id: string) => Promise<string | null>;
   onRevokeKey: (id: string) => Promise<void>;
+  onUpdateArtisan?: (id: string, input: UpdateArtisanInput) => Promise<void>;
+  onSelectTask?: (taskId: string) => void;
 }
 
 const PRESENCE_STYLES = {
@@ -43,6 +47,8 @@ export function ArtisansModal({
   onCreateArtisan,
   onRotateKey,
   onRevokeKey,
+  onUpdateArtisan,
+  onSelectTask,
 }: ArtisansModalProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage || 'en';
@@ -140,18 +146,29 @@ export function ArtisansModal({
                         <span className="capitalize">
                           {t(`archetype.${art.spriteConfig.archetype}`)}
                         </span>
-                        {art.currentTaskId && (
-                          <span className="rounded bg-sky-950/70 px-1.5 py-0.5 font-mono text-sky-300">
-                            {t('artisansModal.taskPrefix', {
-                              shortId: art.currentTaskId.slice(-6),
-                            })}
-                          </span>
-                        )}
+                        {(art.activeTaskIds?.length
+                          ? art.activeTaskIds
+                          : art.currentTaskId
+                            ? [art.currentTaskId]
+                            : []
+                        ).map((taskId) => (
+                          <button
+                            key={taskId}
+                            type="button"
+                            onClick={() => onSelectTask?.(taskId)}
+                            className="rounded bg-sky-950/70 px-1.5 py-0.5 font-mono text-sky-300"
+                          >
+                            {t('artisansModal.taskPrefix', { shortId: taskId.slice(-6) })}
+                          </button>
+                        ))}
                         <span>
                           {t('artisansModal.lastSeen')}{' '}
                           <time dateTime={art.lastSeenAt}>
                             {new Date(art.lastSeenAt).toLocaleTimeString(locale)}
                           </time>
+                        </span>
+                        <span className="font-mono text-stone-300">
+                          ${(art.usageTotals?.totalCostUsd ?? 0).toFixed(2)}
                         </span>
                         {art.capabilities.map((c) => (
                           <span
@@ -164,6 +181,14 @@ export function ArtisansModal({
                       </div>
                     </div>
                   </div>
+                  <ArtisanSlotBar
+                    artisan={art}
+                    onChangeMax={
+                      onUpdateArtisan
+                        ? (a, max) => void onUpdateArtisan(a.id, { maxConcurrentTasks: max })
+                        : undefined
+                    }
+                  />
                   <div className="flex items-center gap-2">
                     <button
                       type="button"

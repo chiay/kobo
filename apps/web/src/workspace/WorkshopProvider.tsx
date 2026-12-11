@@ -4,6 +4,7 @@ import {
   evaluateClearShelf,
   type Artisan,
   type Project,
+  type ProjectTelemetrySummary,
   type Task,
   type TaskArchiveFilter,
   type TaskDetail,
@@ -74,6 +75,9 @@ export function WorkshopProvider({
   const [activeModal, setActiveModal] = useState<WorkshopModalId | null>(null);
   const [isClearingShelf, setIsClearingShelf] = useState(false);
   const [clearShelfNotice, setClearShelfNotice] = useState<ClearShelfNotice | null>(null);
+  const [telemetry, setTelemetry] = useState<ProjectTelemetrySummary | null>(null);
+  const activeModalRef = useRef<WorkshopModalId | null>(null);
+  const telemetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [isBootRetrying, setIsBootRetrying] = useState(false);
   const tRef = useRef(t);
   tRef.current = t;
@@ -314,6 +318,22 @@ export function WorkshopProvider({
     [loadWorkspace],
   );
 
+  const refreshTelemetry = useCallback(async () => {
+    const projectId = activeProjectIdRef.current;
+    if (!projectId || !transport.getProjectTelemetry) return;
+    try {
+      setTelemetry(await transport.getProjectTelemetry(projectId));
+    } catch {
+      // Telemetry is advisory; keep last known summary.
+    }
+  }, [transport]);
+
+  const handleTelemetryEvent = useCallback(() => {
+    if (activeModalRef.current !== 'telemetry') return;
+    if (telemetryTimerRef.current) clearTimeout(telemetryTimerRef.current);
+    telemetryTimerRef.current = setTimeout(() => void refreshTelemetry(), 400);
+  }, [refreshTelemetry]);
+
   const refreshScopedTasks = useCallback(
     (projectId: string, scope: TaskArchiveFilter) => void loadScopedTasks(projectId, scope),
     [loadScopedTasks],
@@ -333,6 +353,7 @@ export function WorkshopProvider({
     onReconnect: handleStreamReconnect,
     onRefreshTasks: refreshTasks,
     onRefreshScopedTasks: refreshScopedTasks,
+    onTelemetryEvent: handleTelemetryEvent,
     setTasks,
     setScopedTasks,
     setArtisans,
@@ -425,8 +446,15 @@ export function WorkshopProvider({
           triggerStreamReconnect();
         }
       },
-      openModal: (modal) => setActiveModal(modal),
-      closeModal: () => setActiveModal(null),
+      openModal: (modal) => {
+        activeModalRef.current = modal;
+        setActiveModal(modal);
+        if (modal === 'telemetry') void refreshTelemetry();
+      },
+      closeModal: () => {
+        activeModalRef.current = null;
+        setActiveModal(null);
+      },
       selectStation: (station: WorkshopStation) => {
         if (station === 'review_counter') {
           const reviewTask = tasks.find((item) => item.status === 'awaiting_review');
@@ -440,7 +468,10 @@ export function WorkshopProvider({
       },
       selectArtisanFromStage: (_artisanId, activeTaskId) => {
         if (activeTaskId) void openTask(activeTaskId);
-        else setActiveModal('artisans');
+        else {
+          activeModalRef.current = 'artisans';
+          setActiveModal('artisans');
+        }
       },
       createProject: async (input) => {
         try {
@@ -639,6 +670,12 @@ export function WorkshopProvider({
         const updated = await transport.revokeArtisanApiKey(id);
         setArtisans((prev) => upsertArtisan(prev, updated));
       },
+      updateArtisan: async (id, input) => {
+        if (!transport.updateArtisan) return;
+        const updated = await transport.updateArtisan(id, input);
+        setArtisans((prev) => upsertArtisan(prev, updated));
+      },
+      refreshTelemetry,
     }),
     [
       transport,
@@ -650,6 +687,7 @@ export function WorkshopProvider({
       openTask,
       syncMutatedTask,
       triggerStreamReconnect,
+      refreshTelemetry,
       t,
     ],
   );
@@ -679,6 +717,7 @@ export function WorkshopProvider({
         canClearShelf,
         isClearingShelf,
         clearShelfNotice,
+        telemetry,
       },
       actions,
       meta: {
@@ -716,6 +755,7 @@ export function WorkshopProvider({
       canClearShelf,
       isClearingShelf,
       clearShelfNotice,
+      telemetry,
       actions,
       transport,
     ],

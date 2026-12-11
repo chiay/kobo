@@ -123,6 +123,7 @@ export const ja: TranslationSchema = {
     comment: 'コメント',
     archived: 'アーカイブ',
     unarchived: 'アーカイブ解除',
+    usage_recorded: 'usage_recorded',
   },
   station: {
     scroll_board: '依頼板',
@@ -392,5 +393,45 @@ export const ja: TranslationSchema = {
         flustered: '焦り',
       },
     },
+  },
+  artisan: {
+    concurrency: {
+      slots: '同時実行スロット',
+      capReached: '上限到達',
+      maxTasks: '最大同時タスク数',
+    },
+  },
+  task: {
+    routing: {
+      section: 'ルーティングと予算',
+      mode: 'ルーティングモード',
+      strict: '厳格',
+      preferMatch: 'マッチ優先',
+      preferredCapabilities: '優先スキル',
+      unroutableAlert: '必要なスキルを持つオンラインの職人がいません。',
+      switchToPreferMatch: 'マッチ優先に切り替え',
+      noMatchingArtisan: '一致する職人なし',
+      unroutableCount: 'ルーティング不可 {{count}} 件',
+      unroutableFilter: 'ルーティング不可',
+    },
+    budget: {
+      limit: '予算 (USD)',
+      exceeded: '予算超過',
+      usage: '予算使用状況',
+      overCount: '予算超過 {{count}} 件',
+    },
+  },
+  telemetry: {
+    title: 'プロジェクト・テレメトリ',
+    totalSpend: '総支出',
+    tokens: 'トークン (入力 / 出力)',
+    retries: 'リース再試行',
+    byModel: 'モデル別支出',
+    byArtisan: '職人別支出',
+    loading: 'テレメトリを読み込み中…',
+    empty: '使用量はまだ記録されていません。',
+    completedFailed: '完了 / 失敗',
+    completed: '完了',
+    failed: '失敗',
   },
 };

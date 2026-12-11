@@ -78,6 +78,12 @@ export const WORKSHOP_STATIONS = [
 ] as const;
 export type WorkshopStation = (typeof WORKSHOP_STATIONS)[number];
 
+export const ROUTING_MODES = ['strict', 'prefer_match'] as const;
+export type RoutingMode = (typeof ROUTING_MODES)[number];
+
+export const CLAIM_REJECTION_REASONS = ['no_matching_tasks', 'concurrency_cap_reached'] as const;
+export type ClaimRejectionReason = (typeof CLAIM_REJECTION_REASONS)[number];
+
 export const WORKSHOP_EVENT_TYPES = [
   'task.created',
   'task.updated',
@@ -90,6 +96,8 @@ export const WORKSHOP_EVENT_TYPES = [
   'task.cancelled',
   'task.archived',
   'task.unarchived',
+  'task.unroutable',
+  'task.budget_exceeded',
   'artisan.presence',
 ] as const;
 export type WorkshopEventType = (typeof WORKSHOP_EVENT_TYPES)[number];
@@ -104,6 +112,7 @@ export const ACTIVITY_KINDS = [
   'comment',
   'archived',
   'unarchived',
+  'usage_recorded',
 ] as const;
 export type ActivityKind = (typeof ACTIVITY_KINDS)[number];
 
@@ -174,6 +183,64 @@ export function resolveSpriteConfig(config: SpriteConfig, handle: string): Resol
   };
 }
 
+export interface UsageMetrics {
+  provider?: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  costUsd?: number;
+  durationMs?: number;
+  /** Client-supplied deduplication key: resubmitting the same key for a Task records usage once. */
+  idempotencyKey?: string;
+}
+
+export interface ModelUsageRollup {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  costUsd: number;
+  durationMs: number;
+  calls: number;
+}
+
+export interface UsageRollup {
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalCacheReadTokens: number;
+  totalCacheWriteTokens: number;
+  totalCostUsd: number;
+  totalDurationMs: number;
+  byModel: Record<string, ModelUsageRollup>;
+}
+
+export function createEmptyUsageRollup(): UsageRollup {
+  return {
+    totalInputTokens: 0,
+    totalOutputTokens: 0,
+    totalCacheReadTokens: 0,
+    totalCacheWriteTokens: 0,
+    totalCostUsd: 0,
+    totalDurationMs: 0,
+    byModel: {},
+  };
+}
+
+export function matchesCapability(required: string, offered: string): boolean {
+  const req = required.trim().toLowerCase();
+  const off = offered.trim().toLowerCase();
+  if (!req || !off) return false;
+  if (off === '*' || off === req) return true;
+  if (off.endsWith(':*')) return req.startsWith(off.slice(0, -1));
+  return false;
+}
+
+export function getMissingCapabilities(required: string[], offered: string[]): string[] {
+  return required.filter((req) => !offered.some((off) => matchesCapability(req, off)));
+}
+
 export interface Artisan {
   id: string;
   handle: string;
@@ -181,7 +248,11 @@ export interface Artisan {
   capabilities: string[];
   spriteConfig: SpriteConfig;
   presenceStatus: ArtisanPresence;
+  maxConcurrentTasks: number;
+  activeTaskIds: string[];
+  /** @deprecated Derived from activeTaskIds[0] ?? null for backward compatibility. */
   currentTaskId: string | null;
+  usageTotals: UsageRollup;
   hasApiKey: boolean;
   lastSeenAt: string;
   createdAt: string;
@@ -204,6 +275,8 @@ export interface Task {
   priority: TaskPriority;
   tags: string[];
   requiredCapabilities: string[];
+  preferredCapabilities: string[];
+  routingMode: RoutingMode;
   blockedBy: string[];
   scheduledAt: string | null;
   requireReview: boolean;
@@ -212,6 +285,9 @@ export interface Task {
   leaseExpiresAt: string | null;
   retryCount: number;
   maxRetries: number;
+  budgetUsd: number | null;
+  usageTotals: UsageRollup;
+  unroutableNotifiedAt: string | null;
   result: TaskResult | null;
   failureReason: string | null;
   archivedAt: string | null;
@@ -228,6 +304,7 @@ export interface TaskActivity {
   message: string;
   fromStatus: TaskStatus | null;
   toStatus: TaskStatus | null;
+  usage?: UsageMetrics;
   metadata?: Record<string, unknown>;
   createdAt: string;
 }
@@ -269,9 +346,14 @@ export interface TaskSummary {
   priority: TaskPriority;
   tags: string[];
   requiredCapabilities: string[];
+  preferredCapabilities: string[];
+  routingMode: RoutingMode;
   blockedBy: string[];
   requireReview: boolean;
   assigneeId: string | null;
+  budgetUsd: number | null;
+  totalCostUsd: number;
+  unroutableNotifiedAt: string | null;
   archivedAt: string | null;
   updatedAt: string;
 }
@@ -312,6 +394,30 @@ export interface TaskDetail extends Task {
   subtasks: SubtaskSummary[];
   subtaskRollup: SubtaskRollup;
   activities: TaskActivity[];
+}
+
+export interface ClaimNextTaskResult {
+  task: Task | null;
+  activeCount: number;
+  maxConcurrentTasks: number;
+  reason?: ClaimRejectionReason;
+}
+
+export interface HeartbeatArtisanResult {
+  artisan: Artisan;
+  renewedTaskIds: string[];
+}
+
+export interface ProjectTelemetrySummary {
+  projectId: string;
+  usage: UsageRollup;
+  taskCounts: { total: number; completed: number; failed: number; inProgress: number };
+  totalRetries: number;
+  budgetExceededTaskIds: string[];
+  byArtisan: Record<
+    string,
+    { handle: string; costUsd: number; completedTasks: number; failedTasks: number }
+  >;
 }
 
 export interface WorkshopEventEnvelope<T = Record<string, unknown>> {

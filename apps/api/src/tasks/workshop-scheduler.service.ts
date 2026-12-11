@@ -2,7 +2,7 @@ import { Inject, Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import type { UnblockedTaskSummary } from '@kobo/shared';
+import { getMissingCapabilities, type UnblockedTaskSummary } from '@kobo/shared';
 import { CLOCK_TOKEN, type Clock } from '../clock';
 import { ArtisansService } from '../artisans/artisans.service';
 import { TaskModel, type TaskDocument } from './task.schema';
@@ -12,6 +12,7 @@ import { toTaskDto } from './task.mapper';
 @Injectable()
 export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
   private timer: NodeJS.Timeout | null = null;
+  private tickCount = 0;
 
   constructor(
     @InjectModel(TaskModel.name)
@@ -118,7 +119,11 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
     let expiredCount = 0;
     for (const task of expiredTasks) {
       const nextRetryCount = (task.retryCount ?? 0) + 1;
-      const exhausted = nextRetryCount > (task.maxRetries ?? 3);
+      const overBudget =
+        task.budgetUsd !== null &&
+        task.budgetUsd !== undefined &&
+        (task.usageTotals?.totalCostUsd ?? 0) >= task.budgetUsd;
+      const exhausted = overBudget || nextRetryCount > (task.maxRetries ?? 3);
       const nextStatus = exhausted ? 'failed' : 'ready';
       const previousAssignee = task.assigneeId;
 
@@ -135,7 +140,14 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
             assigneeId: null,
             leaseExpiresAt: null,
             retryCount: nextRetryCount,
-            ...(exhausted ? { failureReason: 'Max claim lease retries exceeded' } : {}),
+            ...(nextStatus === 'ready' ? { unroutableNotifiedAt: null } : {}),
+            ...(exhausted
+              ? {
+                  failureReason: overBudget
+                    ? 'Task budget exceeded during lease retry'
+                    : 'Max claim lease retries exceeded',
+                }
+              : {}),
           },
         },
         { returnDocument: 'after' },
@@ -143,7 +155,7 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
       if (!updated) continue;
 
       expiredCount++;
-      await this.artisansService.setWorkingTask(previousAssignee, null);
+      await this.artisansService.releaseTaskSlot(previousAssignee, updated._id.toString());
 
       await this.activityModel.create({
         taskId: updated._id.toString(),
@@ -166,11 +178,135 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
     return expiredCount;
   }
 
-  async tick(): Promise<{ promoted: number; expired: number }> {
+  async detectUnroutableTasks(): Promise<number> {
+    const now = this.clock.now();
+    // Clear stale flags for Tasks an online Artisan can now route (M4),
+    // instead of leaving the badge up and suppressing future notification.
+    const flagged = await this.taskModel
+      .find({ status: 'ready', archivedAt: null, unroutableNotifiedAt: { $ne: null } })
+      .exec();
+    if (flagged.length) {
+      const onlineSets = await this.artisansService.listOnlineCapabilitySets();
+      for (const task of flagged) {
+        const hasMatch = onlineSets.some(
+          (caps) => getMissingCapabilities(task.requiredCapabilities ?? [], caps).length === 0,
+        );
+        if (hasMatch) {
+          await this.taskModel.updateOne(
+            { _id: task._id, status: 'ready', unroutableNotifiedAt: { $ne: null } },
+            { $set: { unroutableNotifiedAt: null } },
+          );
+        }
+      }
+    }
+    const candidates = await this.taskModel
+      .find({
+        status: 'ready',
+        archivedAt: null,
+        routingMode: { $ne: 'prefer_match' },
+        unroutableNotifiedAt: null,
+        requiredCapabilities: { $exists: true, $ne: [] },
+      })
+      .exec();
+    if (candidates.length === 0) return 0;
+    const onlineSets = await this.artisansService.listOnlineCapabilitySets();
+    let count = 0;
+    for (const task of candidates) {
+      const hasMatch = onlineSets.some(
+        (caps) => getMissingCapabilities(task.requiredCapabilities ?? [], caps).length === 0,
+      );
+      if (hasMatch) continue;
+      const updated = await this.taskModel.findOneAndUpdate(
+        { _id: task._id, status: 'ready', unroutableNotifiedAt: null },
+        { $set: { unroutableNotifiedAt: now } },
+        { returnDocument: 'after' },
+      );
+      if (!updated) continue;
+      count++;
+      await this.activityModel.create({
+        taskId: updated._id.toString(),
+        actorType: 'system',
+        actorId: 'scheduler',
+        kind: 'state_change',
+        message: `No online Artisan matches required capabilities: ${(updated.requiredCapabilities ?? []).join(', ')}`,
+        fromStatus: 'ready',
+        toStatus: 'ready',
+      });
+      this.eventEmitter.emit('workshop.event', {
+        type: 'task.unroutable',
+        projectId: updated.projectId,
+        payload: { task: toTaskDto(updated) },
+      });
+    }
+    return count;
+  }
+
+  /**
+   * M5: budget guardrail beyond lease expiry. An in_progress Task already
+   * over budget is failed promptly (heartbeat also stops renewing it), its
+   * slot released, instead of spending until its lease happens to lapse.
+   * Ready over-budget Tasks are left claim-blocked (see claim paths) so a
+   * Foreman can raise budgetUsd and let work resume.
+   */
+  async enforceOverBudgetTasks(): Promise<number> {
+    const candidates = await this.taskModel
+      .find({
+        status: 'in_progress',
+        archivedAt: null,
+        budgetUsd: { $ne: null },
+        $expr: {
+          $gte: [{ $ifNull: ['$usageTotals.totalCostUsd', 0] }, '$budgetUsd'],
+        },
+      })
+      .exec();
+    let failed = 0;
+    for (const task of candidates) {
+      const previousAssignee = task.assigneeId;
+      const updated = await this.taskModel.findOneAndUpdate(
+        { _id: task._id, status: 'in_progress', assigneeId: previousAssignee, archivedAt: null },
+        {
+          $set: {
+            status: 'failed',
+            leaseExpiresAt: null,
+            failureReason: 'Task budget exceeded',
+          },
+        },
+        { returnDocument: 'after' },
+      );
+      if (!updated) continue;
+      failed++;
+      await this.artisansService.releaseTaskSlot(previousAssignee, updated._id.toString());
+      await this.activityModel.create({
+        taskId: updated._id.toString(),
+        actorType: 'system',
+        actorId: 'scheduler',
+        kind: 'state_change',
+        message: `Task budget exceeded ($${(updated.usageTotals?.totalCostUsd ?? 0).toFixed(6)} >= $${updated.budgetUsd}); task failed`,
+        fromStatus: 'in_progress',
+        toStatus: 'failed',
+      });
+      this.eventEmitter.emit('workshop.event', {
+        type: 'task.failed',
+        projectId: updated.projectId,
+        payload: { task: toTaskDto(updated) },
+      });
+    }
+    return failed;
+  }
+
+  async tick(): Promise<{
+    promoted: number;
+    expired: number;
+    unroutable: number;
+    budgetFailed: number;
+  }> {
+    this.tickCount++;
+    const budgetFailed = await this.enforceOverBudgetTasks();
     const [promoted, expired] = await Promise.all([
       this.promoteReadyTasks(),
       this.sweepExpiredLeases(),
     ]);
-    return { promoted, expired };
+    const unroutable = this.tickCount % 6 === 0 ? await this.detectUnroutableTasks() : 0;
+    return { promoted, expired, unroutable, budgetFailed };
   }
 }

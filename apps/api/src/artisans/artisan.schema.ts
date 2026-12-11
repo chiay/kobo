@@ -1,6 +1,11 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import type { HydratedDocument } from 'mongoose';
-import type { ArtisanPresence, SpriteConfig } from '@kobo/shared';
+import {
+  createEmptyUsageRollup,
+  type ArtisanPresence,
+  type SpriteConfig,
+  type UsageRollup,
+} from '@kobo/shared';
 
 export type ArtisanDocument = HydratedDocument<ArtisanModel>;
 
@@ -30,6 +35,24 @@ export class ArtisanModel {
 
   @Prop({ type: String, default: null })
   currentTaskId!: string | null;
+
+  @Prop({ type: Number, default: 1 })
+  maxConcurrentTasks!: number;
+
+  @Prop({ type: [String], default: [], index: true })
+  activeTaskIds!: string[];
+
+  /**
+   * Internal reservation timestamps keyed by Task id, stamped atomically
+   * with each slot reservation. Lets stale-slot pruning tell a
+   * just-reserved (not yet claimed) slot from a leaked one. Not exposed
+   * in the Artisan DTO.
+   */
+  @Prop({ type: Object, default: () => ({}) })
+  slotReservedAt!: Record<string, Date>;
+
+  @Prop({ type: Object, default: () => createEmptyUsageRollup() })
+  usageTotals!: UsageRollup;
 
   @Prop({ type: String, default: null, index: true })
   apiKeyHash!: string | null;

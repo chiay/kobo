@@ -23,8 +23,8 @@ export class TasksController {
 
   @Post('claim-next')
   async claimNextTask(@Body() body: unknown, @Req() req: KoboAuthenticatedRequest) {
-    const actorId = req.koboActor?.actorId || 'kobo-artisan';
-    return this.tasksService.claimNextTask(body, actorId);
+    const actor = req.koboActor ?? { actorType: 'foreman' as const, actorId: 'foreman' };
+    return this.tasksService.claimNextTask(body, actor);
   }
 
   @Post('archive-completed')
@@ -54,8 +54,8 @@ export class TasksController {
     @Body() body: unknown,
     @Req() req: KoboAuthenticatedRequest,
   ) {
-    const actorId = req.koboActor?.actorId || 'kobo-artisan';
-    return this.tasksService.claimTask(id, body, actorId);
+    const actor = req.koboActor ?? { actorType: 'foreman' as const, actorId: 'foreman' };
+    return this.tasksService.claimTask(id, body, actor);
   }
 
   @Post(':id/assign')

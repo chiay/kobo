@@ -529,6 +529,21 @@ export function renderWorkshopCanvasFrame(args: {
           SPRITE_W,
           SPRITE_H,
         );
+        if ((item.art.maxConcurrentTasks ?? 1) > 1 && (item.art.activeTaskCount ?? 0) > 0) {
+          const label = `${item.art.activeTaskCount}/${item.art.maxConcurrentTasks}`;
+          ctx.font = 'bold 7px monospace';
+          const w = ctx.measureText(label).width + 4;
+          const bx = Math.round(item.x + SPRITE_W / 2 - w / 2);
+          const by = Math.round(item.y) - 9;
+          ctx.fillStyle = 'rgba(12,10,9,0.85)';
+          ctx.fillRect(bx, by, w, 8);
+          ctx.fillStyle =
+            (item.art.activeTaskCount ?? 0) >= (item.art.maxConcurrentTasks ?? 1)
+              ? '#fbbf24'
+              : '#6ee7b7';
+          ctx.textAlign = 'center';
+          ctx.fillText(label, Math.round(item.x + SPRITE_W / 2), by + 7);
+        }
         ctx.restore();
       },
     });
