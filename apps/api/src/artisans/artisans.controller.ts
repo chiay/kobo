@@ -1,18 +1,29 @@
-import { Body, Controller, Delete, Get, Inject, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Inject, Param, Patch, Post, Query } from '@nestjs/common';
 import type { RegisterArtisanInput, UpdateArtisanInput } from '@kobo/shared';
 import { ArtisansService } from './artisans.service';
 import { ForemanOnly } from './kobo-auth.guard';
+import { TasksService } from '../tasks/tasks.service';
 
 @Controller('artisans')
 export class ArtisansController {
   constructor(
     @Inject(ArtisansService)
     private readonly artisansService: ArtisansService,
+    @Inject(TasksService)
+    private readonly tasksService: TasksService,
   ) {}
 
   @Get()
   async listArtisans() {
     return this.artisansService.listArtisans();
+  }
+
+  @Get(':idOrHandle/activities')
+  async getArtisanActivities(
+    @Param('idOrHandle') idOrHandle: string,
+    @Query() query: Record<string, unknown>,
+  ) {
+    return this.tasksService.getArtisanActivities(idOrHandle, query);
   }
 
   @Post()

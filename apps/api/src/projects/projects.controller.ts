@@ -56,6 +56,11 @@ export class ProjectsController {
     );
   }
 
+  @Get('projects/:id/timeline')
+  async getProjectTimeline(@Param('id') id: string, @Query() query: Record<string, unknown>) {
+    return this.tasksService.getProjectTimeline(id, query);
+  }
+
   @Get('projects/:id')
   async getProject(@Param('id') id: string) {
     return this.projectsService.getProjectByIdOrSlug(id);

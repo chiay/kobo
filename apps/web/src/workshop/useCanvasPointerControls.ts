@@ -1,23 +1,36 @@
 import { useCallback, useRef, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import type { WorkshopStation } from '@kobo/shared';
+import { hitTestStage, stageHitTargetKey, toLogicalPoint, type StageHitTarget } from './hitTest';
 import type { CanvasHitBoxes } from './workshopCanvasRenderer';
 
 interface UseCanvasPointerControlsOptions {
   canvasRef: RefObject<HTMLCanvasElement | null>;
   hitBoxesRef: RefObject<CanvasHitBoxes>;
+  /** Hovered target, read by the renderer each frame for the amber border. */
+  hoveredTargetRef: RefObject<StageHitTarget | null>;
   panRef: RefObject<{ x: number; y: number }>;
   onPanChangeRef: RefObject<(next: { x: number; y: number }) => void>;
   onSelectStationRef: RefObject<(station: WorkshopStation) => void>;
   onSelectArtisanRef: RefObject<(artisanId: string, activeTaskId: string | null) => void>;
+  onHitTargetRef: RefObject<((target: StageHitTarget) => void) | undefined>;
 }
 
+/**
+ * Pointer controls for the Canvas2D stage: drag pans the camera, a tap /
+ * click (pointerup within 8px) hit-tests StageHitTargets, and hover
+ * (mouse/pen only) tracks the target under the pointer for the amber border
+ * + pointer cursor. Touch taps work through the same pointer events; hover
+ * is skipped for touch so a tap never leaves a stuck highlight.
+ */
 export function useCanvasPointerControls({
   canvasRef,
   hitBoxesRef,
+  hoveredTargetRef,
   panRef,
   onPanChangeRef,
   onSelectStationRef,
   onSelectArtisanRef,
+  onHitTargetRef,
 }: UseCanvasPointerControlsOptions) {
   const dragRef = useRef({
     dragging: false,
@@ -27,6 +40,25 @@ export function useCanvasPointerControls({
     lastY: 0,
     movedDist: 0,
   });
+
+  const updateHover = useCallback(
+    (e: ReactPointerEvent<HTMLCanvasElement>) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      if (e.pointerType === 'touch') {
+        hoveredTargetRef.current = null;
+        canvas.style.cursor = '';
+        return;
+      }
+      const point = toLogicalPoint(canvas, e.clientX, e.clientY, hitBoxesRef.current.transform);
+      const target = hitTestStage(hitBoxesRef.current.targets, point.x, point.y);
+      if (stageHitTargetKey(target) !== stageHitTargetKey(hoveredTargetRef.current) || target) {
+        hoveredTargetRef.current = target;
+      }
+      canvas.style.cursor = target ? 'pointer' : '';
+    },
+    [canvasRef, hitBoxesRef, hoveredTargetRef],
+  );
 
   const handlePointerDown = useCallback((e: ReactPointerEvent<HTMLCanvasElement>) => {
     dragRef.current = {
@@ -47,14 +79,15 @@ export function useCanvasPointerControls({
   const handlePointerMove = useCallback(
     (e: ReactPointerEvent<HTMLCanvasElement>) => {
       const drag = dragRef.current;
-      if (!drag.dragging) return;
-
+      if (!drag.dragging) {
+        updateHover(e);
+        return;
+      }
       const dx = e.clientX - drag.lastX;
       const dy = e.clientY - drag.lastY;
       drag.lastX = e.clientX;
       drag.lastY = e.clientY;
       drag.movedDist = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
-
       if (drag.movedDist > 4) {
         const s = hitBoxesRef.current.transform.scale || 1;
         const cur = panRef.current;
@@ -64,7 +97,7 @@ export function useCanvasPointerControls({
         });
       }
     },
-    [hitBoxesRef, panRef, onPanChangeRef],
+    [hitBoxesRef, panRef, onPanChangeRef, updateHover],
   );
 
   const handlePointerUp = useCallback(
@@ -78,29 +111,39 @@ export function useCanvasPointerControls({
         // Ignore synthetic events in headless test environments
       }
       if (drag.movedDist >= 8) return;
-
       const canvas = canvasRef.current;
       if (!canvas) return;
-      const rect = canvas.getBoundingClientRect();
-      const { scale, offsetX, offsetY } = hitBoxesRef.current.transform;
-      const wx = (e.clientX - rect.left - offsetX) / scale;
-      const wy = (e.clientY - rect.top - offsetY) / scale;
-
-      for (const box of hitBoxesRef.current.artisans) {
-        if (wx >= box.x && wx <= box.x + box.w && wy >= box.y && wy <= box.y + box.h) {
-          onSelectArtisanRef.current(box.id, box.activeTaskId);
-          return;
-        }
+      const point = toLogicalPoint(canvas, e.clientX, e.clientY, hitBoxesRef.current.transform);
+      const target = hitTestStage(hitBoxesRef.current.targets, point.x, point.y);
+      if (!target) return;
+      if (onHitTargetRef.current) {
+        onHitTargetRef.current(target);
+        return;
       }
-      for (const box of hitBoxesRef.current.stations) {
-        if (wx >= box.x && wx <= box.x + box.w && wy >= box.y && wy <= box.y + box.h) {
-          onSelectStationRef.current(box.station);
-          return;
-        }
+      // Legacy mapping for callers that only handle station/artisan picks.
+      switch (target.kind) {
+        case 'artisan':
+          onSelectArtisanRef.current(target.artisanId, target.activeTaskId);
+          break;
+        case 'task':
+          onSelectStationRef.current(target.station);
+          break;
+        case 'review_counter':
+          onSelectStationRef.current('review_counter');
+          break;
+        case 'station':
+          onSelectStationRef.current(target.station);
+          break;
       }
     },
-    [canvasRef, hitBoxesRef, onSelectArtisanRef, onSelectStationRef],
+    [canvasRef, hitBoxesRef, onHitTargetRef, onSelectArtisanRef, onSelectStationRef],
   );
 
-  return { handlePointerDown, handlePointerMove, handlePointerUp };
+  const handlePointerLeave = useCallback(() => {
+    hoveredTargetRef.current = null;
+    const canvas = canvasRef.current;
+    if (canvas) canvas.style.cursor = '';
+  }, [canvasRef, hoveredTargetRef]);
+
+  return { handlePointerDown, handlePointerMove, handlePointerUp, handlePointerLeave };
 }

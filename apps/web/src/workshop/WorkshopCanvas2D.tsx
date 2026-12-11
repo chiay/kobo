@@ -10,6 +10,7 @@ import {
   type FrameRenderParams,
 } from './workshopCanvasRenderer';
 import { useCanvasPointerControls } from './useCanvasPointerControls';
+import type { StageHitTarget } from './hitTest';
 
 export interface WorkshopCanvas2DProps {
   projection: WorkshopSceneProjection;
@@ -25,6 +26,8 @@ export interface WorkshopCanvas2DProps {
   manualFrame?: number | null;
   onSelectStation: (station: WorkshopStation) => void;
   onSelectArtisan: (artisanId: string, activeTaskId: string | null) => void;
+  /** Full hit-target dispatch (artisan/task/review_counter/station). */
+  onHitTarget?: (target: StageHitTarget) => void;
   className?: string;
 }
 
@@ -42,6 +45,7 @@ export function WorkshopCanvas2D({
   manualFrame = null,
   onSelectStation,
   onSelectArtisan,
+  onHitTarget,
   className = '',
 }: WorkshopCanvas2DProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -80,22 +84,27 @@ export function WorkshopCanvas2D({
   onSelectStationRef.current = onSelectStation;
   const onSelectArtisanRef = useRef(onSelectArtisan);
   onSelectArtisanRef.current = onSelectArtisan;
+  const onHitTargetRef = useRef(onHitTarget);
+  onHitTargetRef.current = onHitTarget;
+  const hoveredTargetRef = useRef<StageHitTarget | null>(null);
 
   const actorsRef = useRef(new Map<string, ActorRuntime>());
   const hitBoxesRef = useRef<CanvasHitBoxes>({
-    artisans: [],
-    stations: [],
+    targets: [],
     transform: { scale: 1, offsetX: 0, offsetY: 0 },
   });
 
-  const { handlePointerDown, handlePointerMove, handlePointerUp } = useCanvasPointerControls({
-    canvasRef,
-    hitBoxesRef,
-    panRef,
-    onPanChangeRef,
-    onSelectStationRef,
-    onSelectArtisanRef,
-  });
+  const { handlePointerDown, handlePointerMove, handlePointerUp, handlePointerLeave } =
+    useCanvasPointerControls({
+      canvasRef,
+      hitBoxesRef,
+      hoveredTargetRef,
+      panRef,
+      onPanChangeRef,
+      onSelectStationRef,
+      onSelectArtisanRef,
+      onHitTargetRef,
+    });
 
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -132,6 +141,7 @@ export function WorkshopCanvas2D({
         params,
         actors: actorsRef.current,
         hitBoxes: hitBoxesRef.current,
+        hoveredTarget: hoveredTargetRef.current,
         simTime,
         dt,
       });
@@ -208,6 +218,7 @@ export function WorkshopCanvas2D({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
+        onPointerLeave={handlePointerLeave}
         className="block h-full w-full touch-none [image-rendering:pixelated]"
       />
     </div>

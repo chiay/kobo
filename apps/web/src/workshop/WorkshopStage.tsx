@@ -1,8 +1,12 @@
 import { useState } from 'react';
-import { Archive, Maximize2, Minus, Plus, RotateCcw } from 'lucide-react';
+import { Archive, History, Maximize2, Minus, Plus, RotateCcw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { WorkshopStation } from '@kobo/shared';
 import { ArtisanPortrait } from '../components/ArtisanPortrait';
+import { ReplayTransportBar } from '../components/ReplayTransportBar';
+import { SoundscapeControls } from '../components/SoundscapeControls';
+import { useWorkshop } from '../workspace/WorkshopContext';
+import type { StageHitTarget } from './hitTest';
 import type { ClearShelfNotice } from '../workspace/WorkshopContext';
 import type { WorkshopSceneProjection } from './sceneProjection';
 import { WorkshopCanvas2D } from './WorkshopCanvas2D';
@@ -36,6 +40,8 @@ export function WorkshopStage({
   onOpenAtelier,
 }: WorkshopStageProps) {
   const { t, i18n } = useTranslation();
+  const { state, actions } = useWorkshop();
+  const replay = state.replay;
   const isJa = (i18n.resolvedLanguage || 'en') === 'ja';
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -54,6 +60,23 @@ export function WorkshopStage({
   };
 
   const stationList = Object.values(projection.stations);
+
+  const handleHitTarget = (target: StageHitTarget) => {
+    switch (target.kind) {
+      case 'artisan':
+        onSelectArtisan(target.artisanId, target.activeTaskId);
+        break;
+      case 'task':
+        void actions.openTask(target.taskId);
+        break;
+      case 'review_counter':
+        onSelectStation('review_counter');
+        break;
+      case 'station':
+        onSelectStation(target.station);
+        break;
+    }
+  };
 
   return (
     <section
@@ -98,6 +121,18 @@ export function WorkshopStage({
               : <strong className="font-mono">{st.count}</strong>
             </button>
           ))}
+          <SoundscapeControls />
+          {!replay.active && (
+            <button
+              type="button"
+              disabled={replay.loading}
+              onClick={() => void replay.enter()}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-600/70 bg-amber-950/60 px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-amber-900/60 focus-visible:outline-2 focus-visible:outline-amber-400 disabled:opacity-40"
+            >
+              <History className="h-3 w-3" aria-hidden="true" />
+              {replay.loading ? t('workshop.replay.loading') : t('workshop.replay.enter')}
+            </button>
+          )}
           {canClearShelf && onClearShelf && (
             <button
               type="button"
@@ -156,6 +191,7 @@ export function WorkshopStage({
           onPanChange={setPan}
           onSelectStation={onSelectStation}
           onSelectArtisan={onSelectArtisan}
+          onHitTarget={handleHitTarget}
           className={expanded ? 'h-[340px] sm:h-[440px]' : 'h-[220px] sm:h-[260px]'}
         />
 
@@ -190,6 +226,16 @@ export function WorkshopStage({
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
+
+        {replay.error && !replay.active && (
+          <p
+            role="alert"
+            className="border-t border-rose-800/60 bg-rose-950/40 px-3 py-2 text-xs text-rose-200 sm:px-4"
+          >
+            {t('workshop.replay.loadError')}
+          </p>
+        )}
+        <ReplayTransportBar />
 
         {/* Accessible Artisan Floor Summary with Crisp Pixel Portraits */}
         {projection.artisans.length > 0 && (

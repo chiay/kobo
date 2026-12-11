@@ -22,6 +22,8 @@ import {
   CreateTaskSchema,
   FailTaskSchema,
   GetTaskQuerySchema,
+  ListArtisanActivitiesQuerySchema,
+  ListProjectTimelineQuerySchema,
   ListTasksQuerySchema,
   PostTaskStatusSchema,
   ReleaseTaskSchema,
@@ -37,6 +39,7 @@ import {
   isArchivableTaskStatus,
   isTerminalTaskStatus,
   type ArchiveCompletedResult,
+  type ArtisanActivityFeedResponse,
   type ClaimNextTaskResult,
   type ArchiveTaskResult,
   type CreateTaskInput,
@@ -46,6 +49,8 @@ import {
   type ListTasksQuery,
   type PendingReviewItem,
   type PostTaskStatusResponse,
+  type ProjectTimelineResponse,
+  type TimelineEvent,
   type ProjectReviewPolicy,
   type ReviewChecklistItem,
   type ReviewChecklistItemInput,
@@ -63,7 +68,7 @@ import {
 } from '@kobo/shared';
 import { CLOCK_TOKEN, type Clock } from '../clock';
 import { ProjectsService } from '../projects/projects.service';
-import { ArtisansService } from '../artisans/artisans.service';
+import { ArtisansService, toArtisanDto } from '../artisans/artisans.service';
 import { TaskModel, type TaskDocument } from './task.schema';
 import { TaskActivityModel, type TaskActivityDocument } from './task-activity.schema';
 import { toActivityDto, toSubtaskSummaryDto, toTaskDto, toTaskSummaryDto } from './task.mapper';
@@ -1587,6 +1592,143 @@ export class TasksService {
     });
     items.sort((a, b) => a.waitingSince.localeCompare(b.waitingSince));
     return items;
+  }
+
+  /**
+   * Project Timeline (Living Workshop, ADR 0020): chronological
+   * TaskActivity events for one Project plus the Task/Artisan summaries
+   * the Replay engine reconstructs the stage from. Events are scoped
+   * strictly to Tasks owned by the resolved Project (no cross-Project
+   * leak); the Task set feeding the `$in` is capped at the 2000 most
+   * recently updated Tasks so a huge Project cannot force an unbounded
+   * query/payload — older Tasks (and their events) fall outside the
+   * Timeline window. `limit` bounds events (earliest first).
+   */
+  async getProjectTimeline(projectId: string, rawQuery: unknown): Promise<ProjectTimelineResponse> {
+    const parsed = ListProjectTimelineQuerySchema.safeParse(rawQuery ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException(z.flattenError(parsed.error));
+    }
+    const from = parsed.data.from ? new Date(parsed.data.from) : null;
+    const to = parsed.data.to ? new Date(parsed.data.to) : null;
+    if (from && to && from.getTime() > to.getTime()) {
+      throw new BadRequestException('Timeline "from" must not be after "to"');
+    }
+    const resolvedProjectId = await this.projectsService.resolveProjectId(projectId);
+    const taskDocs = await this.taskModel
+      .find({ projectId: { $eq: String(resolvedProjectId) } })
+      .sort({ updatedAt: -1, _id: -1 })
+      .limit(2000)
+      .exec();
+
+    const titleById = new Map(taskDocs.map((t) => [t._id.toString(), t.title]));
+    const taskIds = Array.from(titleById.keys());
+
+    const activityFilter: Record<string, unknown> = { taskId: { $in: taskIds } };
+    if (from || to) {
+      const createdAt: Record<string, Date> = {};
+      if (from) createdAt.$gte = from;
+      if (to) createdAt.$lte = to;
+      activityFilter.createdAt = createdAt;
+    }
+
+    const activityDocs =
+      taskIds.length === 0
+        ? []
+        : await this.activityModel
+            .find(activityFilter)
+            .sort({ createdAt: 1, _id: 1 })
+            .limit(parsed.data.limit)
+            .exec();
+
+    const events: TimelineEvent[] = activityDocs.map((a) => ({
+      id: a._id.toString(),
+      taskId: a.taskId,
+      taskTitle: titleById.get(a.taskId) ?? 'Untitled task',
+      actorType: a.actorType,
+      actorId: a.actorId,
+      kind: a.kind,
+      message: a.message,
+      fromStatus: a.fromStatus ?? null,
+      toStatus: a.toStatus ?? null,
+      timestamp: a.createdAt.toISOString(),
+    }));
+
+    const artisans = await this.artisansService.listArtisans();
+
+    return {
+      projectId: String(resolvedProjectId),
+      rangeStart: events[0]?.timestamp ?? null,
+      rangeEnd: events[events.length - 1]?.timestamp ?? null,
+      events,
+      tasks: taskDocs.map(toTaskSummaryDto),
+      artisans,
+    };
+  }
+
+  /**
+   * Artisan Stream feed (Living Workshop, ADR 0020): one Artisan, their
+   * active Tasks, and their own activities newest-first. Canonical
+   * activity `actorId` for Artisans is the handle (claim/submit paths
+   * normalize to it), but create/update paths can record a raw body
+   * `actorId`, so match handle and id — unless another Artisan's handle
+   * equals this Artisan's id (handles may be 24-hex), in which case the
+   * id form is dropped so their activities cannot leak into this feed.
+   * `actorType: 'artisan'` keeps Foreman/system rows (e.g. a handle of
+   * "foreman") out.
+   */
+  async getArtisanActivities(
+    idOrHandle: string,
+    rawQuery: unknown,
+  ): Promise<ArtisanActivityFeedResponse> {
+    const parsed = ListArtisanActivitiesQuerySchema.safeParse(rawQuery ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException(z.flattenError(parsed.error));
+    }
+    const artisanDoc = await this.artisansService.findByIdOrHandle(idOrHandle);
+    if (!artisanDoc) {
+      throw new NotFoundException(`Artisan "${idOrHandle}" not found`);
+    }
+    const artisan = toArtisanDto(artisanDoc, this.clock.now());
+    const activeIds = artisan.activeTaskIds?.length
+      ? artisan.activeTaskIds
+      : artisan.currentTaskId
+        ? [artisan.currentTaskId]
+        : [];
+    const activeObjectIds = [...new Set(activeIds)]
+      .map((id) => toValidObjectId(id))
+      .filter((id): id is Types.ObjectId => id !== null);
+
+    const actorIds = [artisan.handle];
+    if (artisan.id !== artisan.handle) {
+      const collision = await this.artisansService.findByIdOrHandle(artisan.id);
+      if (!collision || collision._id.toString() === artisan.id) {
+        actorIds.push(artisan.id);
+      }
+    }
+
+    const [activeTaskDocs, activityDocs] = await Promise.all([
+      activeObjectIds.length > 0
+        ? this.taskModel.find({ _id: { $in: activeObjectIds } }).exec()
+        : Promise.resolve([]),
+      this.activityModel
+        .find({ actorType: { $eq: 'artisan' }, actorId: { $in: actorIds } })
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(parsed.data.limit)
+        .exec(),
+    ]);
+
+    const activeById = new Map(activeTaskDocs.map((d) => [d._id.toString(), d]));
+    const activeTasks = [...new Set(activeIds)].flatMap((id) => {
+      const doc = activeById.get(id);
+      return doc ? [toTaskSummaryDto(doc)] : [];
+    });
+
+    return {
+      artisan,
+      activeTasks,
+      activities: activityDocs.map(toActivityDto),
+    };
   }
 
   async completeTask(

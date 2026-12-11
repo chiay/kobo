@@ -1,4 +1,4 @@
-import type { Artisan, SpriteConfig, Task, WorkshopStation } from '@kobo/shared';
+import type { Artisan, SpriteConfig, Task, TaskSummary, WorkshopStation } from '@kobo/shared';
 import type { CraftAlcoveId } from './pixelTileset';
 import { archetypeToAlcove, buildLifecycleErrandWaypoints } from './choreography';
 
@@ -101,7 +101,9 @@ export const STATION_META: Record<WorkshopStation, { label: string; jp: string }
 };
 
 export function projectWorkshopScene(input: {
-  tasks: Task[];
+  // Live Tasks or Replay-reconstructed TaskSummary snapshots (ADR 0020);
+  // the projection only reads id/title/status/assigneeId/archivedAt.
+  tasks: Array<Task | TaskSummary>;
   artisans: Artisan[];
   bubbles?: StatusBubbleRecord[];
   celebrations?: CelebrationRecord[];
