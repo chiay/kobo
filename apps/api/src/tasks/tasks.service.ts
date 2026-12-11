@@ -28,9 +28,12 @@ import {
   canTransitionTask,
   computeSubtaskRollup,
   evaluateClearShelf,
+  getMissingCapabilities,
+  matchesCapability,
   isArchivableTaskStatus,
   isTerminalTaskStatus,
   type ArchiveCompletedResult,
+  type ClaimNextTaskResult,
   type ArchiveTaskResult,
   type CreateTaskInput,
   type GetTaskQuery,
@@ -52,6 +55,7 @@ import { TaskModel, type TaskDocument } from './task.schema';
 import { TaskActivityModel, type TaskActivityDocument } from './task-activity.schema';
 import { toActivityDto, toSubtaskSummaryDto, toTaskDto, toTaskSummaryDto } from './task.mapper';
 import { WorkshopSchedulerService } from './workshop-scheduler.service';
+import { TelemetryService } from './telemetry.service';
 
 export { toActivityDto, toSubtaskSummaryDto, toTaskDto, toTaskSummaryDto };
 
@@ -105,6 +109,8 @@ export class TasksService {
     private readonly artisansService: ArtisansService,
     @Inject(WorkshopSchedulerService)
     private readonly schedulerService: WorkshopSchedulerService,
+    @Inject(TelemetryService)
+    private readonly telemetryService: TelemetryService,
     @Inject(CLOCK_TOKEN)
     private readonly clock: Clock,
     @Inject(EventEmitter2)
@@ -170,11 +176,15 @@ export class TasksService {
       priority: data.priority,
       tags: data.tags,
       requiredCapabilities: data.requiredCapabilities,
+      preferredCapabilities: data.preferredCapabilities,
+      routingMode: data.routingMode,
       blockedBy: data.blockedBy,
       scheduledAt,
       requireReview: data.requireReview,
       leaseDurationSeconds: data.leaseDurationSeconds,
       maxRetries: data.maxRetries,
+      budgetUsd: data.budgetUsd ?? null,
+      unroutableNotifiedAt: null,
       assigneeId: null,
       leaseExpiresAt: null,
       retryCount: 0,
@@ -254,7 +264,7 @@ export class TasksService {
     }
     if (q.summaryOnly) {
       query.select(
-        'projectId parentTaskId title status priority tags requiredCapabilities blockedBy requireReview assigneeId archivedAt updatedAt',
+        'projectId parentTaskId title status priority tags requiredCapabilities preferredCapabilities routingMode blockedBy requireReview assigneeId budgetUsd usageTotals unroutableNotifiedAt archivedAt updatedAt',
       );
       const docs = await query.exec();
       return docs.map(toTaskSummaryDto);
@@ -412,6 +422,17 @@ export class TasksService {
     if (data.tags !== undefined) doc.tags = data.tags;
     if (data.requiredCapabilities !== undefined)
       doc.requiredCapabilities = data.requiredCapabilities;
+    if (data.preferredCapabilities !== undefined)
+      doc.preferredCapabilities = data.preferredCapabilities;
+    if (data.routingMode !== undefined) doc.routingMode = data.routingMode;
+    if (data.budgetUsd !== undefined) doc.budgetUsd = data.budgetUsd;
+    if (
+      data.requiredCapabilities !== undefined ||
+      data.preferredCapabilities !== undefined ||
+      data.routingMode !== undefined
+    ) {
+      doc.unroutableNotifiedAt = null;
+    }
     if (data.blockedBy !== undefined) {
       await this.assertNoDependencyCycle(doc._id.toString(), data.blockedBy);
       doc.blockedBy = data.blockedBy;
@@ -494,7 +515,6 @@ export class TasksService {
     );
     if (!claimed) return null;
 
-    await this.artisansService.setWorkingTask(assigneeId, claimed._id.toString());
     await this.activityModel.create({
       taskId: claimed._id.toString(),
       actorType,
@@ -514,45 +534,97 @@ export class TasksService {
     return dto;
   }
 
+  private scoreCandidate(task: TaskDocument, offered: string[], now: Date): number {
+    const preferred = task.preferredCapabilities ?? [];
+    const preferredMatched = preferred.filter((c) =>
+      offered.some((o) => matchesCapability(c, o)),
+    ).length;
+    const preferredRatio = preferred.length ? preferredMatched / preferred.length : 0;
+    const required = task.requiredCapabilities ?? [];
+    const specializationBonus = required.length
+      ? required.filter((c) => offered.some((o) => matchesCapability(c, o))).length /
+        Math.max(offered.length, 1)
+      : 0;
+    const ageMinutes = Math.max(0, (now.getTime() - task.createdAt.getTime()) / 60_000);
+    const missing = getMissingCapabilities(required, offered).length;
+    return (
+      (task.priority ?? 1) * 100 +
+      preferredRatio * 40 +
+      Math.min(specializationBonus, 1) * 20 +
+      Math.min(ageMinutes * 0.5, 30) -
+      missing * 200
+    );
+  }
+
   async claimTask(taskId: string, raw: unknown, fallbackActorId: string): Promise<Task> {
     const parsed = ClaimTaskSchema.safeParse(raw ?? {});
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
     const assigneeId = parsed.data.artisanId || fallbackActorId;
-    const objectId = toValidObjectId(taskId);
-    if (!objectId) {
-      throw new NotFoundException(`Task "${taskId}" not found`);
+    const doc = await this.findTaskOrThrow(taskId);
+    this.assertTaskMutable(doc, 'claim');
+    const artisanDoc = await this.artisansService.findByIdOrHandle(assigneeId);
+    const resolvedAssignee = artisanDoc?.handle ?? assigneeId;
+    const offered = artisanDoc?.capabilities ?? [];
+    if ((doc.routingMode ?? 'strict') === 'strict') {
+      const missingCapabilities = getMissingCapabilities(doc.requiredCapabilities ?? [], offered);
+      if (missingCapabilities.length > 0 && artisanDoc) {
+        throw new ConflictException({
+          code: 'MISSING_CAPABILITIES',
+          message: `Artisan "${resolvedAssignee}" is missing required capabilities`,
+          missingCapabilities,
+        });
+      }
     }
-    const exists = await this.taskModel
-      .findOne({ _id: { $eq: objectId } })
-      .select('_id status archivedAt')
-      .exec();
-    if (!exists) {
-      throw new NotFoundException(`Task "${taskId}" not found`);
+    let slot: {
+      reserved: boolean;
+      activeCount: number;
+      maxConcurrentTasks: number;
+      alreadyReserved?: boolean;
+    } | null = null;
+    if (artisanDoc) {
+      slot = await this.artisansService.tryReserveTaskSlot(resolvedAssignee, taskId);
+      if (!slot.reserved) {
+        throw new ConflictException({
+          code: 'CONCURRENCY_CAP_REACHED',
+          message: `Artisan "${resolvedAssignee}" is at concurrency cap`,
+          activeCount: slot.activeCount,
+          maxConcurrentTasks: slot.maxConcurrentTasks,
+        });
+      }
     }
-    this.assertTaskMutable(exists, 'claim');
-    const claimed = await this.atomicClaimById(taskId, assigneeId, 'artisan');
+    const claimed = await this.atomicClaimById(taskId, resolvedAssignee, 'artisan');
     if (!claimed) {
+      if (slot?.reserved) await this.artisansService.releaseTaskSlot(resolvedAssignee, taskId);
       throw new ConflictException(`Task "${taskId}" is not available to claim`);
     }
     return claimed;
   }
 
-  async claimNextTask(raw: unknown, fallbackActorId: string): Promise<{ task: Task | null }> {
+  async claimNextTask(raw: unknown, fallbackActorId: string): Promise<ClaimNextTaskResult> {
     const parsed = ClaimNextTaskSchema.safeParse(raw ?? {});
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
     const assigneeId = parsed.data.artisanId || fallbackActorId;
     const artisanDoc = await this.artisansService.findByIdOrHandle(assigneeId);
-    const capabilities = artisanDoc?.capabilities ?? [];
+    const capabilities = parsed.data.capabilitiesOverride ?? artisanDoc?.capabilities ?? [];
     const resolvedAssignee = artisanDoc?.handle ?? assigneeId;
+    const maxConcurrentTasks = artisanDoc?.maxConcurrentTasks ?? 1;
+    const activeCount = artisanDoc?.activeTaskIds?.length ?? 0;
+    if (artisanDoc && activeCount >= maxConcurrentTasks) {
+      return {
+        task: null,
+        activeCount,
+        maxConcurrentTasks,
+        reason: 'concurrency_cap_reached',
+      };
+    }
 
     const filter: FilterQuery<TaskDocument> = {
       status: { $eq: 'ready' },
       archivedAt: { $eq: null },
-      requiredCapabilities: { $not: { $elemMatch: { $nin: capabilities } } },
     };
     if (parsed.data.projectId) {
       const resolvedProjectId = await this.projectsService.resolveProjectId(parsed.data.projectId);
@@ -562,20 +634,55 @@ export class TasksService {
     const candidates = await this.taskModel
       .find(filter)
       .sort({ priority: -1, createdAt: 1 })
-      .limit(20)
+      .limit(50)
       .exec();
+    const now = this.clock.now();
+    const eligible = candidates.filter((task) => {
+      if ((task.routingMode ?? 'strict') === 'prefer_match') return true;
+      if (!artisanDoc && !parsed.data.capabilitiesOverride) {
+        // Legacy unregistered claimants: exact subset behaviour.
+        return (task.requiredCapabilities ?? []).every((c) => capabilities.includes(c));
+      }
+      return getMissingCapabilities(task.requiredCapabilities ?? [], capabilities).length === 0;
+    });
+    eligible.sort(
+      (a, b) =>
+        this.scoreCandidate(b, capabilities, now) - this.scoreCandidate(a, capabilities, now),
+    );
 
-    for (const candidate of candidates) {
-      const claimed = await this.atomicClaimById(
-        candidate._id.toString(),
-        resolvedAssignee,
-        'artisan',
-      );
+    for (const candidate of eligible) {
+      const candidateId = candidate._id.toString();
+      let slot: {
+        reserved: boolean;
+        activeCount: number;
+        maxConcurrentTasks: number;
+        alreadyReserved?: boolean;
+      } | null = null;
+      if (artisanDoc) {
+        slot = await this.artisansService.tryReserveTaskSlot(resolvedAssignee, candidateId);
+        if (!slot.reserved) {
+          if (slot.alreadyReserved) continue;
+          return {
+            task: null,
+            activeCount: slot.activeCount,
+            maxConcurrentTasks: slot.maxConcurrentTasks,
+            reason: 'concurrency_cap_reached',
+          };
+        }
+      }
+      const claimed = await this.atomicClaimById(candidateId, resolvedAssignee, 'artisan');
       if (claimed) {
-        return { task: claimed };
+        return {
+          task: claimed,
+          activeCount: slot?.activeCount ?? activeCount + 1,
+          maxConcurrentTasks,
+        };
+      }
+      if (slot?.reserved) {
+        await this.artisansService.releaseTaskSlot(resolvedAssignee, candidateId);
       }
     }
-    return { task: null };
+    return { task: null, activeCount, maxConcurrentTasks, reason: 'no_matching_tasks' };
   }
 
   async assignTask(taskId: string, raw: unknown): Promise<Task> {
@@ -585,11 +692,45 @@ export class TasksService {
     }
     const doc = await this.findTaskOrThrow(taskId);
     this.assertTaskMutable(doc, 'assign');
-    const claimed = await this.atomicClaimById(taskId, parsed.data.assigneeId, 'foreman');
+    const artisanDoc = await this.artisansService.findByIdOrHandle(parsed.data.assigneeId);
+    const resolvedAssignee = artisanDoc?.handle ?? parsed.data.assigneeId;
+    let slot: {
+      reserved: boolean;
+      activeCount: number;
+      maxConcurrentTasks: number;
+      alreadyReserved?: boolean;
+    } | null = null;
+    if (artisanDoc) {
+      slot = await this.artisansService.tryReserveTaskSlot(resolvedAssignee, taskId);
+      if (!slot.reserved) {
+        throw new ConflictException({
+          code: 'CONCURRENCY_CAP_REACHED',
+          message: `Artisan "${resolvedAssignee}" is at concurrency cap`,
+          activeCount: slot.activeCount,
+          maxConcurrentTasks: slot.maxConcurrentTasks,
+        });
+      }
+    }
+    const claimed = await this.atomicClaimById(taskId, resolvedAssignee, 'foreman');
     if (!claimed) {
+      if (slot?.reserved) await this.artisansService.releaseTaskSlot(resolvedAssignee, taskId);
       throw new ConflictException(`Task "${taskId}" must be ready to assign`);
     }
     return claimed;
+  }
+
+  private async recordUsageAndSync(
+    doc: TaskDocument,
+    actorId: string | null,
+    usage: Parameters<TelemetryService['recordUsage']>[2],
+  ) {
+    const { resolvedUsage, updatedTask } = await this.telemetryService.recordUsage(
+      doc,
+      actorId,
+      usage,
+    );
+    if (resolvedUsage) doc.usageTotals = updatedTask.usageTotals;
+    return resolvedUsage;
   }
 
   async postStatus(
@@ -613,11 +754,13 @@ export class TasksService {
       await doc.save();
     }
 
+    const resolvedUsage = await this.recordUsageAndSync(doc, actorId, parsed.data.usage);
     const activity = await this.activityModel.create({
       taskId: doc._id.toString(),
       actorType,
       actorId,
-      kind: 'status_post',
+      kind: resolvedUsage ? 'usage_recorded' : 'status_post',
+      ...(resolvedUsage ? { usage: resolvedUsage } : {}),
       message: parsed.data.message,
       fromStatus: doc.status,
       toStatus: doc.status,
@@ -661,7 +804,7 @@ export class TasksService {
     doc.assigneeId = null;
     doc.leaseExpiresAt = null;
     await doc.save();
-    await this.artisansService.setWorkingTask(prevAssignee, null);
+    await this.artisansService.releaseTaskSlot(prevAssignee, doc._id.toString());
 
     await this.activityModel.create({
       taskId: doc._id.toString(),
@@ -706,13 +849,19 @@ export class TasksService {
     if (doc.requireReview) {
       doc.status = 'awaiting_review';
       await doc.save();
-      await this.artisansService.setWorkingTask(prevAssignee, null);
+      await this.artisansService.releaseTaskSlot(prevAssignee, doc._id.toString());
 
+      const resolvedUsage = await this.recordUsageAndSync(
+        doc,
+        prevAssignee ?? parsed.data.actorId ?? fallbackActorId,
+        parsed.data.usage,
+      );
       await this.activityModel.create({
         taskId: doc._id.toString(),
         actorType: 'artisan',
         actorId: parsed.data.actorId || fallbackActorId,
         kind: 'review_requested',
+        ...(resolvedUsage ? { usage: resolvedUsage } : {}),
         message: `Submitted for Foreman review: ${parsed.data.result.summary}`,
         fromStatus: 'in_progress',
         toStatus: 'awaiting_review',
@@ -729,13 +878,19 @@ export class TasksService {
 
     doc.status = 'completed';
     await doc.save();
-    await this.artisansService.setWorkingTask(prevAssignee, null);
+    await this.artisansService.releaseTaskSlot(prevAssignee, doc._id.toString());
 
+    const resolvedUsage = await this.recordUsageAndSync(
+      doc,
+      prevAssignee ?? parsed.data.actorId ?? fallbackActorId,
+      parsed.data.usage,
+    );
     await this.activityModel.create({
       taskId: doc._id.toString(),
       actorType: 'artisan',
       actorId: parsed.data.actorId || fallbackActorId,
       kind: 'state_change',
+      ...(resolvedUsage ? { usage: resolvedUsage } : {}),
       message: `Task completed: ${parsed.data.result.summary}`,
       fromStatus: 'in_progress',
       toStatus: 'completed',
@@ -780,13 +935,19 @@ export class TasksService {
     doc.status = 'awaiting_review';
     doc.leaseExpiresAt = null;
     await doc.save();
-    await this.artisansService.setWorkingTask(prevAssignee, null);
+    await this.artisansService.releaseTaskSlot(prevAssignee, doc._id.toString());
 
+    const resolvedUsage = await this.recordUsageAndSync(
+      doc,
+      prevAssignee ?? parsed.data.actorId ?? fallbackActorId,
+      parsed.data.usage,
+    );
     await this.activityModel.create({
       taskId: doc._id.toString(),
       actorType: 'artisan',
       actorId: parsed.data.actorId || fallbackActorId,
       kind: 'review_requested',
+      ...(resolvedUsage ? { usage: resolvedUsage } : {}),
       message: parsed.data.message,
       fromStatus: 'in_progress',
       toStatus: 'awaiting_review',
@@ -845,7 +1006,8 @@ export class TasksService {
     if (nextStatus === 'in_progress') {
       const leaseSeconds = doc.leaseDurationSeconds ?? 900;
       doc.leaseExpiresAt = new Date(this.clock.now().getTime() + leaseSeconds * 1000);
-      await this.artisansService.setWorkingTask(doc.assigneeId, doc._id.toString());
+      if (doc.assigneeId)
+        await this.artisansService.tryReserveTaskSlot(doc.assigneeId, doc._id.toString());
     } else {
       doc.leaseExpiresAt = null;
     }
@@ -887,13 +1049,19 @@ export class TasksService {
     doc.failureReason = parsed.data.reason;
     doc.leaseExpiresAt = null;
     await doc.save();
-    await this.artisansService.setWorkingTask(prevAssignee, null);
+    await this.artisansService.releaseTaskSlot(prevAssignee, doc._id.toString());
 
+    const resolvedUsage = await this.recordUsageAndSync(
+      doc,
+      prevAssignee ?? parsed.data.actorId ?? fallbackActorId,
+      parsed.data.usage,
+    );
     await this.activityModel.create({
       taskId: doc._id.toString(),
       actorType: 'artisan',
       actorId: parsed.data.actorId || fallbackActorId,
       kind: 'state_change',
+      ...(resolvedUsage ? { usage: resolvedUsage } : {}),
       message: `Task failed: ${parsed.data.reason}`,
       fromStatus: 'in_progress',
       toStatus: 'failed',
@@ -919,7 +1087,7 @@ export class TasksService {
     doc.status = 'cancelled';
     doc.leaseExpiresAt = null;
     await doc.save();
-    await this.artisansService.setWorkingTask(prevAssignee, null);
+    await this.artisansService.releaseTaskSlot(prevAssignee, doc._id.toString());
 
     await this.activityModel.create({
       taskId: doc._id.toString(),

@@ -1,4 +1,10 @@
-import type { SubtaskSummary, Task, TaskActivity, TaskSummary } from '@kobo/shared';
+import {
+  createEmptyUsageRollup,
+  type SubtaskSummary,
+  type Task,
+  type TaskActivity,
+  type TaskSummary,
+} from '@kobo/shared';
 import type { TaskDocument } from './task.schema';
 import type { TaskActivityDocument } from './task-activity.schema';
 
@@ -13,6 +19,8 @@ export function toTaskDto(doc: TaskDocument): Task {
     priority: doc.priority,
     tags: doc.tags ?? [],
     requiredCapabilities: doc.requiredCapabilities ?? [],
+    preferredCapabilities: doc.preferredCapabilities ?? [],
+    routingMode: doc.routingMode ?? 'strict',
     blockedBy: doc.blockedBy ?? [],
     scheduledAt: doc.scheduledAt ? doc.scheduledAt.toISOString() : null,
     requireReview: Boolean(doc.requireReview),
@@ -21,6 +29,9 @@ export function toTaskDto(doc: TaskDocument): Task {
     leaseExpiresAt: doc.leaseExpiresAt ? doc.leaseExpiresAt.toISOString() : null,
     retryCount: doc.retryCount ?? 0,
     maxRetries: doc.maxRetries ?? 3,
+    budgetUsd: doc.budgetUsd ?? null,
+    usageTotals: doc.usageTotals ?? createEmptyUsageRollup(),
+    unroutableNotifiedAt: doc.unroutableNotifiedAt ? doc.unroutableNotifiedAt.toISOString() : null,
     result: doc.result ?? null,
     failureReason: doc.failureReason ?? null,
     archivedAt: doc.archivedAt ? doc.archivedAt.toISOString() : null,
@@ -39,9 +50,14 @@ export function toTaskSummaryDto(doc: TaskDocument): TaskSummary {
     priority: doc.priority,
     tags: doc.tags ?? [],
     requiredCapabilities: doc.requiredCapabilities ?? [],
+    preferredCapabilities: doc.preferredCapabilities ?? [],
+    routingMode: doc.routingMode ?? 'strict',
     blockedBy: doc.blockedBy ?? [],
     requireReview: Boolean(doc.requireReview),
     assigneeId: doc.assigneeId ?? null,
+    budgetUsd: doc.budgetUsd ?? null,
+    totalCostUsd: doc.usageTotals?.totalCostUsd ?? 0,
+    unroutableNotifiedAt: doc.unroutableNotifiedAt ? doc.unroutableNotifiedAt.toISOString() : null,
     archivedAt: doc.archivedAt ? doc.archivedAt.toISOString() : null,
     updatedAt: doc.updatedAt.toISOString(),
   };
@@ -70,6 +86,7 @@ export function toActivityDto(doc: TaskActivityDocument): TaskActivity {
     message: doc.message,
     fromStatus: doc.fromStatus ?? null,
     toStatus: doc.toStatus ?? null,
+    ...(doc.usage ? { usage: doc.usage } : {}),
     metadata: doc.metadata,
     createdAt: doc.createdAt.toISOString(),
   };

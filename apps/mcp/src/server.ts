@@ -186,7 +186,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
     'claim_next_task',
     {
       description:
-        'Atomically claim the highest-priority ready Task whose requiredCapabilities match this Artisan. projectId accepts a Project ObjectId or slug (e.g., "kobo-dev").',
+        'Atomically claim the best-scoring ready Task for this Artisan (strict capability routing unless routingMode=prefer_match; wildcards like lang:* supported; concurrency cap enforced). Returns {task, activeCount, maxConcurrentTasks, reason?}. projectId accepts a Project ObjectId or slug.',
       inputSchema: ClaimNextTaskSchema.shape,
       annotations: { openWorldHint: false },
     },
@@ -195,6 +195,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
         api.claimNextTask({
           projectId: args.projectId,
           artisanId: args.artisanId || activeHandle,
+          capabilitiesOverride: args.capabilitiesOverride,
         }),
       ),
   );
@@ -202,7 +203,8 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'claim_task',
     {
-      description: 'Atomically claim a specific ready Task by ID.',
+      description:
+        'Atomically claim a specific ready Task by ID. Strict tasks reject with MISSING_CAPABILITIES; a full Artisan rejects with CONCURRENCY_CAP_REACHED.',
       inputSchema: {
         taskId: z.string().min(1),
         ...ClaimTaskSchema.shape,
@@ -236,8 +238,8 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       },
       annotations: { openWorldHint: false },
     },
-    async ({ taskId, message, actorId, actorType }) =>
-      runTool(() => api.postTaskStatus(taskId, message, actorId || activeHandle, actorType)),
+    async ({ taskId, message, actorId, actorType, usage }) =>
+      runTool(() => api.postTaskStatus(taskId, message, actorId || activeHandle, actorType, usage)),
   );
 
   server.registerTool(
@@ -251,8 +253,8 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       },
       annotations: { openWorldHint: false },
     },
-    async ({ taskId, message, actorId }) =>
-      runTool(() => api.requestReview(taskId, message, actorId || activeHandle)),
+    async ({ taskId, message, actorId, usage }) =>
+      runTool(() => api.requestReview(taskId, message, actorId || activeHandle, usage)),
   );
 
   server.registerTool(
@@ -279,12 +281,13 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
         taskId: z.string().min(1),
         ...TaskResultSchema.shape,
         actorId: CompleteTaskSchema.shape.actorId,
+        usage: CompleteTaskSchema.shape.usage,
       },
       annotations: { openWorldHint: false },
     },
-    async ({ taskId, summary, artifacts, metadata, actorId }) =>
+    async ({ taskId, summary, artifacts, metadata, actorId, usage }) =>
       runTool(() =>
-        api.completeTask(taskId, { summary, artifacts, metadata }, actorId || activeHandle),
+        api.completeTask(taskId, { summary, artifacts, metadata }, actorId || activeHandle, usage),
       ),
   );
 
@@ -298,8 +301,8 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       },
       annotations: { destructiveHint: true, openWorldHint: false },
     },
-    async ({ taskId, reason, actorId }) =>
-      runTool(() => api.failTask(taskId, reason, actorId || activeHandle)),
+    async ({ taskId, reason, actorId, usage }) =>
+      runTool(() => api.failTask(taskId, reason, actorId || activeHandle, usage)),
   );
 
   server.registerTool(
@@ -351,6 +354,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
         handle: RegisterArtisanSchema.shape.handle.optional(),
         name: RegisterArtisanSchema.shape.name.optional(),
         capabilities: RegisterArtisanSchema.shape.capabilities.unwrap().optional(),
+        maxConcurrentTasks: RegisterArtisanSchema.shape.maxConcurrentTasks.unwrap().optional(),
         spriteConfig: RegisterArtisanSchema.shape.spriteConfig,
       },
       annotations: { idempotentHint: true, openWorldHint: false },
@@ -362,6 +366,9 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
           handle: targetHandle,
           name: args.name || options.agentName || targetHandle,
           capabilities: args.capabilities ?? options.capabilities ?? [],
+          ...(args.maxConcurrentTasks !== undefined
+            ? { maxConcurrentTasks: args.maxConcurrentTasks }
+            : {}),
           spriteConfig: args.spriteConfig,
         });
         activeHandle = artisan.handle;
@@ -375,7 +382,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
     'heartbeat_artisan',
     {
       description:
-        'Send a presence heartbeat for an Artisan (defaults to the active session handle) to keep its status online.',
+        'Send a presence heartbeat for an Artisan (defaults to the active session handle); renews leases for all active tasks and returns renewedTaskIds.',
       inputSchema: {
         artisanId: z.string().min(1).optional(),
       },
@@ -493,6 +500,37 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       mimeType: 'application/json',
     },
     async (uri) => runResource(uri, () => api.listArtisans()),
+  );
+
+  server.registerResource(
+    'kobo-project-telemetry',
+    new ResourceTemplate('kobo://projects/{projectId}/telemetry', {
+      list: async () => {
+        try {
+          const projects = await api.listProjects();
+          return {
+            resources: projects.map((project) => ({
+              uri: `kobo://projects/${project.slug}/telemetry`,
+              name: `${project.name} telemetry`,
+              description: `Token/cost telemetry for project ${project.slug}`,
+              mimeType: 'application/json',
+            })),
+          };
+        } catch {
+          return { resources: [] };
+        }
+      },
+    }),
+    {
+      title: 'Project Telemetry & Cost Summary',
+      description:
+        'Live token usage, estimated USD cost by model and Artisan, retry counts, and budget-exceeded tasks.',
+      mimeType: 'application/json',
+    },
+    async (uri, { projectId }) => {
+      const resolvedId = Array.isArray(projectId) ? projectId[0] : String(projectId);
+      return runResource(uri, () => api.getProjectTelemetry(resolvedId));
+    },
   );
 
   server.registerResource(

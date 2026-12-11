@@ -229,12 +229,51 @@ function WorkspaceHeaderLanguageSwitcher() {
 function WorkspaceHeaderModalTriggers() {
   const { t } = useTranslation();
   const {
-    state: { artisans },
+    state: { artisans, tasks },
     actions: { openModal },
   } = useWorkshop();
+  const unroutableCount = tasks.filter(
+    (task) => task.status === 'ready' && task.unroutableNotifiedAt,
+  ).length;
+  const overBudgetCount = tasks.filter(
+    (task) =>
+      task.budgetUsd !== null &&
+      task.budgetUsd !== undefined &&
+      (task.usageTotals?.totalCostUsd ?? 0) >= task.budgetUsd,
+  ).length;
+  const totalCost = tasks.reduce((sum, task) => sum + (task.usageTotals?.totalCostUsd ?? 0), 0);
+  const totalTokens = tasks.reduce(
+    (sum, task) =>
+      sum + (task.usageTotals?.totalInputTokens ?? 0) + (task.usageTotals?.totalOutputTokens ?? 0),
+    0,
+  );
 
   return (
     <>
+      {unroutableCount > 0 && (
+        <a
+          href="/tasks?filter=unroutable"
+          className="inline-flex items-center gap-1.5 rounded-full border border-amber-600/70 bg-amber-950/60 px-2.5 py-1.5 text-xs font-medium text-amber-200"
+        >
+          {t('task.routing.unroutableCount', { count: unroutableCount })}
+        </a>
+      )}
+      {overBudgetCount > 0 && (
+        <button
+          type="button"
+          onClick={() => openModal('telemetry')}
+          className="inline-flex items-center gap-1.5 rounded-full border border-rose-700/70 bg-rose-950/60 px-2.5 py-1.5 text-xs font-medium text-rose-200"
+        >
+          {t('task.budget.overCount', { count: overBudgetCount })}
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={() => openModal('telemetry')}
+        className="inline-flex items-center gap-1.5 rounded-full border border-stone-700 bg-stone-950 px-2.5 py-1.5 font-mono text-xs text-stone-200 hover:bg-stone-800"
+      >
+        ${totalCost.toFixed(2)} · {Math.round(totalTokens / 1000)}k tok
+      </button>
       <button
         type="button"
         onClick={() => openModal('webhooks')}

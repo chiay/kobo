@@ -1,4 +1,5 @@
 import { useId, useMemo, useState, type CSSProperties } from 'react';
+import { TaskRoutingBadges } from './TaskRoutingBadges';
 import { useTranslation } from 'react-i18next';
 import type { Task, TaskStatus } from '@kobo/shared';
 
@@ -132,7 +133,11 @@ export function TaskTable({ tasks, onSelectTask }: TaskTableProps) {
               </tr>
             ) : (
               sortedTasks.map((task) => {
-                const hasBadges = task.requiredCapabilities.length > 0 || task.tags.length > 0;
+                const hasBadges =
+                  task.requiredCapabilities.length > 0 ||
+                  task.tags.length > 0 ||
+                  task.budgetUsd != null ||
+                  Boolean(task.unroutableNotifiedAt);
                 return (
                   <tr key={task.id} className="transition-colors hover:bg-stone-800/40">
                     <th
@@ -160,6 +165,7 @@ export function TaskTable({ tasks, onSelectTask }: TaskTableProps) {
                     <td className="px-4 py-3 align-middle text-left">
                       {hasBadges ? (
                         <div className="flex flex-wrap gap-1">
+                          <TaskRoutingBadges task={task} />
                           {task.requiredCapabilities.map((cap) => (
                             <span
                               key={`cap-${cap}`}

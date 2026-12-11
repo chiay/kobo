@@ -52,6 +52,7 @@ interface UseWorkshopStreamOptions {
   onReconnect: (projectId: string) => void;
   onRefreshTasks?: (projectId: string) => void;
   onRefreshScopedTasks?: (projectId: string, scope: TaskArchiveFilter) => void;
+  onTelemetryEvent?: () => void;
   setTasks: Dispatch<SetStateAction<Task[]>>;
   setScopedTasks: Dispatch<SetStateAction<Task[]>>;
   setArtisans: Dispatch<SetStateAction<Artisan[]>>;
@@ -65,6 +66,7 @@ export function useWorkshopStream({
   onReconnect,
   onRefreshTasks,
   onRefreshScopedTasks,
+  onTelemetryEvent,
   setTasks,
   setScopedTasks,
   setArtisans,
@@ -86,6 +88,8 @@ export function useWorkshopStream({
   onRefreshTasksRef.current = onRefreshTasks;
   const onRefreshScopedTasksRef = useRef(onRefreshScopedTasks);
   onRefreshScopedTasksRef.current = onRefreshScopedTasks;
+  const onTelemetryEventRef = useRef(onTelemetryEvent);
+  onTelemetryEventRef.current = onTelemetryEvent;
 
   const reconnectStream = useCallback(() => {
     setReconnectNonce((n) => n + 1);
@@ -292,6 +296,15 @@ export function useWorkshopStream({
               });
             }
           }
+        }
+        if (
+          envelope.type === 'task.unroutable' ||
+          envelope.type === 'task.budget_exceeded' ||
+          envelope.type === 'task.status_posted' ||
+          envelope.type === 'task.completed' ||
+          envelope.type === 'task.failed'
+        ) {
+          onTelemetryEventRef.current?.();
         }
         if (payload.artisan) {
           setArtisans((prev) => upsertArtisan(prev, payload.artisan!));

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { TaskRoutingBadges } from './TaskRoutingBadges';
 import { useTranslation } from 'react-i18next';
 import { isArchivableTaskStatus, type Task, type TaskStatus } from '@kobo/shared';
 import {
@@ -368,6 +369,7 @@ export function TaskTree({
                 </span>
               )}
 
+              <TaskRoutingBadges task={task} />
               {isArchived && (
                 <span className="shrink-0 rounded border border-amber-700/60 bg-amber-950/40 px-1.5 py-0.5 text-[11px] text-amber-200">
                   {t('taskDetail.archivedBadge')}

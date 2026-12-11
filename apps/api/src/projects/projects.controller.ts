@@ -6,12 +6,15 @@ import type {
 } from '@kobo/shared';
 import { ForemanOnly } from '../artisans/kobo-auth.guard';
 import { ProjectsService } from './projects.service';
+import { TelemetryService } from '../tasks/telemetry.service';
 
 @Controller()
 export class ProjectsController {
   constructor(
     @Inject(ProjectsService)
     private readonly projectsService: ProjectsService,
+    @Inject(TelemetryService)
+    private readonly telemetryService: TelemetryService,
   ) {}
 
   @Get('health')
@@ -29,6 +32,12 @@ export class ProjectsController {
   @ForemanOnly()
   async createProject(@Body() body: CreateProjectInput) {
     return this.projectsService.createProject(body);
+  }
+
+  @Get('projects/:id/telemetry')
+  async getProjectTelemetry(@Param('id') id: string) {
+    const resolvedProjectId = await this.projectsService.resolveProjectId(id);
+    return this.telemetryService.getProjectTelemetry(resolvedProjectId);
   }
 
   @Get('projects/:id')

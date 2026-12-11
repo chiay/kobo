@@ -1,6 +1,10 @@
 import axios, { type AxiosInstance, type InternalAxiosRequestConfig } from 'axios';
 import type {
   Artisan,
+  ClaimNextTaskResult,
+  HeartbeatArtisanResult,
+  ProjectTelemetrySummary,
+  UsageMetricsInput,
   CreateProjectInput,
   CreateTaskInput,
   GetTaskQuery,
@@ -154,8 +158,8 @@ export class KoboApiClient {
     return data;
   }
 
-  async heartbeatArtisan(artisanId: string): Promise<Artisan> {
-    const { data } = await this.http.post<Artisan>(
+  async heartbeatArtisan(artisanId: string): Promise<HeartbeatArtisanResult & Artisan> {
+    const { data } = await this.http.post<HeartbeatArtisanResult & Artisan>(
       `/artisans/${encodeURIComponent(artisanId)}/heartbeat`,
     );
     return data;
@@ -164,8 +168,9 @@ export class KoboApiClient {
   async claimNextTask(payload: {
     projectId?: string;
     artisanId?: string;
-  }): Promise<{ task: Task | null }> {
-    const { data } = await this.http.post<{ task: Task | null }>('/tasks/claim-next', payload);
+    capabilitiesOverride?: string[];
+  }): Promise<ClaimNextTaskResult> {
+    const { data } = await this.http.post<ClaimNextTaskResult>('/tasks/claim-next', payload);
     return data;
   }
 
@@ -188,18 +193,24 @@ export class KoboApiClient {
     message: string,
     actorId?: string,
     actorType: 'artisan' | 'foreman' | 'system' = 'artisan',
+    usage?: UsageMetricsInput,
   ): Promise<PostTaskStatusResponse> {
     const { data } = await this.http.post<PostTaskStatusResponse>(
       `/tasks/${encodeURIComponent(taskId)}/status`,
-      { message, actorId, actorType },
+      { message, actorId, actorType, usage },
     );
     return data;
   }
 
-  async requestReview(taskId: string, message: string, actorId?: string): Promise<Task> {
+  async requestReview(
+    taskId: string,
+    message: string,
+    actorId?: string,
+    usage?: UsageMetricsInput,
+  ): Promise<Task> {
     const { data } = await this.http.post<Task>(
       `/tasks/${encodeURIComponent(taskId)}/request-review`,
-      { message, actorId },
+      { message, actorId, usage },
     );
     return data;
   }
@@ -216,21 +227,29 @@ export class KoboApiClient {
     taskId: string,
     result: TaskResult,
     actorId?: string,
+    usage?: UsageMetricsInput,
   ): Promise<TaskCompletionResult> {
     const { data } = await this.http.post<TaskCompletionResult>(
       `/tasks/${encodeURIComponent(taskId)}/complete`,
       {
         result,
         actorId,
+        usage,
       },
     );
     return data;
   }
 
-  async failTask(taskId: string, reason: string, actorId?: string): Promise<Task> {
+  async failTask(
+    taskId: string,
+    reason: string,
+    actorId?: string,
+    usage?: UsageMetricsInput,
+  ): Promise<Task> {
     const { data } = await this.http.post<Task>(`/tasks/${encodeURIComponent(taskId)}/fail`, {
       reason,
       actorId,
+      usage,
     });
     return data;
   }
@@ -245,6 +264,13 @@ export class KoboApiClient {
 
   async cancelTask(taskId: string): Promise<Task> {
     const { data } = await this.http.post<Task>(`/tasks/${encodeURIComponent(taskId)}/cancel`);
+    return data;
+  }
+
+  async getProjectTelemetry(projectId: string): Promise<ProjectTelemetrySummary> {
+    const { data } = await this.http.get<ProjectTelemetrySummary>(
+      `/projects/${encodeURIComponent(projectId)}/telemetry`,
+    );
     return data;
   }
 

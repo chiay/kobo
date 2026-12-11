@@ -2,6 +2,7 @@ import './i18n';
 import { AxiosSseWorkshopTransport, type WorkshopTransport } from './api/transport';
 import { AtelierPage } from './atelier/AtelierPage';
 import { ArtisansModal } from './components/ArtisansModal';
+import { TelemetryModal } from './components/TelemetryModal';
 import { WebhooksModal } from './components/WebhooksModal';
 import { CreateProjectModal } from './workspace/CreateProjectModal';
 import { CreateTaskModal } from './workspace/CreateTaskModal';
@@ -45,6 +46,17 @@ function WorkshopOverlays() {
         onCreateArtisan={actions.registerArtisan}
         onRotateKey={actions.rotateArtisanKey}
         onRevokeKey={actions.revokeArtisanKey}
+        onUpdateArtisan={actions.updateArtisan}
+        onSelectTask={actions.openTask}
+      />
+      <TelemetryModal
+        open={state.activeModal === 'telemetry'}
+        telemetry={state.telemetry}
+        onClose={actions.closeModal}
+        onSelectTask={(taskId) => {
+          actions.closeModal();
+          void actions.openTask(taskId);
+        }}
       />
     </>
   );

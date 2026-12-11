@@ -7,6 +7,7 @@ import type {
   CreateTaskInput,
   ListTasksQuery,
   Project,
+  ProjectTelemetrySummary,
   RegisterArtisanInput,
   ResolveReviewInput,
   Task,
@@ -45,6 +46,7 @@ export interface WorkshopTransport {
   listArtisans(): Promise<Artisan[]>;
   registerArtisan?(input: RegisterArtisanInput): Promise<Artisan>;
   updateArtisan?(id: string, input: UpdateArtisanInput): Promise<Artisan>;
+  getProjectTelemetry?(projectId: string): Promise<ProjectTelemetrySummary>;
   rotateArtisanApiKey?(id: string): Promise<{ apiKey: string; artisan: Artisan }>;
   revokeArtisanApiKey?(id: string): Promise<Artisan>;
   assignTask?(taskId: string, assigneeId: string): Promise<Task>;
@@ -162,6 +164,13 @@ export class AxiosSseWorkshopTransport implements WorkshopTransport {
 
   async updateArtisan(id: string, input: UpdateArtisanInput): Promise<Artisan> {
     const { data } = await this.http.patch<Artisan>(`/artisans/${encodeURIComponent(id)}`, input);
+    return data;
+  }
+
+  async getProjectTelemetry(projectId: string): Promise<ProjectTelemetrySummary> {
+    const { data } = await this.http.get<ProjectTelemetrySummary>(
+      `/projects/${encodeURIComponent(projectId)}/telemetry`,
+    );
     return data;
   }
 

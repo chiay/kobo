@@ -1,6 +1,11 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import type { HydratedDocument } from 'mongoose';
-import type { ArtisanPresence, SpriteConfig } from '@kobo/shared';
+import {
+  createEmptyUsageRollup,
+  type ArtisanPresence,
+  type SpriteConfig,
+  type UsageRollup,
+} from '@kobo/shared';
 
 export type ArtisanDocument = HydratedDocument<ArtisanModel>;
 
@@ -30,6 +35,15 @@ export class ArtisanModel {
 
   @Prop({ type: String, default: null })
   currentTaskId!: string | null;
+
+  @Prop({ type: Number, default: 1 })
+  maxConcurrentTasks!: number;
+
+  @Prop({ type: [String], default: [], index: true })
+  activeTaskIds!: string[];
+
+  @Prop({ type: Object, default: () => createEmptyUsageRollup() })
+  usageTotals!: UsageRollup;
 
   @Prop({ type: String, default: null, index: true })
   apiKeyHash!: string | null;

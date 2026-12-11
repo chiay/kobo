@@ -42,6 +42,18 @@ _Avoid_: Lock, checkout
 A renewable time window during which a claimed Task remains reserved for its assignee before returning to the ready pool if progress stops.
 _Avoid_: Session timeout, mutex
 
+**Capability Routing**:
+Matching ready Tasks to Artisans by `requiredCapabilities` (strict by default, wildcards like `lang:*` supported) with `preferredCapabilities` scoring; `prefer_match` tasks may be claimed without every required capability. A ready strict Task with no matching online Artisan is **Unroutable**.
+_Avoid_: Assignment algorithm, dispatch
+
+**Concurrency Cap**:
+The maximum number of Tasks an Artisan may hold at once (`maxConcurrentTasks`, default 1), tracked via `activeTaskIds`.
+_Avoid_: Parallelism limit, slot count (in prose)
+
+**Usage Telemetry**:
+Structured token/cost records (`usage`) attached to Task activity and rolled up per Task, Artisan, model, and Project, with optional per-Task `budgetUsd` guardrails.
+_Avoid_: Billing, metering
+
 **Task Archive**:
 Orthogonal retirement of finished (`completed`, `cancelled`, or `failed`) Tasks via an `archivedAt` timestamp, removing them from the active Task Pool, Home list, and Completed Shelf while preserving their final status and activity history.
 _Avoid_: Soft delete, trash bin

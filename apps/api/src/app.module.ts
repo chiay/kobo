@@ -16,6 +16,7 @@ import { TaskActivityModel, TaskActivitySchema } from './tasks/task-activity.sch
 import { TasksService } from './tasks/tasks.service';
 import { TasksController } from './tasks/tasks.controller';
 import { WorkshopSchedulerService } from './tasks/workshop-scheduler.service';
+import { TelemetryService } from './tasks/telemetry.service';
 import { WebhooksService } from './webhooks/webhooks.service';
 import { EventsService } from './events/events.service';
 import { EventsController } from './events/events.controller';
@@ -56,10 +57,17 @@ function buildMongooseOptions() {
     ProjectsService,
     ArtisansService,
     TasksService,
+    TelemetryService,
     WorkshopSchedulerService,
     WebhooksService,
     EventsService,
   ],
-  exports: [ProjectsService, ArtisansService, TasksService, WorkshopSchedulerService],
+  exports: [
+    ProjectsService,
+    ArtisansService,
+    TasksService,
+    TelemetryService,
+    WorkshopSchedulerService,
+  ],
 })
 export class AppModule {}

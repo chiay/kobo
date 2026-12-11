@@ -6,8 +6,10 @@ import type {
   CreateProjectInput,
   CreateTaskInput,
   Project,
+  ProjectTelemetrySummary,
   RegisterArtisanInput,
   ResolveReviewInput,
+  UpdateArtisanInput,
   Task,
   TaskArchiveFilter,
   TaskDetail,
@@ -21,7 +23,8 @@ import type { WorkshopSceneProjection } from '../workshop/sceneProjection';
 
 export type WorkspaceView = 'split' | 'stage';
 export type TasksPageView = 'tree' | 'kanban' | 'table';
-export type WorkshopModalId = 'createTask' | 'createProject' | 'artisans' | 'webhooks';
+export type WorkshopModalId =
+  'createTask' | 'createProject' | 'artisans' | 'webhooks' | 'telemetry';
 export type DescriptionRenderMode = 'markdown' | 'plain';
 
 export interface ClearShelfNotice {
@@ -52,6 +55,7 @@ export interface WorkshopState {
   canClearShelf: boolean;
   isClearingShelf: boolean;
   clearShelfNotice: ClearShelfNotice | null;
+  telemetry: ProjectTelemetrySummary | null;
 }
 
 export interface WorkshopActions {
@@ -87,6 +91,8 @@ export interface WorkshopActions {
   registerArtisan: (input: RegisterArtisanInput) => Promise<void>;
   rotateArtisanKey: (id: string) => Promise<string | null>;
   revokeArtisanKey: (id: string) => Promise<void>;
+  updateArtisan: (id: string, input: UpdateArtisanInput) => Promise<void>;
+  refreshTelemetry: () => Promise<void>;
 }
 
 export interface WorkshopMeta {

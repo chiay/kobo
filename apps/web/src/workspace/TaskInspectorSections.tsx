@@ -120,6 +120,12 @@ export function TaskActivitySection({ task }: { task: TaskDetail }) {
               </time>
             </div>
             <p className="mt-1 text-stone-200">{act.message}</p>
+            {act.usage ? (
+              <span className="mt-1 inline-block rounded bg-stone-800 px-1.5 py-0.5 font-mono text-[11px] text-amber-200">
+                {act.usage.model} · {act.usage.inputTokens + act.usage.outputTokens} tok
+                {act.usage.costUsd !== undefined ? ` · $${act.usage.costUsd.toFixed(4)}` : ''}
+              </span>
+            ) : null}
           </li>
         ))}
       </ul>

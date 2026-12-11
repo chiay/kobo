@@ -459,7 +459,14 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       });
       await mcpClient.callTool({
         name: 'upsert_artisan_profile',
-        arguments: { handle: 'artisan-be', name: 'BE Smith', capabilities: ['backend', 'mongo'] },
+        arguments: {
+          handle: 'artisan-be',
+          name: 'BE Smith',
+          capabilities: ['backend', 'mongo'],
+          // Legacy seam flows hold several tasks at once; cap behaviour is
+          // covered separately in the Routing describe block.
+          maxConcurrentTasks: 20,
+        },
       });
 
       const proj = await axios.post(`${apiUrl}/projects`, {
@@ -1678,7 +1685,9 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       expect(hbRes.isError).toBeFalsy();
       const hbArtisan = parseToolJson<{ handle: string; presenceStatus: string }>(hbRes as never);
       expect(hbArtisan.handle).toBe('artisan-be');
-      expect(hbArtisan.presenceStatus).toBe('idle');
+      // artisan-be still holds tasks claimed in earlier seam flows, so with
+      // accurate activeTaskIds tracking presence remains 'working'.
+      expect(hbArtisan.presenceStatus).toBe('working');
     });
 
     it('enforces Foreman auth on admin MCP tools and forwards X-Kobo-Admin-Token over MCP HTTP', async () => {
@@ -2578,6 +2587,222 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       }
       expect(conflictMessage).toContain('and 1 more');
       expect(conflictMessage).not.toContain('Active Blocker 6');
+    });
+  });
+
+  describe('Routing, Concurrency Caps & Telemetry', () => {
+    async function makeProject(slug: string): Promise<string> {
+      const res = await axios.post(`${apiUrl}/projects`, { slug, name: slug });
+      return res.data.id as string;
+    }
+    async function makeArtisan(handle: string, capabilities: string[], maxConcurrentTasks = 1) {
+      const res = await axios.post(`${apiUrl}/artisans/register`, {
+        handle,
+        name: handle,
+        capabilities,
+        maxConcurrentTasks,
+      });
+      return res.data;
+    }
+    async function makeTask(projectId: string, body: Record<string, unknown>) {
+      const res = await axios.post(`${apiUrl}/tasks`, { projectId, ...body });
+      return res.data;
+    }
+
+    it('enforces concurrency caps under parallel claim-next', async () => {
+      const projectId = await makeProject('routing-concurrency');
+      await makeArtisan('cap-two-smith', ['ts'], 2);
+      for (let i = 1; i <= 3; i++) {
+        await makeTask(projectId, { title: `Cap task ${i}`, requiredCapabilities: ['ts'] });
+      }
+      const results = await Promise.all(
+        [1, 2, 3].map(() =>
+          axios.post(`${apiUrl}/tasks/claim-next`, { projectId, artisanId: 'cap-two-smith' }),
+        ),
+      );
+      const claimed = results.filter((r) => r.data.task);
+      const rejected = results.filter((r) => !r.data.task);
+      expect(claimed).toHaveLength(2);
+      expect(rejected).toHaveLength(1);
+      expect(rejected[0].data.reason).toBe('concurrency_cap_reached');
+      expect(rejected[0].data.activeCount).toBe(2);
+      expect(rejected[0].data.maxConcurrentTasks).toBe(2);
+      const artisans = await axios.get(`${apiUrl}/artisans`);
+      const smith = artisans.data.find((a: { handle: string }) => a.handle === 'cap-two-smith');
+      expect(smith.activeTaskIds).toHaveLength(2);
+      expect(smith.currentTaskId).toBe(smith.activeTaskIds[0]);
+    });
+
+    it('routes by wildcard, strict rejection, prefer_match, and preferred scoring', async () => {
+      const projectId = await makeProject('routing-modes');
+      await makeArtisan('lang-wildcard', ['lang:*']);
+      const tsTask = await makeTask(projectId, {
+        title: 'TS task',
+        requiredCapabilities: ['lang:ts'],
+      });
+      const claimRes = await axios.post(`${apiUrl}/tasks/claim-next`, {
+        projectId,
+        artisanId: 'lang-wildcard',
+      });
+      expect(claimRes.data.task.id).toBe(tsTask.id);
+
+      await makeArtisan('no-gpu-smith', ['ts']);
+      const gpuTask = await makeTask(projectId, {
+        title: 'GPU strict',
+        requiredCapabilities: ['gpu'],
+      });
+      await expect(
+        axios.post(`${apiUrl}/tasks/${gpuTask.id}/claim`, { artisanId: 'no-gpu-smith' }),
+      ).rejects.toMatchObject({ response: { status: 409 } });
+      try {
+        await axios.post(`${apiUrl}/tasks/${gpuTask.id}/claim`, { artisanId: 'no-gpu-smith' });
+      } catch (err) {
+        expect(JSON.stringify((err as { response: { data: unknown } }).response.data)).toContain(
+          'MISSING_CAPABILITIES',
+        );
+      }
+
+      const preferTask = await makeTask(projectId, {
+        title: 'GPU prefer',
+        requiredCapabilities: ['gpu'],
+        routingMode: 'prefer_match',
+      });
+      const preferClaim = await axios.post(`${apiUrl}/tasks/${preferTask.id}/claim`, {
+        artisanId: 'no-gpu-smith',
+      });
+      expect(preferClaim.data.status).toBe('in_progress');
+
+      const scoreProject = await makeProject('routing-scoring');
+      await makeArtisan('gpu-specialist', ['gpu', 'ts']);
+      await makeTask(scoreProject, { title: 'Plain older task', priority: 1 });
+      const preferred = await makeTask(scoreProject, {
+        title: 'Preferred GPU task',
+        priority: 1,
+        preferredCapabilities: ['gpu'],
+      });
+      const scored = await axios.post(`${apiUrl}/tasks/claim-next`, {
+        projectId: scoreProject,
+        artisanId: 'gpu-specialist',
+      });
+      expect(scored.data.task.id).toBe(preferred.id);
+    });
+
+    it('renews all leases on heartbeat and partially expires one slot', async () => {
+      const projectId = await makeProject('routing-leases');
+      await makeArtisan('multi-lease-smith', ['ts'], 2);
+      const shortTask = await makeTask(projectId, {
+        title: 'Short lease',
+        requiredCapabilities: ['ts'],
+        leaseDurationSeconds: 10,
+      });
+      const longTask = await makeTask(projectId, {
+        title: 'Long lease',
+        requiredCapabilities: ['ts'],
+        leaseDurationSeconds: 900,
+      });
+      await axios.post(`${apiUrl}/tasks/${shortTask.id}/claim`, {
+        artisanId: 'multi-lease-smith',
+      });
+      await axios.post(`${apiUrl}/tasks/${longTask.id}/claim`, {
+        artisanId: 'multi-lease-smith',
+      });
+      clock.advanceMs(5_000);
+      const hb = await axios.post(`${apiUrl}/artisans/multi-lease-smith/heartbeat`);
+      expect(hb.data.renewedTaskIds.sort()).toEqual([shortTask.id, longTask.id].sort());
+      expect(hb.data.artisan.activeTaskIds).toHaveLength(2);
+
+      clock.advanceMs(11_000);
+      const scheduler = app.get(WorkshopSchedulerService);
+      await scheduler.sweepExpiredLeases();
+      const shortAfter = await axios.get(`${apiUrl}/tasks/${shortTask.id}`);
+      const longAfter = await axios.get(`${apiUrl}/tasks/${longTask.id}`);
+      expect(shortAfter.data.status).toBe('ready');
+      expect(longAfter.data.status).toBe('in_progress');
+      const artisans = await axios.get(`${apiUrl}/artisans`);
+      const smith = artisans.data.find((a: { handle: string }) => a.handle === 'multi-lease-smith');
+      expect(smith.activeTaskIds).toEqual([longTask.id]);
+      expect(smith.presenceStatus).toBe('working');
+    });
+
+    it('detects unroutable tasks once and clears when a matching Artisan registers', async () => {
+      const projectId = await makeProject('routing-unroutable');
+      const task = await makeTask(projectId, {
+        title: 'Quantum task',
+        requiredCapabilities: ['quantum'],
+      });
+      const scheduler = app.get(WorkshopSchedulerService);
+      const first = await scheduler.detectUnroutableTasks();
+      expect(first).toBeGreaterThanOrEqual(1);
+      const after = await axios.get(`${apiUrl}/tasks/${task.id}`);
+      expect(after.data.unroutableNotifiedAt).toBeTruthy();
+      const second = await scheduler.detectUnroutableTasks();
+      expect(second).toBe(0);
+
+      await makeArtisan('quantum-smith', ['quantum']);
+      const cleared = await axios.get(`${apiUrl}/tasks/${task.id}`);
+      expect(cleared.data.unroutableNotifiedAt).toBeNull();
+    });
+
+    it('records usage across status/fail/retry/complete with budget + telemetry', async () => {
+      const projectId = await makeProject('routing-telemetry');
+      await makeArtisan('telemetry-smith', ['ts']);
+      const task = await makeTask(projectId, {
+        title: 'Metered task',
+        requiredCapabilities: ['ts'],
+        budgetUsd: 0.01,
+      });
+      await axios.post(`${apiUrl}/tasks/${task.id}/claim`, { artisanId: 'telemetry-smith' });
+
+      const statusRes = await mcpClient.callTool({
+        name: 'post_task_status',
+        arguments: {
+          taskId: task.id,
+          message: 'working',
+          actorId: 'telemetry-smith',
+          usage: { model: 'claude-sonnet-4-6', inputTokens: 1000, outputTokens: 1000 },
+        },
+      });
+      expect(statusRes.isError).toBeFalsy();
+
+      await axios.post(`${apiUrl}/tasks/${task.id}/fail`, {
+        reason: 'boom',
+        actorId: 'telemetry-smith',
+        usage: { model: 'custom-model', inputTokens: 10, outputTokens: 10, costUsd: 0.005 },
+      });
+      await axios.post(`${apiUrl}/tasks/${task.id}/requeue`);
+      await axios.post(`${apiUrl}/tasks/${task.id}/claim`, { artisanId: 'telemetry-smith' });
+      const completeRes = await mcpClient.callTool({
+        name: 'complete_task',
+        arguments: {
+          taskId: task.id,
+          summary: 'done',
+          actorId: 'telemetry-smith',
+          usage: { model: 'custom-model', inputTokens: 5, outputTokens: 5, costUsd: 0.002 },
+        },
+      });
+      expect(completeRes.isError).toBeFalsy();
+
+      const detail = await axios.get(`${apiUrl}/tasks/${task.id}`);
+      // 0.018 estimated + 0.005 + 0.002
+      expect(detail.data.usageTotals.totalCostUsd).toBeCloseTo(0.025, 6);
+      expect(detail.data.activities.some((a: { usage?: unknown }) => a.usage)).toBe(true);
+
+      const artisans = await axios.get(`${apiUrl}/artisans`);
+      const smith = artisans.data.find((a: { handle: string }) => a.handle === 'telemetry-smith');
+      expect(smith.usageTotals.totalCostUsd).toBeCloseTo(0.025, 6);
+      expect(smith.activeTaskIds).toEqual([]);
+
+      const telemetry = await axios.get(`${apiUrl}/projects/routing-telemetry/telemetry`);
+      expect(telemetry.data.projectId).toBe(projectId);
+      expect(telemetry.data.usage.totalCostUsd).toBeCloseTo(0.025, 6);
+      expect(telemetry.data.budgetExceededTaskIds).toContain(task.id);
+      expect(telemetry.data.taskCounts.completed).toBe(1);
+
+      const resource = await mcpClient.readResource({
+        uri: 'kobo://projects/routing-telemetry/telemetry',
+      });
+      expect(resource.contents[0]?.text).toContain('budgetExceededTaskIds');
+      expect(resource.contents[0]?.text).toContain(task.id);
     });
   });
 });

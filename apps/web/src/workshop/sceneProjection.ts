@@ -79,6 +79,8 @@ export interface ProjectedArtisan {
   spriteConfig: SpriteConfig;
   activeTaskId: string | null;
   activeTaskTitle: string | null;
+  activeTaskCount?: number;
+  maxConcurrentTasks?: number;
   speechBubble: string | null;
 }
 
@@ -270,6 +272,8 @@ export function projectWorkshopScene(input: {
       spriteConfig: artisan.spriteConfig,
       activeTaskId,
       activeTaskTitle,
+      activeTaskCount: artisan.activeTaskIds?.length ?? (artisan.currentTaskId ? 1 : 0),
+      maxConcurrentTasks: artisan.maxConcurrentTasks ?? 1,
       speechBubble: activeBubble ? activeBubble.message : null,
     };
   });

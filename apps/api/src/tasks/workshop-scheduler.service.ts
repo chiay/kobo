@@ -2,7 +2,7 @@ import { Inject, Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import type { UnblockedTaskSummary } from '@kobo/shared';
+import { getMissingCapabilities, type UnblockedTaskSummary } from '@kobo/shared';
 import { CLOCK_TOKEN, type Clock } from '../clock';
 import { ArtisansService } from '../artisans/artisans.service';
 import { TaskModel, type TaskDocument } from './task.schema';
@@ -12,6 +12,7 @@ import { toTaskDto } from './task.mapper';
 @Injectable()
 export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
   private timer: NodeJS.Timeout | null = null;
+  private tickCount = 0;
 
   constructor(
     @InjectModel(TaskModel.name)
@@ -118,7 +119,11 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
     let expiredCount = 0;
     for (const task of expiredTasks) {
       const nextRetryCount = (task.retryCount ?? 0) + 1;
-      const exhausted = nextRetryCount > (task.maxRetries ?? 3);
+      const overBudget =
+        task.budgetUsd !== null &&
+        task.budgetUsd !== undefined &&
+        (task.usageTotals?.totalCostUsd ?? 0) >= task.budgetUsd;
+      const exhausted = overBudget || nextRetryCount > (task.maxRetries ?? 3);
       const nextStatus = exhausted ? 'failed' : 'ready';
       const previousAssignee = task.assigneeId;
 
@@ -135,7 +140,13 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
             assigneeId: null,
             leaseExpiresAt: null,
             retryCount: nextRetryCount,
-            ...(exhausted ? { failureReason: 'Max claim lease retries exceeded' } : {}),
+            ...(exhausted
+              ? {
+                  failureReason: overBudget
+                    ? 'Task budget exceeded during lease retry'
+                    : 'Max claim lease retries exceeded',
+                }
+              : {}),
           },
         },
         { returnDocument: 'after' },
@@ -143,7 +154,7 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
       if (!updated) continue;
 
       expiredCount++;
-      await this.artisansService.setWorkingTask(previousAssignee, null);
+      await this.artisansService.releaseTaskSlot(previousAssignee, updated._id.toString());
 
       await this.activityModel.create({
         taskId: updated._id.toString(),
@@ -166,11 +177,57 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
     return expiredCount;
   }
 
-  async tick(): Promise<{ promoted: number; expired: number }> {
+  async detectUnroutableTasks(): Promise<number> {
+    const now = this.clock.now();
+    const candidates = await this.taskModel
+      .find({
+        status: 'ready',
+        archivedAt: null,
+        routingMode: { $ne: 'prefer_match' },
+        unroutableNotifiedAt: null,
+        requiredCapabilities: { $exists: true, $ne: [] },
+      })
+      .exec();
+    if (candidates.length === 0) return 0;
+    const onlineSets = await this.artisansService.listOnlineCapabilitySets();
+    let count = 0;
+    for (const task of candidates) {
+      const hasMatch = onlineSets.some(
+        (caps) => getMissingCapabilities(task.requiredCapabilities ?? [], caps).length === 0,
+      );
+      if (hasMatch) continue;
+      const updated = await this.taskModel.findOneAndUpdate(
+        { _id: task._id, status: 'ready', unroutableNotifiedAt: null },
+        { $set: { unroutableNotifiedAt: now } },
+        { returnDocument: 'after' },
+      );
+      if (!updated) continue;
+      count++;
+      await this.activityModel.create({
+        taskId: updated._id.toString(),
+        actorType: 'system',
+        actorId: 'scheduler',
+        kind: 'state_change',
+        message: `No online Artisan matches required capabilities: ${(updated.requiredCapabilities ?? []).join(', ')}`,
+        fromStatus: 'ready',
+        toStatus: 'ready',
+      });
+      this.eventEmitter.emit('workshop.event', {
+        type: 'task.unroutable',
+        projectId: updated.projectId,
+        payload: { task: toTaskDto(updated) },
+      });
+    }
+    return count;
+  }
+
+  async tick(): Promise<{ promoted: number; expired: number; unroutable: number }> {
+    this.tickCount++;
     const [promoted, expired] = await Promise.all([
       this.promoteReadyTasks(),
       this.sweepExpiredLeases(),
     ]);
-    return { promoted, expired };
+    const unroutable = this.tickCount % 6 === 0 ? await this.detectUnroutableTasks() : 0;
+    return { promoted, expired, unroutable };
   }
 }
