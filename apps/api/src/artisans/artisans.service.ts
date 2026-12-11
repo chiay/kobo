@@ -27,6 +27,20 @@ import { ArtisanModel, type ArtisanDocument } from './artisan.schema';
 
 const PRESENCE_STALE_MS = 60_000;
 
+/**
+ * How long a slot reservation for a not-yet-claimed Task is trusted.
+ * Reservation and the atomic claim are consecutive database operations, so
+ * a fresh reservation must never be pruned as "stale" merely because its
+ * Task is still ready/pending (or awaiting_review during request_changes
+ * re-reservation) — a parallel claim-next pruning it bypasses the
+ * concurrency cap. A reservation older than this whose Task never became
+ * in_progress under the Artisan is a leak (crash/failure between the
+ * transition to ready and slot release) and is reclaimed.
+ */
+const SLOT_RESERVATION_GRACE_MS = 60_000;
+
+const TERMINAL_TASK_STATUSES = new Set(['completed', 'failed', 'cancelled']);
+
 export function hashApiKey(rawKey: string): string {
   return crypto.createHash('sha256').update(rawKey).digest('hex');
 }
@@ -110,6 +124,9 @@ export class ArtisansService implements OnModuleInit {
             maxConcurrentTasks:
               typeof doc.maxConcurrentTasks === 'number' ? doc.maxConcurrentTasks : 1,
             usageTotals: doc.usageTotals ?? createEmptyUsageRollup(),
+            slotReservedAt:
+              doc.slotReservedAt ??
+              (activeTaskIds[0] ? { [activeTaskIds[0]]: this.clock.now() } : {}),
             currentTaskId: activeTaskIds[0] ?? null,
           },
         },
@@ -145,16 +162,37 @@ export class ArtisansService implements OnModuleInit {
   /** Seed activeTaskIds from a legacy currentTaskId if the slot list is empty. */
   private async seedLegacySlot(doc: ArtisanDocument): Promise<void> {
     if ((doc.activeTaskIds?.length ?? 0) > 0 || !doc.currentTaskId) return;
+    const now = this.clock.now();
     await this.artisanModel.updateOne(
       { _id: doc._id, $expr: { $eq: [{ $size: { $ifNull: ['$activeTaskIds', []] } }, 0] } },
-      { $set: { activeTaskIds: [doc.currentTaskId] } },
+      {
+        $set: {
+          activeTaskIds: [doc.currentTaskId],
+          ...(Types.ObjectId.isValid(doc.currentTaskId)
+            ? { [`slotReservedAt.${doc.currentTaskId}`]: now }
+            : {}),
+        },
+      },
     );
     doc.activeTaskIds = [doc.currentTaskId];
+    doc.slotReservedAt = { ...(doc.slotReservedAt ?? {}), [doc.currentTaskId]: now };
   }
 
   /**
-   * Drop slot ids whose Task is no longer in_progress under this Artisan
-   * (H3 slot-leak repair). Returns the surviving ids.
+   * Drop slot ids that can no longer become (or remain) work held by this
+   * Artisan (H3 slot-leak repair). Returns the surviving ids.
+   *
+   * A slot is reserved *before* the atomic claim flips its Task to
+   * in_progress, so ready/pending (claim in flight) and awaiting_review
+   * under this Artisan (request_changes re-reservation in flight) are
+   * indistinguishable from a leaked slot by status alone. Those are only
+   * pruned once the reservation is older than SLOT_RESERVATION_GRACE_MS;
+   * pruning a fresh one lets parallel claim-next bypass the cap and drops
+   * a held Task from heartbeat lease renewal. States from which this
+   * Artisan's claim can no longer succeed — Task missing or terminal, or
+   * in_progress/awaiting_review under someone else (or nobody) — are
+   * pruned immediately, as is a missing reservation stamp (pre-stamp rows
+   * have no in-flight claim to protect).
    */
   async pruneStaleSlots(doc: ArtisanDocument): Promise<string[]> {
     await this.seedLegacySlot(doc);
@@ -165,20 +203,32 @@ export class ArtisansService implements OnModuleInit {
       .select('_id status assigneeId')
       .exec();
     const byId = new Map(tasks.map((t) => [t._id.toString(), t]));
+    const nowMs = this.clock.now().getTime();
     const stale = ids.filter((id) => {
       const task = byId.get(id);
-      return (
-        !task ||
-        task.status !== 'in_progress' ||
-        (task.assigneeId !== doc.handle && task.assigneeId !== doc._id.toString())
-      );
+      if (!task || TERMINAL_TASK_STATUSES.has(task.status)) return true;
+      const mine = task.assigneeId === doc.handle || task.assigneeId === doc._id.toString();
+      if (task.status === 'in_progress') return !mine;
+      if (task.status === 'awaiting_review' && !mine) return true;
+      // ready / pending / awaiting_review under this Artisan: possibly a
+      // reservation whose claim has not landed yet — trust it briefly.
+      const reservedAt = doc.slotReservedAt?.[id];
+      const reservedMs = reservedAt ? new Date(reservedAt).getTime() : NaN;
+      return !Number.isFinite(reservedMs) || nowMs - reservedMs >= SLOT_RESERVATION_GRACE_MS;
     });
     if (stale.length) {
+      const unsetStamps = Object.fromEntries(
+        stale.filter((id) => Types.ObjectId.isValid(id)).map((id) => [`slotReservedAt.${id}`, '']),
+      );
       await this.artisanModel.updateOne(
         { _id: doc._id },
-        { $pull: { activeTaskIds: { $in: stale } } },
+        {
+          $pull: { activeTaskIds: { $in: stale } },
+          ...(Object.keys(unsetStamps).length ? { $unset: unsetStamps } : {}),
+        },
       );
       doc.activeTaskIds = ids.filter((id) => !stale.includes(id));
+      for (const id of stale) delete doc.slotReservedAt?.[id];
       await this.syncDerivedSlotFields(doc);
     }
     return doc.activeTaskIds ?? [];
@@ -262,6 +312,7 @@ export class ArtisansService implements OnModuleInit {
             ? { maxConcurrentTasks: data.maxConcurrentTasks ?? 1 }
             : {}),
           activeTaskIds: [],
+          slotReservedAt: {},
           usageTotals: createEmptyUsageRollup(),
           apiKeyHash: null,
           ...(data.spriteConfig
@@ -429,6 +480,15 @@ export class ArtisansService implements OnModuleInit {
             activeTaskIds: {
               $setUnion: [{ $ifNull: ['$activeTaskIds', []] }, [taskId]],
             },
+            // Stamp the reservation in the same atomic update that takes
+            // the slot: a separate write would leave a window where
+            // pruning sees an unstamped ready Task and pulls the slot.
+            slotReservedAt: {
+              $mergeObjects: [
+                { $ifNull: ['$slotReservedAt', {}] },
+                { $arrayToObject: [[{ k: taskId, v: { $literal: this.clock.now() } }]] },
+              ],
+            },
             presenceStatus: 'working',
             lastSeenAt: this.clock.now(),
           },
@@ -481,6 +541,15 @@ export class ArtisansService implements OnModuleInit {
                 input: { $ifNull: ['$activeTaskIds', []] },
                 as: 'activeId',
                 cond: { $ne: ['$$activeId', taskId] },
+              },
+            },
+            slotReservedAt: {
+              $arrayToObject: {
+                $filter: {
+                  input: { $objectToArray: { $ifNull: ['$slotReservedAt', {}] } },
+                  as: 'entry',
+                  cond: { $ne: ['$$entry.k', taskId] },
+                },
               },
             },
           },

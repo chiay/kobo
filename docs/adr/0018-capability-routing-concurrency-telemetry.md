@@ -96,3 +96,12 @@ ARTISAN_MISMATCH`); a Foreman may still name the Artisan.
   emits presence when a slot was actually held.
 - Claim-next scans up to 500 ready candidates (was 50) so matchable Tasks
   are not starved behind unmatchable ones (L1).
+- **Slot-reservation grace (2026-12-11, CI race):** stale-slot pruning
+  treated a just-reserved slot as stale because its Task was still
+  `ready`/unassigned before the atomic claim landed, so parallel
+  claim-next could bypass `maxConcurrentTasks`. Reservations now stamp
+  `slotReservedAt[taskId]` atomically with the slot (internal field, not
+  in the Artisan DTO); pruning only reclaims ready/pending/
+  awaiting-review-under-this-Artisan slots once the reservation is older
+  than 60s (a leaked slot), while missing/terminal/other-assignee slots
+  still prune immediately.

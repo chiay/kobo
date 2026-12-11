@@ -3260,5 +3260,45 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       expect(res.data.status).toBe('in_progress');
       expect((await getArtisan('l2-smith')).activeTaskIds).toEqual([task.id]);
     });
+
+    it('slot pruning never pulls a just-reserved slot; leaked ready slots expire', async () => {
+      const projectId = await makeProject('fix-slot-prune-race');
+      await makeArtisan('prune-race-smith', ['ts'], 2);
+      const taskA = await makeTask(projectId, { title: 'Prune A', requiredCapabilities: ['ts'] });
+      const taskB = await makeTask(projectId, { title: 'Prune B', requiredCapabilities: ['ts'] });
+      const taskC = await makeTask(projectId, { title: 'Prune C', requiredCapabilities: ['ts'] });
+      const artisans = app.get(ArtisansService);
+
+      // Deterministic interleaving behind the parallel claim-next failure:
+      // A is reserved while still ready/unassigned (claim not yet landed),
+      // then reserving B runs stale-slot pruning. Pruning must not pull
+      // A's fresh reservation, or the cap of 2 is bypassed.
+      const reserveA = await artisans.tryReserveTaskSlot('prune-race-smith', taskA.id);
+      expect(reserveA.reserved).toBe(true);
+      const reserveB = await artisans.tryReserveTaskSlot('prune-race-smith', taskB.id);
+      expect(reserveB.reserved).toBe(true);
+      expect((await getArtisan('prune-race-smith')).activeTaskIds).toEqual([taskA.id, taskB.id]);
+      const reserveC = await artisans.tryReserveTaskSlot('prune-race-smith', taskC.id);
+      expect(reserveC.reserved).toBe(false);
+      expect(reserveC.activeCount).toBe(2);
+
+      // A ready slot whose reservation is long past the grace window is a
+      // leak (e.g. crash between transition-to-ready and slot release) and
+      // is reclaimed on heartbeat instead of blocking the cap forever.
+      await rawDb()
+        .collection('artisans')
+        .updateOne(
+          { handle: 'prune-race-smith' },
+          {
+            $set: {
+              [`slotReservedAt.${taskA.id}`]: new Date(clock.now().getTime() - 61_000),
+            },
+          },
+        );
+      await axios.post(`${apiUrl}/artisans/prune-race-smith/heartbeat`);
+      expect((await getArtisan('prune-race-smith')).activeTaskIds).toEqual([taskB.id]);
+      const reserveCAfter = await artisans.tryReserveTaskSlot('prune-race-smith', taskC.id);
+      expect(reserveCAfter.reserved).toBe(true);
+    });
   });
 });

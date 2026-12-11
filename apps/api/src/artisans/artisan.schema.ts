@@ -42,6 +42,15 @@ export class ArtisanModel {
   @Prop({ type: [String], default: [], index: true })
   activeTaskIds!: string[];
 
+  /**
+   * Internal reservation timestamps keyed by Task id, stamped atomically
+   * with each slot reservation. Lets stale-slot pruning tell a
+   * just-reserved (not yet claimed) slot from a leaked one. Not exposed
+   * in the Artisan DTO.
+   */
+  @Prop({ type: Object, default: () => ({}) })
+  slotReservedAt!: Record<string, Date>;
+
   @Prop({ type: Object, default: () => createEmptyUsageRollup() })
   usageTotals!: UsageRollup;
 
