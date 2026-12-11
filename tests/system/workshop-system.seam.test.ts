@@ -9,7 +9,7 @@ import type { AddressInfo } from 'node:net';
 import { Test } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
 import { getConnectionToken } from '@nestjs/mongoose';
-import type { Connection } from 'mongoose';
+import { Types, type Connection } from 'mongoose';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -23,6 +23,7 @@ import { KOBO_SCHEMA_VERSION } from '@kobo/shared';
 import { AppModule, CLOCK_TOKEN, type Clock } from '../../apps/api/src/app.module';
 import { configureUnifiedHosting } from '../../apps/api/src/unified-hosting';
 import { WorkshopSchedulerService } from '../../apps/api/src/tasks/workshop-scheduler.service';
+import { ArtisansService } from '../../apps/api/src/artisans/artisans.service';
 
 dotenv.config();
 
@@ -76,6 +77,15 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
 
     const address = app.getHttpServer().address() as AddressInfo;
     apiUrl = `http://127.0.0.1:${address.port}/api`;
+
+    // The MCP session Artisan must be registered to claim (H4: no ghost
+    // claimants). Legacy seam flows hold several Tasks, hence the high cap.
+    await axios.post(`${apiUrl}/artisans/register`, {
+      handle: 'artisan-alpha',
+      name: 'Artisan Alpha',
+      capabilities: ['typescript', 'frontend'],
+      maxConcurrentTasks: 20,
+    });
 
     // Connect an MCP client via InMemoryTransport (same server factory used by stdio)
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -2770,6 +2780,8 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
         usage: { model: 'custom-model', inputTokens: 10, outputTokens: 10, costUsd: 0.005 },
       });
       await axios.post(`${apiUrl}/tasks/${task.id}/requeue`);
+      // Over-budget Tasks are claim-blocked (M5) until the Foreman raises it.
+      await axios.patch(`${apiUrl}/tasks/${task.id}`, { budgetUsd: 0.024 });
       await axios.post(`${apiUrl}/tasks/${task.id}/claim`, { artisanId: 'telemetry-smith' });
       const completeRes = await mcpClient.callTool({
         name: 'complete_task',
@@ -2803,6 +2815,450 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       });
       expect(resource.contents[0]?.text).toContain('budgetExceededTaskIds');
       expect(resource.contents[0]?.text).toContain(task.id);
+    });
+
+    // ---- PR #11 review regressions (H1-H4, M1-M6, L1-L2) ----
+    const rawDb = () => app.get<Connection>(getConnectionToken()).db!;
+    async function getArtisan(handle: string) {
+      const res = await axios.get(`${apiUrl}/artisans`);
+      return res.data.find((a: { handle: string }) => a.handle === handle);
+    }
+
+    it('H1: request_changes at cap returns Task to ready instead of slotless in_progress', async () => {
+      const projectId = await makeProject('fix-h1');
+      await makeArtisan('h1-smith', ['ts'], 1);
+      const taskA = await makeTask(projectId, { title: 'H1 A', requiredCapabilities: ['ts'] });
+      const taskB = await makeTask(projectId, { title: 'H1 B', requiredCapabilities: ['ts'] });
+      await axios.post(`${apiUrl}/tasks/${taskA.id}/claim`, { artisanId: 'h1-smith' });
+      await axios.post(`${apiUrl}/tasks/${taskA.id}/request-review`, {
+        message: 'please review',
+        actorId: 'h1-smith',
+      });
+      await axios.post(`${apiUrl}/tasks/${taskB.id}/claim`, { artisanId: 'h1-smith' });
+      const resolved = await axios.post(`${apiUrl}/tasks/${taskA.id}/resolve-review`, {
+        decision: 'request_changes',
+        message: 'more work',
+      });
+      expect(resolved.data.status).toBe('ready');
+      expect(resolved.data.assigneeId).toBeNull();
+      const smith = await getArtisan('h1-smith');
+      expect(smith.activeTaskIds).toEqual([taskB.id]);
+      await axios.post(`${apiUrl}/tasks/${taskB.id}/complete`, {
+        result: { summary: 'B done' },
+        actorId: 'h1-smith',
+      });
+      const reclaim = await axios.post(`${apiUrl}/tasks/${taskA.id}/claim`, {
+        artisanId: 'h1-smith',
+      });
+      expect(reclaim.data.status).toBe('in_progress');
+    });
+
+    it('H2: legacy Artisan backfill seeds activeTaskIds from currentTaskId', async () => {
+      const projectId = await makeProject('fix-h2');
+      const task = await makeTask(projectId, {
+        title: 'Legacy held',
+        requiredCapabilities: ['ts'],
+      });
+      const other = await makeTask(projectId, {
+        title: 'Legacy other',
+        requiredCapabilities: ['ts'],
+      });
+      await rawDb()
+        .collection('tasks')
+        .updateOne(
+          { _id: new Types.ObjectId(task.id) },
+          {
+            $set: {
+              status: 'in_progress',
+              assigneeId: 'legacy-smith',
+              leaseExpiresAt: new Date(clock.now().getTime() + 900_000),
+            },
+          },
+        );
+      await rawDb()
+        .collection('artisans')
+        .insertOne({
+          handle: 'legacy-smith',
+          name: 'Legacy Smith',
+          capabilities: ['ts'],
+          spriteConfig: {
+            archetype: 'blacksmith',
+            primaryColor: '#c2410c',
+            accentColor: '#fbbf24',
+          },
+          presenceStatus: 'working',
+          currentTaskId: task.id,
+          apiKeyHash: null,
+          lastSeenAt: clock.now(),
+          createdAt: clock.now(),
+          updatedAt: clock.now(),
+          // deliberately no activeTaskIds / maxConcurrentTasks / usageTotals
+        });
+      await app.get(ArtisansService).onModuleInit();
+      const smith = await getArtisan('legacy-smith');
+      expect(smith.activeTaskIds).toEqual([task.id]);
+      expect(smith.maxConcurrentTasks).toBe(1);
+      await expect(
+        axios.post(`${apiUrl}/tasks/${other.id}/claim`, { artisanId: 'legacy-smith' }),
+      ).rejects.toMatchObject({ response: { status: 409 } });
+      const hb = await axios.post(`${apiUrl}/artisans/legacy-smith/heartbeat`);
+      expect(hb.data.renewedTaskIds).toContain(task.id);
+    });
+
+    it('H3: parallel double-complete applies once; stale slots are pruned', async () => {
+      const projectId = await makeProject('fix-h3');
+      await makeArtisan('h3-smith', ['ts'], 1);
+      const task = await makeTask(projectId, { title: 'H3 race', requiredCapabilities: ['ts'] });
+      await axios.post(`${apiUrl}/tasks/${task.id}/claim`, { artisanId: 'h3-smith' });
+      const attempts = await Promise.allSettled([
+        axios.post(`${apiUrl}/tasks/${task.id}/complete`, {
+          result: { summary: 'done' },
+          actorId: 'h3-smith',
+          usage: { model: 'm', inputTokens: 1, outputTokens: 1, costUsd: 0.01 },
+        }),
+        axios.post(`${apiUrl}/tasks/${task.id}/complete`, {
+          result: { summary: 'done' },
+          actorId: 'h3-smith',
+          usage: { model: 'm', inputTokens: 1, outputTokens: 1, costUsd: 0.01 },
+        }),
+      ]);
+      expect(attempts.filter((a) => a.status === 'fulfilled')).toHaveLength(1);
+      expect(attempts.filter((a) => a.status === 'rejected')).toHaveLength(1);
+      const detail = await axios.get(`${apiUrl}/tasks/${task.id}`);
+      expect(detail.data.usageTotals.totalCostUsd).toBeCloseTo(0.01, 6);
+      expect((await getArtisan('h3-smith')).activeTaskIds).toEqual([]);
+
+      // Stale slot (Task terminal behind the Artisan's back) must not block forever.
+      const task2 = await makeTask(projectId, { title: 'H3 stale', requiredCapabilities: ['ts'] });
+      const task3 = await makeTask(projectId, { title: 'H3 next', requiredCapabilities: ['ts'] });
+      await axios.post(`${apiUrl}/tasks/${task2.id}/claim`, { artisanId: 'h3-smith' });
+      await rawDb()
+        .collection('tasks')
+        .updateOne(
+          { _id: new Types.ObjectId(task2.id) },
+          { $set: { status: 'completed', leaseExpiresAt: null } },
+        );
+      await axios.post(`${apiUrl}/artisans/h3-smith/heartbeat`);
+      expect((await getArtisan('h3-smith')).activeTaskIds).toEqual([]);
+      const claim3 = await axios.post(`${apiUrl}/tasks/${task3.id}/claim`, {
+        artisanId: 'h3-smith',
+      });
+      expect(claim3.data.status).toBe('in_progress');
+    });
+
+    it('H4: ghost claimants, capability override escalation, and artisanId mismatch are rejected', async () => {
+      const projectId = await makeProject('fix-h4');
+      const gpuTask = await makeTask(projectId, {
+        title: 'H4 GPU',
+        requiredCapabilities: ['gpu'],
+      });
+      await expect(
+        axios.post(`${apiUrl}/tasks/${gpuTask.id}/claim`, { artisanId: 'ghost-smith' }),
+      ).rejects.toMatchObject({ response: { status: 409 } });
+      await expect(
+        axios.post(`${apiUrl}/tasks/claim-next`, {
+          projectId,
+          artisanId: 'ghost-smith',
+          capabilitiesOverride: ['gpu'],
+        }),
+      ).rejects.toMatchObject({ response: { status: 409 } });
+
+      await makeArtisan('h4-ts-smith', ['ts']);
+      await expect(
+        axios.post(`${apiUrl}/tasks/claim-next`, {
+          projectId,
+          artisanId: 'h4-ts-smith',
+          capabilitiesOverride: ['gpu'],
+        }),
+      ).rejects.toMatchObject({ response: { status: 400 } });
+      // Narrowing override is allowed and simply matches nothing here.
+      await makeArtisan('h4-wide-smith', ['ts', 'gpu']);
+      const narrowed = await axios.post(`${apiUrl}/tasks/claim-next`, {
+        projectId,
+        artisanId: 'h4-wide-smith',
+        capabilitiesOverride: ['ts'],
+      });
+      expect(narrowed.data.task).toBeNull();
+
+      // Authenticated Artisan A cannot claim as B.
+      const aRes = await makeArtisan('h4-a-smith', ['gpu']);
+      await makeArtisan('h4-b-smith', ['gpu']);
+      const keyRes = await axios.post(`${apiUrl}/artisans/${aRes.id}/api-key`);
+      await expect(
+        axios.post(
+          `${apiUrl}/tasks/${gpuTask.id}/claim`,
+          { artisanId: 'h4-b-smith' },
+          { headers: { Authorization: `Bearer ${keyRes.data.apiKey}` } },
+        ),
+      ).rejects.toMatchObject({ response: { status: 403 } });
+      const ownClaim = await axios.post(
+        `${apiUrl}/tasks/${gpuTask.id}/claim`,
+        { artisanId: 'h4-a-smith' },
+        { headers: { Authorization: `Bearer ${keyRes.data.apiKey}` } },
+      );
+      expect(ownClaim.data.assigneeId).toBe('h4-a-smith');
+    });
+
+    it('M1: reserved model names do not poison totals or pollute prototypes', async () => {
+      const projectId = await makeProject('fix-m1');
+      await makeArtisan('m1-smith', ['ts']);
+      const task = await makeTask(projectId, { title: 'M1', requiredCapabilities: ['ts'] });
+      await axios.post(`${apiUrl}/tasks/${task.id}/claim`, { artisanId: 'm1-smith' });
+      for (const [model, costUsd] of [
+        ['__proto__', 0.001],
+        ['constructor', 0.002],
+      ] as const) {
+        await axios.post(`${apiUrl}/tasks/${task.id}/status`, {
+          message: 'usage',
+          actorId: 'm1-smith',
+          usage: { model, inputTokens: 10, outputTokens: 10, costUsd },
+        });
+      }
+      await axios.post(`${apiUrl}/tasks/${task.id}/status`, {
+        message: 'usage',
+        actorId: 'm1-smith',
+        usage: { model: 'toString', inputTokens: 1000, outputTokens: 1000 },
+      });
+      const detail = await axios.get(`${apiUrl}/tasks/${task.id}`);
+      expect(Number.isFinite(detail.data.usageTotals.totalCostUsd)).toBe(true);
+      expect(detail.data.usageTotals.totalCostUsd).toBeCloseTo(0.003, 6);
+      expect(detail.data.usageTotals.byModel['m___proto__'].costUsd).toBeCloseTo(0.001, 6);
+      expect(detail.data.usageTotals.byModel['m_toString'].costUsd).toBe(0);
+      expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+      const telemetry = await axios.get(`${apiUrl}/projects/fix-m1/telemetry`);
+      expect(Number.isFinite(telemetry.data.usage.totalCostUsd)).toBe(true);
+      expect(telemetry.data.usage.byModel['m_constructor'].costUsd).toBeCloseTo(0.002, 6);
+    });
+
+    it('M2: usage idempotency keys record once across status and complete retries', async () => {
+      const projectId = await makeProject('fix-m2');
+      await makeArtisan('m2-smith', ['ts']);
+      const task = await makeTask(projectId, {
+        title: 'M2',
+        requiredCapabilities: ['ts'],
+        budgetUsd: 0.01,
+      });
+      await axios.post(`${apiUrl}/tasks/${task.id}/claim`, { artisanId: 'm2-smith' });
+      const statusBody = {
+        message: 'working',
+        actorId: 'm2-smith',
+        usage: {
+          model: 'm',
+          inputTokens: 1,
+          outputTokens: 1,
+          costUsd: 0.02,
+          idempotencyKey: 'm2-status-1',
+        },
+      };
+      await axios.post(`${apiUrl}/tasks/${task.id}/status`, statusBody);
+      await axios.post(`${apiUrl}/tasks/${task.id}/status`, statusBody);
+      let detail = await axios.get(`${apiUrl}/tasks/${task.id}`);
+      expect(detail.data.usageTotals.totalCostUsd).toBeCloseTo(0.02, 6);
+      expect(
+        detail.data.activities.filter(
+          (a: { usage?: { idempotencyKey?: string } }) => a.usage?.idempotencyKey === 'm2-status-1',
+        ),
+      ).toHaveLength(1);
+
+      const completeBody = {
+        result: { summary: 'done' },
+        actorId: 'm2-smith',
+        usage: {
+          model: 'm',
+          inputTokens: 1,
+          outputTokens: 1,
+          costUsd: 0.005,
+          idempotencyKey: 'm2-complete-1',
+        },
+      };
+      await axios.post(`${apiUrl}/tasks/${task.id}/complete`, completeBody);
+      const retry = await axios.post(`${apiUrl}/tasks/${task.id}/complete`, completeBody);
+      expect(retry.data.status).toBe('completed');
+      detail = await axios.get(`${apiUrl}/tasks/${task.id}`);
+      expect(detail.data.usageTotals.totalCostUsd).toBeCloseTo(0.025, 6);
+      expect((await getArtisan('m2-smith')).usageTotals.totalCostUsd).toBeCloseTo(0.025, 6);
+    });
+
+    it('M3: byArtisan cost follows usage activities across retries and sums to total', async () => {
+      const projectId = await makeProject('fix-m3');
+      await makeArtisan('m3-first', ['ts']);
+      await makeArtisan('m3-second', ['ts']);
+      const task = await makeTask(projectId, { title: 'M3', requiredCapabilities: ['ts'] });
+      await axios.post(`${apiUrl}/tasks/${task.id}/claim`, { artisanId: 'm3-first' });
+      await axios.post(`${apiUrl}/tasks/${task.id}/status`, {
+        message: 'trying',
+        actorId: 'm3-first',
+        usage: { model: 'm', inputTokens: 1, outputTokens: 1, costUsd: 0.01 },
+      });
+      await axios.post(`${apiUrl}/tasks/${task.id}/fail`, {
+        reason: 'boom',
+        actorId: 'm3-first',
+        usage: { model: 'm', inputTokens: 1, outputTokens: 1, costUsd: 0.01 },
+      });
+      await axios.post(`${apiUrl}/tasks/${task.id}/requeue`);
+      await axios.post(`${apiUrl}/tasks/${task.id}/claim`, { artisanId: 'm3-second' });
+      await axios.post(`${apiUrl}/tasks/${task.id}/complete`, {
+        result: { summary: 'done' },
+        actorId: 'm3-second',
+        usage: { model: 'm', inputTokens: 1, outputTokens: 1, costUsd: 0.03 },
+      });
+      const telemetry = await axios.get(`${apiUrl}/projects/fix-m3/telemetry`);
+      expect(telemetry.data.byArtisan['m3-first'].costUsd).toBeCloseTo(0.02, 6);
+      expect(telemetry.data.byArtisan['m3-second'].costUsd).toBeCloseTo(0.03, 6);
+      expect(telemetry.data.byArtisan['m3-second'].completedTasks).toBe(1);
+      const sum = Object.values(
+        telemetry.data.byArtisan as Record<string, { costUsd: number }>,
+      ).reduce((acc, e) => acc + e.costUsd, 0);
+      expect(sum).toBeCloseTo(telemetry.data.usage.totalCostUsd, 6);
+    });
+
+    it('M4: unroutable flags clear only when matched, without spam or staleness', async () => {
+      const projectId = await makeProject('fix-m4');
+      const task = await makeTask(projectId, {
+        title: 'M4 flux',
+        requiredCapabilities: ['flux-cap'],
+      });
+      const scheduler = app.get(WorkshopSchedulerService);
+      await scheduler.detectUnroutableTasks();
+      expect(
+        (await axios.get(`${apiUrl}/tasks/${task.id}`)).data.unroutableNotifiedAt,
+      ).toBeTruthy();
+      // Unrelated registration must not clear (and thus re-notify) the flag.
+      await makeArtisan('m4-unrelated', ['ts']);
+      expect(
+        (await axios.get(`${apiUrl}/tasks/${task.id}`)).data.unroutableNotifiedAt,
+      ).toBeTruthy();
+      expect(await scheduler.detectUnroutableTasks()).toBe(0);
+      // Matching Artisan appearing out-of-band: detection clears the stale flag.
+      await rawDb()
+        .collection('artisans')
+        .insertOne({
+          handle: 'm4-flux-smith',
+          name: 'Flux Smith',
+          capabilities: ['flux-cap'],
+          spriteConfig: {
+            archetype: 'blacksmith',
+            primaryColor: '#c2410c',
+            accentColor: '#fbbf24',
+          },
+          presenceStatus: 'idle',
+          currentTaskId: null,
+          maxConcurrentTasks: 1,
+          activeTaskIds: [],
+          apiKeyHash: null,
+          lastSeenAt: clock.now(),
+          createdAt: clock.now(),
+          updatedAt: clock.now(),
+        });
+      await scheduler.detectUnroutableTasks();
+      expect((await axios.get(`${apiUrl}/tasks/${task.id}`)).data.unroutableNotifiedAt).toBeNull();
+      // Release back to ready resets the flag for a fresh evaluation.
+      await axios.post(`${apiUrl}/tasks/${task.id}/claim`, { artisanId: 'm4-flux-smith' });
+      await rawDb()
+        .collection('tasks')
+        .updateOne(
+          { _id: new Types.ObjectId(task.id) },
+          { $set: { unroutableNotifiedAt: clock.now() } },
+        );
+      await axios.post(`${apiUrl}/tasks/${task.id}/release`, { actorId: 'm4-flux-smith' });
+      expect((await axios.get(`${apiUrl}/tasks/${task.id}`)).data.unroutableNotifiedAt).toBeNull();
+    });
+
+    it('M5: over-budget in_progress Tasks fail promptly; ready ones are claim-blocked until budget raised', async () => {
+      const projectId = await makeProject('fix-m5');
+      await makeArtisan('m5-smith', ['ts']);
+      const task = await makeTask(projectId, {
+        title: 'M5 live',
+        requiredCapabilities: ['ts'],
+        budgetUsd: 0.01,
+      });
+      await axios.post(`${apiUrl}/tasks/${task.id}/claim`, { artisanId: 'm5-smith' });
+      await axios.post(`${apiUrl}/tasks/${task.id}/status`, {
+        message: 'spending',
+        actorId: 'm5-smith',
+        usage: { model: 'm', inputTokens: 1, outputTokens: 1, costUsd: 0.02 },
+      });
+      const scheduler = app.get(WorkshopSchedulerService);
+      expect(await scheduler.enforceOverBudgetTasks()).toBeGreaterThanOrEqual(1);
+      expect((await axios.get(`${apiUrl}/tasks/${task.id}`)).data.status).toBe('failed');
+      expect((await getArtisan('m5-smith')).activeTaskIds).toEqual([]);
+
+      const task2 = await makeTask(projectId, {
+        title: 'M5 requeue',
+        requiredCapabilities: ['ts'],
+        budgetUsd: 0.01,
+      });
+      await axios.post(`${apiUrl}/tasks/${task2.id}/claim`, { artisanId: 'm5-smith' });
+      await axios.post(`${apiUrl}/tasks/${task2.id}/fail`, {
+        reason: 'over',
+        actorId: 'm5-smith',
+        usage: { model: 'm', inputTokens: 1, outputTokens: 1, costUsd: 0.02 },
+      });
+      await axios.post(`${apiUrl}/tasks/${task2.id}/requeue`);
+      await expect(
+        axios.post(`${apiUrl}/tasks/${task2.id}/claim`, { artisanId: 'm5-smith' }),
+      ).rejects.toMatchObject({ response: { status: 409 } });
+      await axios.patch(`${apiUrl}/tasks/${task2.id}`, { budgetUsd: 1 });
+      const claim = await axios.post(`${apiUrl}/tasks/${task2.id}/claim`, {
+        artisanId: 'm5-smith',
+      });
+      expect(claim.data.status).toBe('in_progress');
+    });
+
+    it('M6: releasing a slot does not resurrect an offline Artisan', async () => {
+      const projectId = await makeProject('fix-m6');
+      await makeArtisan('m6-smith', ['ts']);
+      const task = await makeTask(projectId, { title: 'M6', requiredCapabilities: ['ts'] });
+      await axios.post(`${apiUrl}/tasks/${task.id}/claim`, { artisanId: 'm6-smith' });
+      const longAgo = new Date(clock.now().getTime() - 600_000);
+      await rawDb()
+        .collection('artisans')
+        .updateOne({ handle: 'm6-smith' }, { $set: { lastSeenAt: longAgo } });
+      await axios.post(`${apiUrl}/tasks/${task.id}/complete`, {
+        result: { summary: 'done' },
+        actorId: 'm6-smith',
+      });
+      const smith = await getArtisan('m6-smith');
+      expect(smith.activeTaskIds).toEqual([]);
+      expect(new Date(smith.lastSeenAt).getTime()).toBe(longAgo.getTime());
+      expect(smith.presenceStatus).toBe('offline');
+    });
+
+    it('L1/L2: claim-next scans past 50 unmatchable Tasks; already-reserved slot can claim', async () => {
+      const projectId = await makeProject('fix-l1');
+      await makeArtisan('l1-ts-smith', ['ts']);
+      for (let i = 0; i < 51; i++) {
+        await makeTask(projectId, {
+          title: `L1 gpu ${i}`,
+          requiredCapabilities: ['gpu'],
+          priority: 3,
+        });
+      }
+      const tsTask = await makeTask(projectId, {
+        title: 'L1 ts',
+        requiredCapabilities: ['ts'],
+        priority: 0,
+      });
+      const claimed = await axios.post(`${apiUrl}/tasks/claim-next`, {
+        projectId,
+        artisanId: 'l1-ts-smith',
+      });
+      expect(claimed.data.task.id).toBe(tsTask.id);
+
+      const project2 = await makeProject('fix-l2');
+      await makeArtisan('l2-smith', ['ts'], 1);
+      const task = await makeTask(project2, { title: 'L2', requiredCapabilities: ['ts'] });
+      await rawDb()
+        .collection('artisans')
+        .updateOne(
+          { handle: 'l2-smith' },
+          { $set: { activeTaskIds: [task.id], currentTaskId: task.id } },
+        );
+      const res = await axios.post(`${apiUrl}/tasks/${task.id}/claim`, {
+        artisanId: 'l2-smith',
+      });
+      expect(res.data.status).toBe('in_progress');
+      expect((await getArtisan('l2-smith')).activeTaskIds).toEqual([task.id]);
     });
   });
 });

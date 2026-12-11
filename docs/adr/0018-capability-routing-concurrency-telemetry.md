@@ -54,3 +54,45 @@ lost track of earlier tasks. Token/cost spend only existed as untyped
   modal, and routing/budget fields in task creation, across all four locales.
 - Model pricing defaults are estimates; operators should override them via
   `KOBO_MODEL_PRICING_JSON` or send explicit `costUsd`.
+
+## Addendum (2026-12-11, PR #11 review fixes)
+
+An adversarial pre-merge review found defects in the first implementation;
+the following hardening decisions supersede the looser behavior above:
+
+- **Registered claimants only (H4):** `claim_task`, `claim_next_task`, and
+  Foreman `assign_task` reject unregistered Artisans
+  (`409 UNREGISTERED_ARTISAN`) — ghost claimants previously bypassed routing
+  and caps. An Artisan actor may only claim as itself (`403
+ARTISAN_MISMATCH`); a Foreman may still name the Artisan.
+  `capabilitiesOverride` may only narrow the registered capability set.
+- **Atomic lifecycle transitions (H1/H3):** release, complete,
+  request/resolve review, fail, cancel, and requeue are single
+  status+assignee-conditioned updates; only the winner releases slots,
+  records usage, or writes activity. `request_changes` re-reserves a slot
+  and returns the Task to `ready` unassigned when the assignee is at cap.
+  Stale slot ids are pruned on heartbeat and before slot reservation.
+- **Legacy backfill (H2):** pre-concurrency Artisan rows are repaired via
+  the raw collection (Mongoose defaults previously masked the missing
+  fields), seeding `activeTaskIds` from `currentTaskId`.
+- **Telemetry integrity (M1–M3):** reserved model names (`__proto__`,
+  `toString`, …) are namespaced in rollups and never resolve through
+  `Object.prototype`; rates live in a `Map`. Usage `$inc` is part of the
+  atomic transition (or one atomic update for status posts), budget
+  crossing is derived from the update before-image so it fires once, and
+  `usage.idempotencyKey` makes resubmission record once. Project
+  `byArtisan` cost is aggregated from usage activities by actor, so it
+  sums to the project total across retries (pre-activity legacy spend is
+  reported as `unattributed`).
+- **Unroutable flags (M4):** registration/heartbeat clear only flags the
+  Artisan can actually route; detection clears stale matched flags;
+  claim/release/requeue/sweep-to-ready reset the flag. No re-notification
+  spam for still-unmatched Tasks.
+- **Budget enforcement (M5):** heartbeat stops renewing over-budget Tasks
+  and the scheduler fails in-progress over-budget Tasks promptly. Ready
+  over-budget Tasks are claim-blocked (`409 BUDGET_EXCEEDED`, skipped by
+  claim-next) until a Foreman raises `budgetUsd`.
+- **Presence (M6):** releasing a slot never updates `lastSeenAt` and only
+  emits presence when a slot was actually held.
+- Claim-next scans up to 500 ready candidates (was 50) so matchable Tasks
+  are not starved behind unmatchable ones (L1).

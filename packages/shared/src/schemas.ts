@@ -28,8 +28,9 @@ export const UsageMetricsSchema = z.object({
   outputTokens: z.number().int().min(0),
   cacheReadTokens: z.number().int().min(0).default(0),
   cacheWriteTokens: z.number().int().min(0).default(0),
-  costUsd: z.number().min(0).optional(),
+  costUsd: z.number().finite().min(0).optional(),
   durationMs: z.number().int().min(0).optional(),
+  idempotencyKey: z.string().min(1).max(128).optional(),
 });
 
 export const SpriteConfigSchema = z.object({

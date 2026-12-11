@@ -186,7 +186,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
     'claim_next_task',
     {
       description:
-        'Atomically claim the best-scoring ready Task for this Artisan (strict capability routing unless routingMode=prefer_match; wildcards like lang:* supported; concurrency cap enforced). Returns {task, activeCount, maxConcurrentTasks, reason?}. projectId accepts a Project ObjectId or slug.',
+        'Atomically claim the best-scoring ready Task for this Artisan (strict capability routing unless routingMode=prefer_match; wildcards like lang:* supported; concurrency cap enforced; Artisan must be registered, capabilitiesOverride may only narrow registered capabilities, over-budget Tasks are skipped). Returns {task, activeCount, maxConcurrentTasks, reason?}. projectId accepts a Project ObjectId or slug.',
       inputSchema: ClaimNextTaskSchema.shape,
       annotations: { openWorldHint: false },
     },
@@ -204,7 +204,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
     'claim_task',
     {
       description:
-        'Atomically claim a specific ready Task by ID. Strict tasks reject with MISSING_CAPABILITIES; a full Artisan rejects with CONCURRENCY_CAP_REACHED.',
+        'Atomically claim a specific ready Task by ID. Strict tasks reject with MISSING_CAPABILITIES; a full Artisan rejects with CONCURRENCY_CAP_REACHED; unregistered Artisans reject with UNREGISTERED_ARTISAN and over-budget Tasks with BUDGET_EXCEEDED.',
       inputSchema: {
         taskId: z.string().min(1),
         ...ClaimTaskSchema.shape,

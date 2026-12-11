@@ -140,6 +140,7 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
             assigneeId: null,
             leaseExpiresAt: null,
             retryCount: nextRetryCount,
+            ...(nextStatus === 'ready' ? { unroutableNotifiedAt: null } : {}),
             ...(exhausted
               ? {
                   failureReason: overBudget
@@ -179,6 +180,25 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
 
   async detectUnroutableTasks(): Promise<number> {
     const now = this.clock.now();
+    // Clear stale flags for Tasks an online Artisan can now route (M4),
+    // instead of leaving the badge up and suppressing future notification.
+    const flagged = await this.taskModel
+      .find({ status: 'ready', archivedAt: null, unroutableNotifiedAt: { $ne: null } })
+      .exec();
+    if (flagged.length) {
+      const onlineSets = await this.artisansService.listOnlineCapabilitySets();
+      for (const task of flagged) {
+        const hasMatch = onlineSets.some(
+          (caps) => getMissingCapabilities(task.requiredCapabilities ?? [], caps).length === 0,
+        );
+        if (hasMatch) {
+          await this.taskModel.updateOne(
+            { _id: task._id, status: 'ready', unroutableNotifiedAt: { $ne: null } },
+            { $set: { unroutableNotifiedAt: null } },
+          );
+        }
+      }
+    }
     const candidates = await this.taskModel
       .find({
         status: 'ready',
@@ -221,13 +241,72 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
     return count;
   }
 
-  async tick(): Promise<{ promoted: number; expired: number; unroutable: number }> {
+  /**
+   * M5: budget guardrail beyond lease expiry. An in_progress Task already
+   * over budget is failed promptly (heartbeat also stops renewing it), its
+   * slot released, instead of spending until its lease happens to lapse.
+   * Ready over-budget Tasks are left claim-blocked (see claim paths) so a
+   * Foreman can raise budgetUsd and let work resume.
+   */
+  async enforceOverBudgetTasks(): Promise<number> {
+    const candidates = await this.taskModel
+      .find({
+        status: 'in_progress',
+        archivedAt: null,
+        budgetUsd: { $ne: null },
+        $expr: {
+          $gte: [{ $ifNull: ['$usageTotals.totalCostUsd', 0] }, '$budgetUsd'],
+        },
+      })
+      .exec();
+    let failed = 0;
+    for (const task of candidates) {
+      const previousAssignee = task.assigneeId;
+      const updated = await this.taskModel.findOneAndUpdate(
+        { _id: task._id, status: 'in_progress', assigneeId: previousAssignee, archivedAt: null },
+        {
+          $set: {
+            status: 'failed',
+            leaseExpiresAt: null,
+            failureReason: 'Task budget exceeded',
+          },
+        },
+        { returnDocument: 'after' },
+      );
+      if (!updated) continue;
+      failed++;
+      await this.artisansService.releaseTaskSlot(previousAssignee, updated._id.toString());
+      await this.activityModel.create({
+        taskId: updated._id.toString(),
+        actorType: 'system',
+        actorId: 'scheduler',
+        kind: 'state_change',
+        message: `Task budget exceeded ($${(updated.usageTotals?.totalCostUsd ?? 0).toFixed(6)} >= $${updated.budgetUsd}); task failed`,
+        fromStatus: 'in_progress',
+        toStatus: 'failed',
+      });
+      this.eventEmitter.emit('workshop.event', {
+        type: 'task.failed',
+        projectId: updated.projectId,
+        payload: { task: toTaskDto(updated) },
+      });
+    }
+    return failed;
+  }
+
+  async tick(): Promise<{
+    promoted: number;
+    expired: number;
+    unroutable: number;
+    budgetFailed: number;
+  }> {
     this.tickCount++;
+    const budgetFailed = await this.enforceOverBudgetTasks();
     const [promoted, expired] = await Promise.all([
       this.promoteReadyTasks(),
       this.sweepExpiredLeases(),
     ]);
     const unroutable = this.tickCount % 6 === 0 ? await this.detectUnroutableTasks() : 0;
-    return { promoted, expired, unroutable };
+    return { promoted, expired, unroutable, budgetFailed };
   }
 }

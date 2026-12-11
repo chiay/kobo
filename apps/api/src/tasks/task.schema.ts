@@ -76,6 +76,10 @@ export class TaskModel {
   @Prop({ type: Date, default: null })
   unroutableNotifiedAt!: Date | null;
 
+  /** Internal deduplication keys for usage submissions; not exposed in DTOs. */
+  @Prop({ type: [String], default: [] })
+  usageIdempotencyKeys!: string[];
+
   @Prop({ type: Object, default: null })
   result!: TaskResult | null;
 

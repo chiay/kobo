@@ -192,6 +192,8 @@ export interface UsageMetrics {
   cacheWriteTokens?: number;
   costUsd?: number;
   durationMs?: number;
+  /** Client-supplied deduplication key: resubmitting the same key for a Task records usage once. */
+  idempotencyKey?: string;
 }
 
 export interface ModelUsageRollup {

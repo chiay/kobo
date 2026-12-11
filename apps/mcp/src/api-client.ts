@@ -170,14 +170,22 @@ export class KoboApiClient {
     artisanId?: string;
     capabilitiesOverride?: string[];
   }): Promise<ClaimNextTaskResult> {
-    const { data } = await this.http.post<ClaimNextTaskResult>('/tasks/claim-next', payload);
+    const { data } = await this.http.post<ClaimNextTaskResult>('/tasks/claim-next', payload, {
+      // Body and claimed-identity header must agree (H4); an API-key
+      // identity still wins server-side and mismatches are rejected there.
+      headers: payload.artisanId ? { 'X-Kobo-Artisan-Handle': payload.artisanId } : undefined,
+    });
     return data;
   }
 
   async claimTask(taskId: string, artisanId?: string): Promise<Task> {
-    const { data } = await this.http.post<Task>(`/tasks/${encodeURIComponent(taskId)}/claim`, {
-      artisanId,
-    });
+    const { data } = await this.http.post<Task>(
+      `/tasks/${encodeURIComponent(taskId)}/claim`,
+      { artisanId },
+      {
+        headers: artisanId ? { 'X-Kobo-Artisan-Handle': artisanId } : undefined,
+      },
+    );
     return data;
   }
 

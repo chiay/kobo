@@ -14,6 +14,7 @@ import {
   RegisterArtisanSchema,
   UpdateArtisanSchema,
   createEmptyUsageRollup,
+  getMissingCapabilities,
   type Artisan,
   type ArtisanPresence,
   type HeartbeatArtisanResult,
@@ -78,29 +79,137 @@ export class ArtisansService implements OnModuleInit {
   ) {}
 
   async onModuleInit(): Promise<void> {
-    // Idempotent backfill for pre-concurrency documents.
-    const legacy = await this.artisanModel
+    // Idempotent backfill for pre-concurrency documents. Read/write the raw
+    // collection: Mongoose schema defaults hydrate activeTaskIds=[] and
+    // maxConcurrentTasks=1 before application code can see they were absent,
+    // which made a document-level check a no-op (H2).
+    const legacy = await this.artisanModel.collection
       .find({
-        $or: [{ activeTaskIds: { $exists: false } }, { maxConcurrentTasks: { $exists: false } }],
+        $or: [
+          { activeTaskIds: { $exists: false } },
+          { maxConcurrentTasks: { $exists: false } },
+          { usageTotals: { $exists: false } },
+          // Also repair rows a previous no-op backfill already "saved" with
+          // an empty slot list while a legacy currentTaskId was mid-task.
+          { currentTaskId: { $ne: null }, activeTaskIds: { $size: 0 } },
+        ],
       })
-      .exec()
-      .catch(() => []);
+      .toArray();
     for (const doc of legacy) {
-      if (!doc.activeTaskIds) doc.activeTaskIds = doc.currentTaskId ? [doc.currentTaskId] : [];
-      if (!doc.maxConcurrentTasks) doc.maxConcurrentTasks = 1;
-      if (!doc.usageTotals) doc.usageTotals = createEmptyUsageRollup();
-      await doc.save().catch(() => {});
+      const activeTaskIds =
+        Array.isArray(doc.activeTaskIds) && doc.activeTaskIds.length > 0
+          ? doc.activeTaskIds
+          : doc.currentTaskId
+            ? [doc.currentTaskId]
+            : [];
+      await this.artisanModel.collection.updateOne(
+        { _id: doc._id },
+        {
+          $set: {
+            activeTaskIds,
+            maxConcurrentTasks:
+              typeof doc.maxConcurrentTasks === 'number' ? doc.maxConcurrentTasks : 1,
+            usageTotals: doc.usageTotals ?? createEmptyUsageRollup(),
+            currentTaskId: activeTaskIds[0] ?? null,
+          },
+        },
+      );
     }
   }
 
-  private async clearUnroutableFlags(): Promise<void> {
+  /**
+   * Clear unroutable flags only for ready Tasks this capability set can
+   * actually route (M4). Clearing every flag on any registration made the
+   * scheduler re-emit task.unroutable for still-unmatched Tasks forever.
+   */
+  async clearUnroutableFlagsFor(capabilities: string[]): Promise<void> {
+    if (!capabilities.length) return;
+    const flagged = await this.taskModel
+      .find({ status: 'ready', archivedAt: null, unroutableNotifiedAt: { $ne: null } })
+      .select('_id requiredCapabilities')
+      .exec();
+    const matchedIds = flagged
+      .filter(
+        (t) => getMissingCapabilities(t.requiredCapabilities ?? [], capabilities).length === 0,
+      )
+      .map((t) => t._id);
+    if (!matchedIds.length) return;
     await this.taskModel
       .updateMany(
-        { status: 'ready', unroutableNotifiedAt: { $ne: null } },
+        { _id: { $in: matchedIds }, status: 'ready', unroutableNotifiedAt: { $ne: null } },
         { $set: { unroutableNotifiedAt: null } },
       )
-      .exec()
-      .catch(() => {});
+      .exec();
+  }
+
+  /** Seed activeTaskIds from a legacy currentTaskId if the slot list is empty. */
+  private async seedLegacySlot(doc: ArtisanDocument): Promise<void> {
+    if ((doc.activeTaskIds?.length ?? 0) > 0 || !doc.currentTaskId) return;
+    await this.artisanModel.updateOne(
+      { _id: doc._id, $expr: { $eq: [{ $size: { $ifNull: ['$activeTaskIds', []] } }, 0] } },
+      { $set: { activeTaskIds: [doc.currentTaskId] } },
+    );
+    doc.activeTaskIds = [doc.currentTaskId];
+  }
+
+  /**
+   * Drop slot ids whose Task is no longer in_progress under this Artisan
+   * (H3 slot-leak repair). Returns the surviving ids.
+   */
+  async pruneStaleSlots(doc: ArtisanDocument): Promise<string[]> {
+    await this.seedLegacySlot(doc);
+    const ids = [...(doc.activeTaskIds ?? [])];
+    if (!ids.length) return ids;
+    const tasks = await this.taskModel
+      .find({ _id: { $in: ids.filter((id) => Types.ObjectId.isValid(id)) } })
+      .select('_id status assigneeId')
+      .exec();
+    const byId = new Map(tasks.map((t) => [t._id.toString(), t]));
+    const stale = ids.filter((id) => {
+      const task = byId.get(id);
+      return (
+        !task ||
+        task.status !== 'in_progress' ||
+        (task.assigneeId !== doc.handle && task.assigneeId !== doc._id.toString())
+      );
+    });
+    if (stale.length) {
+      await this.artisanModel.updateOne(
+        { _id: doc._id },
+        { $pull: { activeTaskIds: { $in: stale } } },
+      );
+      doc.activeTaskIds = ids.filter((id) => !stale.includes(id));
+      await this.syncDerivedSlotFields(doc);
+    }
+    return doc.activeTaskIds ?? [];
+  }
+
+  private async syncDerivedSlotFields(doc: ArtisanDocument): Promise<ArtisanDocument> {
+    const updated = await this.artisanModel.findOneAndUpdate(
+      { _id: doc._id },
+      [
+        {
+          $set: {
+            currentTaskId: {
+              $cond: [
+                { $gt: [{ $size: { $ifNull: ['$activeTaskIds', []] } }, 0] },
+                { $arrayElemAt: ['$activeTaskIds', 0] },
+                null,
+              ],
+            },
+            presenceStatus: {
+              $cond: [
+                { $gt: [{ $size: { $ifNull: ['$activeTaskIds', []] } }, 0] },
+                'working',
+                'idle',
+              ],
+            },
+          },
+        },
+      ],
+      { returnDocument: 'after' },
+    );
+    return updated ?? doc;
   }
 
   async listArtisans(): Promise<Artisan[]> {
@@ -171,7 +280,7 @@ export class ArtisansService implements OnModuleInit {
     if (!doc) {
       throw new Error('Failed to upsert artisan');
     }
-    await this.clearUnroutableFlags();
+    await this.clearUnroutableFlagsFor(doc.capabilities ?? []);
     const dto = toArtisanDto(doc, now);
     this.eventEmitter.emit('workshop.event', {
       type: 'artisan.presence',
@@ -196,7 +305,8 @@ export class ArtisansService implements OnModuleInit {
       doc.maxConcurrentTasks = parsed.data.maxConcurrentTasks;
     if (parsed.data.spriteConfig !== undefined) doc.spriteConfig = parsed.data.spriteConfig;
     await doc.save();
-    if (parsed.data.capabilities !== undefined) await this.clearUnroutableFlags();
+    if (parsed.data.capabilities !== undefined)
+      await this.clearUnroutableFlagsFor(doc.capabilities ?? []);
 
     const dto = toArtisanDto(doc, this.clock.now());
     this.eventEmitter.emit('workshop.event', {
@@ -213,22 +323,39 @@ export class ArtisansService implements OnModuleInit {
       throw new NotFoundException(`Artisan "${idOrHandle}" not found`);
     }
     const now = this.clock.now();
-    doc.lastSeenAt = now;
-    if (!doc.activeTaskIds?.length && doc.currentTaskId) doc.activeTaskIds = [doc.currentTaskId];
-    await doc.save();
+    // Prune slots for Tasks no longer in_progress under this Artisan (H3),
+    // seeding a legacy currentTaskId first (H2).
+    const activeIds = await this.pruneStaleSlots(doc);
 
     const renewedTaskIds: string[] = [];
-    for (const taskId of doc.activeTaskIds ?? []) {
+    for (const taskId of activeIds) {
       const activeTask = await this.taskModel.findById(taskId).catch(() => null);
-      if (activeTask && activeTask.status === 'in_progress') {
-        const leaseSeconds = activeTask.leaseDurationSeconds ?? 900;
-        activeTask.leaseExpiresAt = new Date(now.getTime() + leaseSeconds * 1000);
-        await activeTask.save();
-        renewedTaskIds.push(taskId);
-      }
+      if (!activeTask || activeTask.status !== 'in_progress') continue;
+      // M5: do not keep renewing an over-budget Task; the scheduler fails it.
+      const overBudget =
+        activeTask.budgetUsd !== null &&
+        activeTask.budgetUsd !== undefined &&
+        (activeTask.usageTotals?.totalCostUsd ?? 0) >= activeTask.budgetUsd;
+      if (overBudget) continue;
+      const leaseSeconds = activeTask.leaseDurationSeconds ?? 900;
+      const renewed = await this.taskModel.findOneAndUpdate(
+        { _id: activeTask._id, status: 'in_progress', assigneeId: activeTask.assigneeId },
+        { $set: { leaseExpiresAt: new Date(now.getTime() + leaseSeconds * 1000) } },
+        { returnDocument: 'after' },
+      );
+      if (renewed) renewedTaskIds.push(taskId);
     }
 
-    const dto = toArtisanDto(doc, now);
+    const updated = await this.artisanModel.findOneAndUpdate(
+      { _id: doc._id },
+      { $set: { lastSeenAt: now } },
+      { returnDocument: 'after' },
+    );
+    const synced = await this.syncDerivedSlotFields(updated ?? doc);
+    // A returning Artisan may now route flagged Tasks (M4).
+    await this.clearUnroutableFlagsFor(synced.capabilities ?? []);
+
+    const dto = toArtisanDto(synced, now);
     this.eventEmitter.emit('workshop.event', {
       type: 'artisan.presence',
       projectId: null,
@@ -273,6 +400,7 @@ export class ArtisansService implements OnModuleInit {
   }> {
     const existing = await this.findByIdOrHandle(idOrHandle);
     if (!existing) return { reserved: false, activeCount: 0, maxConcurrentTasks: 1 };
+    await this.pruneStaleSlots(existing);
     const max = existing.maxConcurrentTasks ?? 1;
     if ((existing.activeTaskIds ?? []).includes(taskId)) {
       // Already held (possibly by a parallel claim for this Artisan). Do not
@@ -340,9 +468,11 @@ export class ArtisansService implements OnModuleInit {
     if (!idOrHandle) return;
     const doc = await this.findByIdOrHandle(idOrHandle);
     if (!doc) return;
-    const now = this.clock.now();
+    // M6: only act (and emit presence) when the slot was actually held, and
+    // never touch lastSeenAt — releasing a slot is not a heartbeat and must
+    // not resurrect an offline Artisan as online.
     const updated = await this.artisanModel.findOneAndUpdate(
-      { _id: doc._id },
+      { _id: doc._id, activeTaskIds: taskId },
       [
         {
           $set: {
@@ -353,7 +483,6 @@ export class ArtisansService implements OnModuleInit {
                 cond: { $ne: ['$$activeId', taskId] },
               },
             },
-            lastSeenAt: now,
           },
         },
         {
@@ -373,11 +502,11 @@ export class ArtisansService implements OnModuleInit {
       ],
       { returnDocument: 'after' },
     );
-    const target = updated ?? doc;
+    if (!updated) return;
     this.eventEmitter.emit('workshop.event', {
       type: 'artisan.presence',
       projectId: null,
-      payload: { artisan: toArtisanDto(target, now) },
+      payload: { artisan: toArtisanDto(updated, this.clock.now()) },
     });
   }
 
