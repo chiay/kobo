@@ -48,6 +48,7 @@ function WorkshopOverlays() {
       <ArtisansModal
         open={state.activeModal === 'artisans'}
         artisans={state.artisans}
+        projects={state.projects}
         onClose={actions.closeModal}
         onCreateArtisan={actions.registerArtisan}
         onRotateKey={actions.rotateArtisanKey}

@@ -112,6 +112,10 @@ export class TaskModel {
   @Prop({ type: Date, default: null })
   archivedAt!: Date | null;
 
+  /** Server-derived creator (handle or 'foreman'); null on legacy Tasks. */
+  @Prop({ type: String, default: null })
+  createdBy!: string | null;
+
   createdAt!: Date;
   updatedAt!: Date;
 }

@@ -1,9 +1,10 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ClipboardList,
   Columns2,
   Hammer,
+  KeyRound,
   Lamp,
   Languages,
   Plus,
@@ -72,6 +73,93 @@ function WorkspaceHeaderBrand() {
   );
 }
 
+function WorkspaceHeaderCredential() {
+  const { t } = useTranslation();
+  const {
+    state: { credentialKind },
+    actions: { setCredential },
+  } = useWorkshop();
+  const [open, setOpen] = useState(false);
+  const [kind, setKind] = useState<'admin' | 'viewer'>(credentialKind ?? 'admin');
+  const [token, setToken] = useState('');
+  const label =
+    credentialKind === 'admin'
+      ? t('header.credential.admin')
+      : credentialKind === 'viewer'
+        ? t('header.credential.viewer')
+        : t('header.credential.none');
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        aria-expanded={open}
+        title={label}
+        onClick={() => {
+          setKind(credentialKind ?? 'admin');
+          setOpen((prev) => !prev);
+        }}
+        className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 px-2.5 py-1.5 text-xs font-medium text-stone-200 hover:bg-stone-800 sm:px-3 sm:py-2 sm:text-sm"
+      >
+        <KeyRound className="h-4 w-4 text-amber-400" aria-hidden="true" />
+        {t('header.credential.button')}
+        {credentialKind ? <span className="text-amber-300">· {credentialKind}</span> : null}
+      </button>
+      {open ? (
+        <form
+          className="absolute right-0 z-40 mt-2 w-72 space-y-2 rounded-lg border border-stone-700 bg-stone-900 p-3 shadow-xl"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void setCredential(token, kind).then(() => {
+              setToken('');
+              setOpen(false);
+            });
+          }}
+        >
+          <p className="text-[11px] text-stone-400">{label}</p>
+          <label className="block text-xs text-stone-300">
+            {t('header.credential.tokenLabel')}
+            <select
+              value={kind}
+              onChange={(e) => setKind(e.target.value as 'admin' | 'viewer')}
+              className="mt-1 w-full rounded border border-stone-700 bg-stone-950 px-2 py-1.5 text-xs text-stone-100"
+            >
+              <option value="admin">{t('header.credential.admin')}</option>
+              <option value="viewer">{t('header.credential.viewer')}</option>
+            </select>
+          </label>
+          <input
+            type="password"
+            autoComplete="off"
+            value={token}
+            onChange={(e) => setToken(e.target.value)}
+            aria-label={t('header.credential.tokenLabel')}
+            className="w-full rounded border border-stone-700 bg-stone-950 px-2 py-1.5 text-xs text-stone-100"
+          />
+          <p className="text-[11px] text-stone-500">{t('header.credential.hint')}</p>
+          <div className="flex justify-end gap-2">
+            {credentialKind ? (
+              <button
+                type="button"
+                onClick={() => void setCredential(null, kind).then(() => setOpen(false))}
+                className="rounded border border-stone-700 px-2.5 py-1 text-xs text-stone-200 hover:bg-stone-800"
+              >
+                {t('header.credential.clear')}
+              </button>
+            ) : null}
+            <button
+              type="submit"
+              disabled={!token.trim()}
+              className="rounded bg-amber-600 px-2.5 py-1 text-xs font-medium text-stone-950 hover:bg-amber-500 disabled:opacity-40"
+            >
+              {t('header.credential.save')}
+            </button>
+          </div>
+        </form>
+      ) : null}
+    </div>
+  );
+}
+
 function WorkspaceHeaderPrimaryActions({ onOpenAtelier }: { onOpenAtelier?: () => void } = {}) {
   const { t } = useTranslation();
   const {
@@ -115,6 +203,7 @@ function WorkspaceHeaderPrimaryActions({ onOpenAtelier }: { onOpenAtelier?: () =
           {t('header.atelier')}
         </button>
       )}
+      <WorkspaceHeaderCredential />
       <button
         type="button"
         onClick={() => openModal('createTask')}

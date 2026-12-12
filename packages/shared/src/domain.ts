@@ -100,6 +100,7 @@ export const WORKSHOP_EVENT_TYPES = [
   'task.budget_exceeded',
   'task.changes_requested',
   'task.auto_approved',
+  'task.handoff_created',
   'artisan.presence',
 ] as const;
 export type WorkshopEventType = (typeof WORKSHOP_EVENT_TYPES)[number];
@@ -115,6 +116,7 @@ export const ACTIVITY_KINDS = [
   'archived',
   'unarchived',
   'usage_recorded',
+  'handoff_created',
 ] as const;
 export type ActivityKind = (typeof ACTIVITY_KINDS)[number];
 
@@ -312,19 +314,123 @@ export function getMissingCapabilities(required: string[], offered: string[]): s
   return required.filter((req) => !offered.some((off) => matchesCapability(req, off)));
 }
 
+/**
+ * Scoped Artisan RBAC (ADR 0021). Scopes gate authenticated Artisan API
+ * keys only; open local mode remains the documented local trust boundary
+ * and the Foreman/viewer credentials are not scope-bound.
+ */
+export const ARTISAN_SCOPES = [
+  'tasks:read',
+  'tasks:claim',
+  'tasks:write',
+  'tasks:create',
+  'handoffs:write',
+  'prompts:read',
+  'telemetry:read',
+] as const;
+export type ArtisanScope = (typeof ARTISAN_SCOPES)[number];
+
+/** Worker preset granted to legacy/new Artisans with no stored scope list. */
+export const DEFAULT_ARTISAN_SCOPES: ArtisanScope[] = [
+  'tasks:read',
+  'tasks:claim',
+  'tasks:write',
+  'handoffs:write',
+  'prompts:read',
+];
+
+/**
+ * Resolve a stored scope list. `undefined`/`null` means "never set"
+ * (legacy document or fresh registration) and yields the Worker defaults;
+ * an explicitly stored empty array means *no scopes* and fails closed.
+ * Unknown stored values are dropped, so a list of only unknown values
+ * also resolves to no scopes rather than to the defaults.
+ */
+export function resolveArtisanScopes(scopes: readonly string[] | null | undefined): ArtisanScope[] {
+  if (scopes === undefined || scopes === null) return [...DEFAULT_ARTISAN_SCOPES];
+  const valid = new Set<string>(ARTISAN_SCOPES);
+  return [...new Set(scopes.filter((s): s is ArtisanScope => valid.has(s)))];
+}
+
+export interface PlaybookVariable {
+  name: string;
+  description: string;
+  required: boolean;
+  defaultValue?: string;
+}
+
+/** MCP Prompt template ("Playbook"); `projectId: null` is a global Playbook. */
+export interface ProjectPlaybook {
+  id: string;
+  projectId: string | null;
+  slug: string;
+  title: string;
+  description: string;
+  template: string;
+  variables: PlaybookVariable[];
+  tags: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * Structured note an Artisan leaves for downstream Tasks when finishing
+ * work: what was decided, what to watch out for, and what to do next.
+ * `toTaskIds: []` means "whoever is blocked by `fromTaskId`".
+ */
+export interface TaskHandoff {
+  id: string;
+  /** Client/derived dedupe key when the Handoff was recorded idempotently. */
+  idempotencyKey?: string | null;
+  projectId: string;
+  fromTaskId: string;
+  toTaskIds: string[];
+  fromArtisan: string;
+  summary: string;
+  decisions: string[];
+  caveats: string[];
+  nextSteps: string[];
+  artifacts: DeliverableArtifact[];
+  createdAt: string;
+}
+
+export interface TaskHandoffsResponse {
+  /** Newest first, bounded; see incomingTotal/incomingHasMore. */
+  incoming: TaskHandoff[];
+  /** Newest first, bounded; see outgoingTotal/outgoingHasMore. */
+  outgoing: TaskHandoff[];
+  incomingTotal?: number;
+  incomingHasMore?: boolean;
+  outgoingTotal?: number;
+  outgoingHasMore?: boolean;
+}
+
 export interface Artisan {
   id: string;
   handle: string;
   name: string;
   capabilities: string[];
+  /**
+   * Effective scopes (legacy/unset storage resolves to the defaults).
+   * Omitted in slim roster/presence DTOs served to non-Foreman actors
+   * about other Artisans (ADR 0021 hardening addendum).
+   */
+  scopes?: ArtisanScope[];
+  /**
+   * `null` = all Projects; `[]` = no Projects; otherwise the allowlist.
+   * Omitted in slim DTOs (see `scopes`).
+   */
+  allowedProjectIds?: string[] | null;
   spriteConfig: SpriteConfig;
   presenceStatus: ArtisanPresence;
   maxConcurrentTasks: number;
   activeTaskIds: string[];
   /** @deprecated Derived from activeTaskIds[0] ?? null for backward compatibility. */
   currentTaskId: string | null;
-  usageTotals: UsageRollup;
-  hasApiKey: boolean;
+  /** Omitted in slim DTOs (see `scopes`). */
+  usageTotals?: UsageRollup;
+  /** Omitted in slim DTOs (see `scopes`). */
+  hasApiKey?: boolean;
   lastSeenAt: string;
   createdAt: string;
   updatedAt: string;
@@ -367,6 +473,8 @@ export interface Task {
   preferredAssigneeId: string | null;
   failureReason: string | null;
   archivedAt: string | null;
+  /** Server-derived creator handle/'foreman'; null on legacy Tasks. */
+  createdBy?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -475,10 +583,20 @@ export interface UnblockedTaskSummary {
   id: string;
   title: string;
   status: TaskStatus;
+  projectId?: string;
 }
 
 export interface TaskCompletionResult extends Task {
   unblockedTasks?: UnblockedTaskSummary[];
+  /**
+   * Present when the completion carried (or retried) an inline Handoff:
+   * true once it is durably recorded (idempotently), false when the Task
+   * transition won but Handoff persistence failed and the caller must
+   * re-post it standalone. Never silently dropped.
+   */
+  handoffPersisted?: boolean;
+  handoff?: TaskHandoff | null;
+  handoffError?: string;
 }
 
 export interface TaskDetail extends Task {
@@ -486,6 +604,19 @@ export interface TaskDetail extends Task {
   subtasks: SubtaskSummary[];
   subtaskRollup: SubtaskRollup;
   activities: TaskActivity[];
+  /** Handoffs addressed to this Task, or left on its blockers for dependents. */
+  incomingHandoffs: TaskHandoff[];
+  /** Handoffs authored from this Task, newest first. */
+  outgoingHandoffs: TaskHandoff[];
+  /** Bounded-array signals: totals behind activities/subtasks/Handoffs. */
+  activitiesTotal?: number;
+  activitiesHasMore?: boolean;
+  subtasksTotal?: number;
+  subtasksHasMore?: boolean;
+  incomingHandoffsTotal?: number;
+  incomingHandoffsHasMore?: boolean;
+  outgoingHandoffsTotal?: number;
+  outgoingHandoffsHasMore?: boolean;
 }
 
 export interface ClaimNextTaskResult {
@@ -537,6 +668,11 @@ export interface ProjectTimelineResponse {
   events: TimelineEvent[];
   tasks: TaskSummary[];
   artisans: Artisan[];
+  /** Truncation signals: totals behind the bounded events/tasks arrays. */
+  eventsTotal?: number;
+  eventsTruncated?: boolean;
+  tasksTotal?: number;
+  tasksTruncated?: boolean;
 }
 
 /** Artisan Stream feed: the Artisan, their active Tasks, newest-first activities. */
@@ -544,6 +680,8 @@ export interface ArtisanActivityFeedResponse {
   artisan: Artisan;
   activeTasks: TaskSummary[];
   activities: TaskActivity[];
+  activitiesTotal?: number;
+  activitiesHasMore?: boolean;
 }
 
 export interface WorkshopEventEnvelope<T = Record<string, unknown>> {

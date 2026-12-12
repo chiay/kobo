@@ -39,6 +39,7 @@ export function toTaskDto(doc: TaskDocument): Task {
     preferredAssigneeId: doc.preferredAssigneeId ?? null,
     failureReason: doc.failureReason ?? null,
     archivedAt: doc.archivedAt ? doc.archivedAt.toISOString() : null,
+    createdBy: doc.createdBy ?? null,
     createdAt: doc.createdAt.toISOString(),
     updatedAt: doc.updatedAt.toISOString(),
   };

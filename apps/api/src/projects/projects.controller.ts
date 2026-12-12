@@ -1,10 +1,28 @@
-import { Body, Controller, Delete, Get, Inject, Param, Patch, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Inject,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+  Res,
+} from '@nestjs/common';
+import type { Response } from 'express';
 import type {
   CreateProjectInput,
   UpdateProjectInput,
   WebhookSubscriptionInput,
 } from '@kobo/shared';
-import { ForemanOnly } from '../artisans/kobo-auth.guard';
+import {
+  ForemanOnly,
+  RequireScopes,
+  assertProjectAccess,
+  type KoboAuthenticatedRequest,
+} from '../artisans/kobo-auth.guard';
 import { ProjectsService } from './projects.service';
 import { TelemetryService } from '../tasks/telemetry.service';
 import { TasksService } from '../tasks/tasks.service';
@@ -20,15 +38,17 @@ export class ProjectsController {
     private readonly tasksService: TasksService,
   ) {}
 
+  // Public liveness only: no Project ids or other state leak here.
   @Get('health')
   async health() {
-    const defaultProjectId = await this.projectsService.getDefaultProjectId();
-    return { status: 'ok', defaultProjectId };
+    return { status: 'ok' };
   }
 
+  // M2: Project reads need tasks:read for authenticated Artisans.
   @Get('projects')
-  async listProjects() {
-    return this.projectsService.listProjects();
+  @RequireScopes('tasks:read')
+  async listProjects(@Req() req: KoboAuthenticatedRequest) {
+    return this.projectsService.listProjects(req.koboActor);
   }
 
   @Post('projects')
@@ -38,32 +58,47 @@ export class ProjectsController {
   }
 
   @Get('projects/:id/telemetry')
-  async getProjectTelemetry(@Param('id') id: string) {
+  @RequireScopes('telemetry:read')
+  async getProjectTelemetry(@Param('id') id: string, @Req() req: KoboAuthenticatedRequest) {
     const resolvedProjectId = await this.projectsService.resolveProjectId(id);
+    assertProjectAccess(req.koboActor, resolvedProjectId);
     return this.telemetryService.getProjectTelemetry(resolvedProjectId);
   }
 
   @Get('projects/:id/reviews/pending')
+  @RequireScopes('tasks:read')
   async listPendingReviews(
     @Param('id') id: string,
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
+    @Req() req?: KoboAuthenticatedRequest,
+    @Res({ passthrough: true }) res?: Response,
   ) {
-    return this.tasksService.listPendingReviews(
+    const page = await this.tasksService.listPendingReviewsPage(
       id,
       limit !== undefined ? Number(limit) : undefined,
       offset !== undefined ? Number(offset) : undefined,
+      req?.koboActor,
     );
+    res?.setHeader('X-Total-Count', String(page.total));
+    res?.setHeader('X-Has-More', String(page.hasMore));
+    return page.items;
   }
 
   @Get('projects/:id/timeline')
-  async getProjectTimeline(@Param('id') id: string, @Query() query: Record<string, unknown>) {
-    return this.tasksService.getProjectTimeline(id, query);
+  @RequireScopes('tasks:read')
+  async getProjectTimeline(
+    @Param('id') id: string,
+    @Query() query: Record<string, unknown>,
+    @Req() req: KoboAuthenticatedRequest,
+  ) {
+    return this.tasksService.getProjectTimeline(id, query, req.koboActor);
   }
 
   @Get('projects/:id')
-  async getProject(@Param('id') id: string) {
-    return this.projectsService.getProjectByIdOrSlug(id);
+  @RequireScopes('tasks:read')
+  async getProject(@Param('id') id: string, @Req() req: KoboAuthenticatedRequest) {
+    return this.projectsService.getProjectByIdOrSlug(id, req.koboActor);
   }
 
   @Patch('projects/:id')

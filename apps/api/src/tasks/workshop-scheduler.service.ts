@@ -45,11 +45,13 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
   }
 
   async areDependenciesSatisfied(blockedBy: string[]): Promise<boolean> {
-    if (!blockedBy || blockedBy.length === 0) return true;
+    // Dedupe first: duplicate ids must not make the count unreachable.
+    const unique = [...new Set(blockedBy ?? [])];
+    if (unique.length === 0) return true;
     const completedCount = await this.taskModel
-      .countDocuments({ _id: { $in: blockedBy }, status: 'completed' })
+      .countDocuments({ _id: { $in: unique }, status: 'completed' })
       .exec();
-    return completedCount === blockedBy.length;
+    return completedCount === unique.length;
   }
 
   async promoteReadyTasks(candidateIds?: string[]): Promise<number> {
@@ -86,6 +88,7 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
         id: updated._id.toString(),
         title: updated.title,
         status: 'ready' as const,
+        projectId: updated.projectId,
       });
       await this.activityModel.create({
         taskId: updated._id.toString(),

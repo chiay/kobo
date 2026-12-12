@@ -26,7 +26,10 @@ export function upsertTask(list: Task[], incoming: Task): Task[] {
   const idx = list.findIndex((t) => t.id === incoming.id);
   if (idx < 0) return [incoming, ...list];
   const copy = [...list];
-  copy[idx] = incoming;
+  // Presence events carry a slim DTO for non-Foreman subscribers;
+  // merge so Foreman-only fields already known (scopes, allowlist,
+  // usage, hasApiKey) are not wiped by an absent field.
+  copy[idx] = { ...list[idx], ...incoming };
   return copy;
 }
 
@@ -48,7 +51,10 @@ export function upsertArtisan(list: Artisan[], incoming: Artisan): Artisan[] {
   const idx = list.findIndex((a) => a.id === incoming.id);
   if (idx < 0) return [...list, incoming];
   const copy = [...list];
-  copy[idx] = incoming;
+  // Presence events carry a slim DTO for non-Foreman subscribers;
+  // merge so Foreman-only fields already known (scopes, allowlist,
+  // usage, hasApiKey) are not wiped by an absent field.
+  copy[idx] = { ...list[idx], ...incoming };
   return copy;
 }
 

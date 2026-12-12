@@ -3,6 +3,7 @@ import type { HydratedDocument } from 'mongoose';
 import {
   createEmptyUsageRollup,
   type ArtisanPresence,
+  type ArtisanScope,
   type SpriteConfig,
   type UsageRollup,
 } from '@kobo/shared';
@@ -19,6 +20,23 @@ export class ArtisanModel {
 
   @Prop({ type: [String], default: [] })
   capabilities!: string[];
+
+  /**
+   * RBAC scopes (ADR 0021). `default: undefined` is load-bearing: an
+   * absent field means "never set" and resolves to
+   * DEFAULT_ARTISAN_SCOPES, while an explicitly stored `[]` means no
+   * scopes. Mongoose's implicit array default (`[]`) would erase that
+   * distinction, so it is disabled here.
+   */
+  @Prop({ type: [String], default: undefined })
+  scopes?: ArtisanScope[];
+
+  /**
+   * Project allowlist: absent/`null` = all Projects, `[]` = no
+   * Projects. Same unset-vs-empty distinction as `scopes`.
+   */
+  @Prop({ type: [String], default: undefined })
+  allowedProjectIds?: string[] | null;
 
   @Prop({
     type: Object,

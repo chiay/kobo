@@ -20,9 +20,13 @@ export function configureUnifiedHosting(
     const mcpRoute = async (req: Request, res: Response, next: NextFunction) => {
       try {
         const port = options.getPort();
-        const handler = createKoboMcpHttpHandler({
-          apiUrl: `http://127.0.0.1:${port}/api`,
-        });
+        // No server credentials are configured here and none are
+        // inherited: each /mcp request must carry its own credential
+        // (H2/H3). In open mode the API's local trust boundary applies.
+        const handler = createKoboMcpHttpHandler(
+          { apiUrl: `http://127.0.0.1:${port}/api` },
+          { inheritCredentials: false },
+        );
         await handler(req, res);
       } catch (err) {
         next(err);

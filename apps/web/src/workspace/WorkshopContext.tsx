@@ -4,14 +4,17 @@ import type {
   ArchiveTaskResult,
   Artisan,
   ArtisanActivityFeedResponse,
+  CreatePlaybookInput,
   CreateProjectInput,
   CreateTaskInput,
   PendingReviewItem,
   Project,
+  ProjectPlaybook,
   ProjectTelemetrySummary,
   RegisterArtisanInput,
   ResolveReviewInput,
   UpdateArtisanInput,
+  UpdatePlaybookInput,
   UpdateProjectInput,
   Task,
   TaskArchiveFilter,
@@ -23,6 +26,7 @@ import type {
   WorkshopEventEnvelope,
   WorkshopStation,
 } from '@kobo/shared';
+import type { WorkshopCredentialKind } from '../api/transport';
 import type { WorkshopSceneProjection } from '../workshop/sceneProjection';
 import type { WorkshopReplay } from '../workshop/useWorkshopReplay';
 
@@ -52,6 +56,8 @@ export interface WorkshopState {
   viewMode: WorkspaceView;
   descriptionRenderMode: DescriptionRenderMode;
   streamStatus: 'connected' | 'reconnecting';
+  /** Dashboard credential in use: admin (Foreman), viewer (full-read), or none (open mode). */
+  credentialKind: WorkshopCredentialKind | null;
   sceneProjection: WorkshopSceneProjection;
   statusFilter: TaskStatus | '';
   searchText: string;
@@ -80,6 +86,7 @@ export interface WorkshopActions {
   setSearchText: (text: string) => void;
   dismissError: () => void;
   reconnectStream: () => void;
+  setCredential: (token: string | null, kind: WorkshopCredentialKind) => Promise<void>;
   openModal: (modal: WorkshopModalId) => void;
   closeModal: () => void;
   selectStation: (station: WorkshopStation) => void;
@@ -94,6 +101,10 @@ export interface WorkshopActions {
   /** Subscribe to live SSE envelopes (Artisan Stream drawer). */
   subscribeWorkshopEvents: (listener: (envelope: WorkshopEventEnvelope) => void) => () => void;
   fetchPendingReviews: () => Promise<PendingReviewItem[] | null>;
+  fetchPlaybooks: (projectId: string) => Promise<ProjectPlaybook[] | null>;
+  createPlaybook: (input: CreatePlaybookInput) => Promise<ProjectPlaybook>;
+  updatePlaybook: (id: string, input: UpdatePlaybookInput) => Promise<ProjectPlaybook>;
+  deletePlaybook: (id: string) => Promise<void>;
   setInspectorTab: (tab: InspectorTab) => void;
   createTask: (input: CreateTaskInput) => Promise<boolean>;
   openTask: (taskId: string, tab?: InspectorTab) => Promise<void>;

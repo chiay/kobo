@@ -2,6 +2,8 @@ import { z } from 'zod';
 import {
   ARCHIVABLE_TASK_STATUSES,
   ARTISAN_ACCESSORIES,
+  ARTISAN_SCOPES,
+  DEFAULT_ARTISAN_SCOPES,
   DELIVERABLE_KINDS,
   HAIR_STYLES,
   ROUTING_MODES,
@@ -21,8 +23,45 @@ export const HairStyleSchema = z.enum(HAIR_STYLES);
 export const ArtisanAccessorySchema = z.enum(ARTISAN_ACCESSORIES);
 export const WorkshopEventTypeSchema = z.enum(WORKSHOP_EVENT_TYPES);
 export const RoutingModeSchema = z.enum(ROUTING_MODES);
+export const ArtisanScopeSchema = z.enum(ARTISAN_SCOPES);
 
 export const DeliverableKindSchema = z.enum(DELIVERABLE_KINDS);
+
+/**
+ * Handles that would collide with built-in actor identities or routes.
+ * `health` is reserved so no Artisan/Project/Playbook slug can shadow
+ * the public `GET /api/health` route segment (ADR 0021 addendum).
+ */
+export const RESERVED_ARTISAN_HANDLES = ['foreman', 'viewer', 'system', 'health'] as const;
+export const RESERVED_SLUGS = ['health'] as const;
+const OBJECT_ID_HEX_PATTERN = /^[0-9a-f]{24}$/;
+
+/** Bounded string arrays: caps stop storage/prompt flooding via list fields. */
+export const CapabilityListSchema = z.array(z.string().min(1).max(100)).max(50);
+export const TagListSchema = z.array(z.string().min(1).max(64)).max(50);
+export const BlockedByListSchema = z.array(z.string().min(1).max(128)).max(50);
+
+/**
+ * Playbook template variables use `{{name}}` placeholders. Every
+ * placeholder must be declared in `variables` (and names must be
+ * unique) so prompts never render an undeclared hole.
+ */
+export function extractPlaybookTemplateVariables(template: string): string[] {
+  return [...new Set([...template.matchAll(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g)].map((m) => m[1]))];
+}
+export function validatePlaybookVariables(
+  template: string,
+  variables: Array<{ name: string }>,
+): string | null {
+  const names = variables.map((v) => v.name);
+  if (new Set(names).size !== names.length) return 'Playbook variable names must be unique';
+  const declared = new Set(names);
+  const undeclared = extractPlaybookTemplateVariables(template).filter((n) => !declared.has(n));
+  if (undeclared.length) {
+    return `Playbook template uses undeclared variables: ${undeclared.join(', ')}`;
+  }
+  return null;
+}
 
 export const DeliverableArtifactSchema = z.object({
   id: z.string().min(1).max(64).optional(),
@@ -119,7 +158,10 @@ export const CreateProjectSchema = z.object({
     .string()
     .min(1)
     .max(64)
-    .regex(/^[a-z0-9-]+$/),
+    .regex(/^[a-z0-9-]+$/)
+    .refine((slug) => !(RESERVED_SLUGS as readonly string[]).includes(slug), {
+      message: 'slug is reserved',
+    }),
   name: z.string().min(1).max(120),
   description: z.string().max(1000).default(''),
   reviewPolicy: ProjectReviewPolicySchema.optional(),
@@ -132,22 +174,138 @@ export const UpdateProjectSchema = z.object({
 });
 
 export const RegisterArtisanSchema = z.object({
+  // Handles are lowercase-normalized by the API at registration so case
+  // variants cannot mint a second identity; 24-hex handles would shadow
+  // ObjectId lookups and reserved handles would impersonate built-in
+  // actors. (No Zod transform here: the MCP tool input schema is derived
+  // from this shape and must stay JSON-Schema representable.)
   handle: z
     .string()
     .min(1)
     .max(64)
-    .regex(/^[a-z0-9_-]+$/i),
+    .regex(/^[a-z0-9_-]+$/i)
+    .refine(
+      (handle) => {
+        const normalized = handle.toLowerCase();
+        return (
+          !(RESERVED_ARTISAN_HANDLES as readonly string[]).includes(normalized) &&
+          !OBJECT_ID_HEX_PATTERN.test(normalized)
+        );
+      },
+      { message: 'handle is reserved' },
+    ),
   name: z.string().min(1).max(120),
-  capabilities: z.array(z.string().min(1)).default([]),
+  capabilities: CapabilityListSchema.default([]),
   maxConcurrentTasks: z.number().int().min(1).max(20).default(1),
   spriteConfig: SpriteConfigSchema.optional(),
 });
 
+/**
+ * Foreman-only Artisan patch. `scopes`/`allowedProjectIds` live here and
+ * deliberately NOT on RegisterArtisanSchema: self-registration can never
+ * set or widen its own RBAC grant (unknown keys are stripped there).
+ * `scopes: []` = no scopes; `allowedProjectIds: null` = all Projects,
+ * `[]` = no Projects.
+ */
 export const UpdateArtisanSchema = z.object({
   name: z.string().min(1).max(120).optional(),
-  capabilities: z.array(z.string().min(1)).optional(),
+  capabilities: CapabilityListSchema.optional(),
   maxConcurrentTasks: z.number().int().min(1).max(20).optional(),
   spriteConfig: SpriteConfigSchema.optional(),
+  scopes: z.array(ArtisanScopeSchema).max(ARTISAN_SCOPES.length).optional(),
+  allowedProjectIds: z.array(z.string().min(1).max(128)).max(500).nullable().optional(),
+});
+
+export const PlaybookVariableSchema = z.object({
+  name: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[a-zA-Z0-9_]+$/),
+  description: z.string().max(300).default(''),
+  required: z.boolean().default(false),
+  defaultValue: z.string().max(500).optional(),
+});
+
+const PlaybookSlugSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[a-z0-9_-]+$/)
+  .refine((slug) => !(RESERVED_SLUGS as readonly string[]).includes(slug), {
+    message: 'slug is reserved',
+  });
+
+export const CreatePlaybookSchema = z
+  .object({
+    /** Project id or slug; `null`/omitted creates a global Playbook. */
+    projectId: z.string().min(1).max(128).nullable().optional(),
+    slug: PlaybookSlugSchema,
+    title: z.string().min(1).max(160),
+    description: z.string().max(500).default(''),
+    template: z.string().min(1).max(20000),
+    variables: z.array(PlaybookVariableSchema).max(50).default([]),
+    tags: TagListSchema.default([]),
+  })
+  .superRefine((data, ctx) => {
+    const problem = validatePlaybookVariables(data.template, data.variables);
+    if (problem) ctx.addIssue({ code: 'custom', message: problem, path: ['variables'] });
+  });
+
+/**
+ * Playbook patch with no Zod defaults: omitted fields keep their stored
+ * values (a `.partial()` of the create schema would risk defaults
+ * resetting description/variables/tags on a one-field PATCH).
+ */
+export const UpdatePlaybookSchema = z
+  .object({
+    projectId: z.string().min(1).max(128).nullable().optional(),
+    slug: PlaybookSlugSchema.optional(),
+    title: z.string().min(1).max(160).optional(),
+    description: z.string().max(500).optional(),
+    template: z.string().min(1).max(20000).optional(),
+    variables: z.array(PlaybookVariableSchema).max(50).optional(),
+    tags: TagListSchema.optional(),
+  })
+  .superRefine((data, ctx) => {
+    // Partial patches are validated against the merged document in the
+    // service; here catch duplicate names and, when both sides are
+    // present, undeclared template variables.
+    if (data.variables) {
+      const names = data.variables.map((v) => v.name);
+      if (new Set(names).size !== names.length) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Playbook variable names must be unique',
+          path: ['variables'],
+        });
+      } else if (data.template) {
+        const problem = validatePlaybookVariables(data.template, data.variables);
+        if (problem) ctx.addIssue({ code: 'custom', message: problem, path: ['variables'] });
+      }
+    }
+  });
+
+export const ListPlaybooksQuerySchema = z.object({
+  projectId: z.string().min(1).max(128).optional(),
+  /** Narrow selection (e.g. MCP prompt assembly) instead of dumping all. */
+  tag: z.string().min(1).max(64).optional(),
+  slug: PlaybookSlugSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(500).default(100),
+  offset: z.coerce.number().int().min(0).max(10000).default(0),
+});
+
+export const CreateTaskHandoffSchema = z.object({
+  /** Explicit downstream Tasks (same Project); empty = dependents of the source. */
+  toTaskIds: z.array(z.string().min(1).max(128)).max(50).default([]),
+  summary: z.string().min(1).max(4000),
+  decisions: z.array(z.string().min(1).max(1000)).max(50).default([]),
+  caveats: z.array(z.string().min(1).max(1000)).max(50).default([]),
+  nextSteps: z.array(z.string().min(1).max(1000)).max(50).default([]),
+  artifacts: z.array(DeliverableArtifactSchema).max(20).default([]),
+  actorId: z.string().min(1).optional(),
+  /** Dedupe key: retries with the same key return the recorded Handoff. */
+  idempotencyKey: z.string().min(1).max(128).optional(),
 });
 
 export const TaskResultSchema = z.object({
@@ -163,11 +321,11 @@ export const CreateTaskSchema = z.object({
   title: z.string().min(1).max(200),
   description: z.string().max(10000).default(''),
   priority: TaskPrioritySchema.default(1),
-  tags: z.array(z.string().min(1)).default([]),
-  requiredCapabilities: z.array(z.string().min(1)).default([]),
-  preferredCapabilities: z.array(z.string().min(1)).default([]),
+  tags: TagListSchema.default([]),
+  requiredCapabilities: CapabilityListSchema.default([]),
+  preferredCapabilities: CapabilityListSchema.default([]),
   routingMode: RoutingModeSchema.default('strict'),
-  blockedBy: z.array(z.string().min(1)).default([]),
+  blockedBy: BlockedByListSchema.default([]),
   scheduledAt: z.iso.datetime({ offset: true }).nullable().optional(),
   requireReview: z.boolean().default(false),
   leaseDurationSeconds: z.number().int().min(10).max(86400).default(900),
@@ -181,11 +339,11 @@ export const UpdateTaskSchema = z.object({
   title: z.string().min(1).max(200).optional(),
   description: z.string().max(10000).optional(),
   priority: TaskPrioritySchema.optional(),
-  tags: z.array(z.string().min(1)).optional(),
-  requiredCapabilities: z.array(z.string().min(1)).optional(),
-  preferredCapabilities: z.array(z.string().min(1)).optional(),
+  tags: TagListSchema.optional(),
+  requiredCapabilities: CapabilityListSchema.optional(),
+  preferredCapabilities: CapabilityListSchema.optional(),
   routingMode: RoutingModeSchema.optional(),
-  blockedBy: z.array(z.string().min(1)).optional(),
+  blockedBy: BlockedByListSchema.optional(),
   parentTaskId: z.string().min(1).nullable().optional(),
   scheduledAt: z.iso.datetime({ offset: true }).nullable().optional(),
   requireReview: z.boolean().optional(),
@@ -207,17 +365,20 @@ export const ListTasksQuerySchema = z.object({
   search: z.string().optional(),
   summaryOnly: z.boolean().optional(),
   limit: z.number().int().min(1).max(500).optional(),
-  offset: z.number().int().min(0).optional(),
+  offset: z.number().int().min(0).max(10000).optional(),
 });
 
 export const GetTaskQuerySchema = z.object({
   includeSubtaskDescriptions: z.boolean().optional(),
+  /** Most-recent activities returned (chronological within the page). */
+  activityLimit: z.number().int().min(1).max(1000).optional(),
+  subtaskLimit: z.number().int().min(1).max(1000).optional(),
 });
 
 export const ClaimNextTaskSchema = z.object({
   projectId: z.string().optional(),
   artisanId: z.string().optional(),
-  capabilitiesOverride: z.array(z.string().min(1)).optional(),
+  capabilitiesOverride: CapabilityListSchema.optional(),
 });
 
 export const ClaimTaskSchema = z.object({
@@ -267,6 +428,8 @@ export const CompleteTaskSchema = z.object({
   usage: UsageMetricsSchema.optional(),
   deliverables: z.array(DeliverableArtifactSchema).max(20).default([]),
   checkedChecklistIds: z.array(z.string().min(1).max(64)).max(100).optional(),
+  /** Optional Handoff recorded before downstream dependents unblock. */
+  handoff: CreateTaskHandoffSchema.omit({ actorId: true }).optional(),
 });
 
 export const FailTaskSchema = z.object({
@@ -288,6 +451,8 @@ export const ListProjectTimelineQuerySchema = z.object({
   from: z.iso.datetime({ offset: true }).optional(),
   to: z.iso.datetime({ offset: true }).optional(),
   limit: z.coerce.number().int().min(1).max(2000).default(500),
+  /** `recent` returns the newest `limit` events (still chronological). */
+  window: z.enum(['earliest', 'recent']).optional(),
 });
 
 export const ListArtisanActivitiesQuerySchema = z.object({
@@ -312,6 +477,11 @@ export type ReviewCommentInput = z.input<typeof ReviewCommentInputSchema>;
 export type ProjectReviewPolicyInput = z.input<typeof ProjectReviewPolicySchema>;
 export type ListProjectTimelineQuery = z.input<typeof ListProjectTimelineQuerySchema>;
 export type ListArtisanActivitiesQuery = z.input<typeof ListArtisanActivitiesQuerySchema>;
+export type CreatePlaybookInput = z.input<typeof CreatePlaybookSchema>;
+export type UpdatePlaybookInput = z.input<typeof UpdatePlaybookSchema>;
+export type ListPlaybooksQuery = z.input<typeof ListPlaybooksQuerySchema>;
+export type CreateTaskHandoffInput = z.input<typeof CreateTaskHandoffSchema>;
+export type PlaybookVariableInput = z.input<typeof PlaybookVariableSchema>;
 
 function computeSchemaFingerprint(): string {
   const schemas = {
@@ -344,6 +514,12 @@ function computeSchemaFingerprint(): string {
     projectReviewPolicyPatch: ProjectReviewPolicyPatchSchema,
     listProjectTimelineQuery: ListProjectTimelineQuerySchema,
     listArtisanActivitiesQuery: ListArtisanActivitiesQuerySchema,
+    artisanScope: ArtisanScopeSchema,
+    playbookVariable: PlaybookVariableSchema,
+    createPlaybook: CreatePlaybookSchema,
+    updatePlaybook: UpdatePlaybookSchema,
+    listPlaybooksQuery: ListPlaybooksQuerySchema,
+    createTaskHandoff: CreateTaskHandoffSchema,
   };
 
   const jsonSchemas = Object.fromEntries(
@@ -365,6 +541,8 @@ function computeSchemaFingerprint(): string {
     routingModes: ROUTING_MODES,
     workshopEventTypes: WORKSHOP_EVENT_TYPES,
     deliverableKinds: DELIVERABLE_KINDS,
+    artisanScopes: ARTISAN_SCOPES,
+    defaultArtisanScopes: DEFAULT_ARTISAN_SCOPES,
   });
 
   let hash = 0x811c9dc5;

@@ -6,9 +6,20 @@ import dotenv from 'dotenv';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { KoboApiClient } from './api-client.js';
 import { createKoboMcpServer } from './server.js';
-import { createKoboMcpHttpApp } from './http.js';
+import { createKoboMcpHttpApp, isLoopbackBindHost, resolveMcpHttpBindHost } from './http.js';
 
 const cliDir = path.dirname(fileURLToPath(import.meta.url));
+
+// H2: the shared repo .env holds server secrets (admin/viewer tokens).
+// An Artisan MCP process must not silently pick the admin token up
+// from that file: only a token explicitly present in this process's
+// environment (set by the MCP host config) is honored, unless
+// KOBO_MCP_ALLOW_ADMIN_TOKEN_FROM_ENV_FILE=true was itself set in the
+// process environment.
+const processAdminToken = process.env.KOBO_ADMIN_TOKEN;
+const processViewerToken = process.env.KOBO_VIEWER_TOKEN;
+const allowAdminFromEnvFile = process.env.KOBO_MCP_ALLOW_ADMIN_TOKEN_FROM_ENV_FILE === 'true';
+let strippedAdminFromEnvFile = false;
 
 for (const envPath of [
   path.resolve(process.cwd(), '.env'),
@@ -17,6 +28,16 @@ for (const envPath of [
 ]) {
   if (fs.existsSync(envPath)) {
     dotenv.config({ path: envPath });
+  }
+}
+
+if (!allowAdminFromEnvFile) {
+  if (processAdminToken === undefined && process.env.KOBO_ADMIN_TOKEN !== undefined) {
+    strippedAdminFromEnvFile = true;
+    delete process.env.KOBO_ADMIN_TOKEN;
+  }
+  if (processViewerToken === undefined) {
+    delete process.env.KOBO_VIEWER_TOKEN;
   }
 }
 
@@ -29,28 +50,59 @@ async function main() {
     process.env.KOBO_AGENT_HANDLE ||
     process.env.KOBO_AGENT_NAME?.toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
   const agentName = process.env.KOBO_AGENT_NAME || agentHandle || 'kobo-artisan';
-  const capabilities = (process.env.KOBO_AGENT_CAPABILITIES || '')
+  const envCapabilities = (process.env.KOBO_AGENT_CAPABILITIES || '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
-  const apiKey = process.env.KOBO_API_KEY;
-  const adminToken = process.env.KOBO_ADMIN_TOKEN || undefined;
+  // Undefined (not []) when unset: omitted capabilities must not wipe
+  // the stored set on re-registration (H7).
+  const capabilities = envCapabilities.length ? envCapabilities : undefined;
+  const apiKey = process.env.KOBO_API_KEY?.trim() || undefined;
+  const adminToken = process.env.KOBO_ADMIN_TOKEN?.trim() || undefined;
+  if (strippedAdminFromEnvFile) {
+    console.error(
+      'Kobo MCP: ignoring KOBO_ADMIN_TOKEN from the shared .env file. ' +
+        'Artisan sessions use KOBO_API_KEY only; for a Foreman session set ' +
+        'KOBO_ADMIN_TOKEN in the MCP host env (or KOBO_MCP_ALLOW_ADMIN_TOKEN_FROM_ENV_FILE=true).',
+    );
+  }
   const defaultProjectId = process.env.KOBO_PROJECT_ID || undefined;
 
   if (useHttp) {
     const port = Number(process.env.MCP_HTTP_PORT || 3001);
-    const app = createKoboMcpHttpApp({
-      apiUrl,
-      agentHandle,
-      agentName,
-      capabilities,
-      apiKey,
-      adminToken,
-      defaultProjectId,
-    });
-    app.listen(port, () => {
+    // H3: loopback bind by default; server credentials are inherited
+    // by unauthenticated HTTP callers only on explicit opt-in, and
+    // only on a loopback bind.
+    const bindHost = resolveMcpHttpBindHost();
+    const inheritRequested = process.env.KOBO_MCP_HTTP_INHERIT_CREDENTIALS === 'true';
+    const inheritCredentials = inheritRequested && isLoopbackBindHost(bindHost);
+    if (inheritRequested && !inheritCredentials) {
       console.error(
-        `Kobo MCP Streamable HTTP server listening on http://127.0.0.1:${port}/mcp -> ${apiUrl}`,
+        'Kobo MCP: KOBO_MCP_HTTP_INHERIT_CREDENTIALS is ignored on a non-loopback bind; ' +
+          'per-request credentials are required.',
+      );
+    }
+    if (!isLoopbackBindHost(bindHost)) {
+      console.error(
+        `WARNING: Kobo MCP HTTP binding ${bindHost} (non-loopback). ` +
+          'Per-request credentials are required; keep KOBO_REQUIRE_AUTH=true on the API.',
+      );
+    }
+    const app = createKoboMcpHttpApp(
+      {
+        apiUrl,
+        agentHandle,
+        agentName,
+        capabilities,
+        apiKey,
+        adminToken,
+        defaultProjectId,
+      },
+      { inheritCredentials },
+    );
+    app.listen(port, bindHost, () => {
+      console.error(
+        `Kobo MCP Streamable HTTP server listening on http://${bindHost}:${port}/mcp -> ${apiUrl}`,
       );
     });
     return;
@@ -70,7 +122,7 @@ async function main() {
       const artisan = await apiClient.registerArtisan({
         handle: resolvedHandle,
         name: agentName,
-        capabilities,
+        ...(capabilities ? { capabilities } : {}),
       });
       if (activeArtisanId === null) {
         activeArtisanId = artisan.id;

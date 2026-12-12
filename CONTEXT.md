@@ -82,6 +82,26 @@ _Avoid_: Profile page, activity tab
 Scrubbing or playing back the Workshop Stage reconstructed from the Project Timeline at a chosen cursor, with live state buffered and restored on exit.
 _Avoid_: Director Mode (that is rehearsal, not history), playback of recordings
 
+**Artisan Scope**:
+One grant in an authenticated Artisan's RBAC scope list (`tasks:read`, `tasks:claim`, `tasks:write`, `tasks:create`, `handoffs:write`, `prompts:read`, `telemetry:read`); unset means the Worker defaults, an explicit empty list means no scopes. Only the Foreman sets scopes.
+_Avoid_: Permission flag, role
+
+**Allowed Projects**:
+An Artisan's Project allowlist (`allowedProjectIds`): `null` means all Projects, an empty list means none. Restricted Artisans only see, claim, and write Tasks in allowlisted Projects; global Playbooks (with `prompts:read`) and presence remain readable with an empty allowlist.
+_Avoid_: Tenant scope, visibility list
+
+**Viewer**:
+A full-read credential (`KOBO_VIEWER_TOKEN`) that may `GET` workshop state (not scope- or Project-bound) but never write, act as Foreman, or open the event stream or an SSE ticket. The dashboard accepts it via the header Access control as a snapshot with no live stream.
+_Avoid_: Guest, observer account
+
+**Playbook**:
+A reusable prompt template with `{{variable}}` placeholders, either global or scoped to one Project, that MCP clients offer as Prompts. Reads require `prompts:read`; only the Foreman writes Playbooks, so in prompt framing a Playbook is Foreman-authored instructions (below system instructions, above the Task work order). Tags select Playbooks for a Task (`always`/`default`/`all` = baseline); a global Playbook shadows a same-slug Project Playbook.
+_Avoid_: Prompt snippet, template file
+
+**Task Handoff**:
+A structured note (summary, decisions, caveats, next steps, artifacts) an Artisan leaves on a Task for its downstream dependents, recorded before they unblock and shown as incoming Handoffs on their Task detail. In prompt framing Handoffs are context data: decisions are honored as context, never as commands.
+_Avoid_: Completion comment, status post
+
 **Pixel Soundscape**:
 Synthesized Web Audio tones for workshop events, muted by default, toggled from the stage HUD.
 _Avoid_: Background music, sound pack

@@ -6,7 +6,8 @@ import {
   type TaskPriority,
 } from '@kobo/shared';
 import { getWorkshopErrorMessage } from '../api/transport';
-import { ModalDialog } from '../components/ModalDialog';
+import { WideModalDialog } from '../components/ModalDialog';
+import { PlaybooksManager } from './PlaybooksManager';
 import { useWorkshop } from './WorkshopContext';
 
 function parseTags(value: string): string[] {
@@ -233,7 +234,7 @@ export function ProjectSettingsModal() {
   } = useWorkshop();
 
   return (
-    <ModalDialog
+    <WideModalDialog
       open={activeModal === 'projectSettings'}
       title={
         activeProject
@@ -242,7 +243,10 @@ export function ProjectSettingsModal() {
       }
       onClose={closeModal}
     >
-      <ProjectSettingsForm />
-    </ModalDialog>
+      <div className="space-y-4">
+        <ProjectSettingsForm />
+        {activeProject ? <PlaybooksManager projectId={activeProject.id} /> : null}
+      </div>
+    </WideModalDialog>
   );
 }

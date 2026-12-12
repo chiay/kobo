@@ -10,15 +10,19 @@ import type {
   PendingReviewItem,
   ReviewFeedbackSummary,
   CreateTaskInput,
+  CreateTaskHandoffInput,
   GetTaskQuery,
   ListTasksQuery,
   PostTaskStatusResponse,
   Project,
+  ProjectPlaybook,
   RegisterArtisanInput,
   ResolveReviewInput,
   Task,
   TaskCompletionResult,
   TaskDetail,
+  TaskHandoff,
+  TaskHandoffsResponse,
   TaskResult,
   TaskSummary,
   UpdateTaskInput,
@@ -57,11 +61,22 @@ export class KoboApiClient {
   constructor(options: KoboApiClientOptions) {
     this.agentHandle = options.agentHandle;
     const headers: Record<string, string> = {};
-    if (options.apiKey) {
-      headers.Authorization = `Bearer ${options.apiKey}`;
+    // H2 single credential: a bearer credential (Artisan API key, or a
+    // viewer token) wins and the admin token is never co-forwarded —
+    // co-forwarding silently upgraded scoped Artisan sessions to
+    // Foreman. Never put KOBO_ADMIN_TOKEN in an Artisan's env.
+    const apiKey = options.apiKey?.trim() || undefined;
+    const adminToken = options.adminToken?.trim() || undefined;
+    if (apiKey && adminToken) {
+      console.error(
+        'Kobo MCP: both KOBO_API_KEY and KOBO_ADMIN_TOKEN are set; ignoring the admin token ' +
+          '(single credential: the Artisan key wins). Remove KOBO_ADMIN_TOKEN from this process env.',
+      );
     }
-    if (options.adminToken) {
-      headers['X-Kobo-Admin-Token'] = options.adminToken;
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
+    } else if (adminToken) {
+      headers['X-Kobo-Admin-Token'] = adminToken;
     }
     if (options.agentHandle) {
       headers['X-Kobo-Artisan-Handle'] = options.agentHandle;
@@ -281,6 +296,7 @@ export class KoboApiClient {
     options?: {
       deliverables?: DeliverableArtifactInput[];
       checkedChecklistIds?: string[];
+      handoff?: Omit<CreateTaskHandoffInput, 'actorId'>;
     },
   ): Promise<TaskCompletionResult> {
     const { data } = await this.http.post<TaskCompletionResult>(
@@ -291,8 +307,50 @@ export class KoboApiClient {
         usage,
         deliverables: options?.deliverables,
         checkedChecklistIds: options?.checkedChecklistIds,
+        ...(options?.handoff ? { handoff: options.handoff } : {}),
       },
       this.actorHeaders(actorId),
+    );
+    return data;
+  }
+
+  async listPlaybooks(
+    projectId?: string,
+    query?: { tag?: string; slug?: string; limit?: number; offset?: number },
+  ): Promise<ProjectPlaybook[]> {
+    const params = {
+      ...(projectId ? { projectId } : {}),
+      ...(query?.tag ? { tag: query.tag } : {}),
+      ...(query?.slug ? { slug: query.slug } : {}),
+      ...(query?.limit !== undefined ? { limit: query.limit } : {}),
+      ...(query?.offset !== undefined ? { offset: query.offset } : {}),
+    };
+    const { data } = await this.http.get<ProjectPlaybook[]>('/playbooks', {
+      params: Object.keys(params).length > 0 ? params : undefined,
+    });
+    return data;
+  }
+
+  async getPlaybook(idOrSlug: string, projectId?: string): Promise<ProjectPlaybook> {
+    const { data } = await this.http.get<ProjectPlaybook>(
+      `/playbooks/${encodeURIComponent(idOrSlug)}`,
+      { params: projectId ? { projectId } : undefined },
+    );
+    return data;
+  }
+
+  async createTaskHandoff(taskId: string, input: CreateTaskHandoffInput): Promise<TaskHandoff> {
+    const { data } = await this.http.post<TaskHandoff>(
+      `/tasks/${encodeURIComponent(taskId)}/handoffs`,
+      input,
+      this.actorHeaders(input.actorId),
+    );
+    return data;
+  }
+
+  async getTaskHandoffs(taskId: string): Promise<TaskHandoffsResponse> {
+    const { data } = await this.http.get<TaskHandoffsResponse>(
+      `/tasks/${encodeURIComponent(taskId)}/handoffs`,
     );
     return data;
   }

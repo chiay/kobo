@@ -10,7 +10,7 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { Types, type FilterQuery, type Model } from 'mongoose';
+import { Types, type FilterQuery, type Model, type PipelineStage } from 'mongoose';
 import { z } from 'zod';
 import {
   ARCHIVABLE_TASK_STATUSES,
@@ -19,6 +19,7 @@ import {
   ClaimNextTaskSchema,
   ClaimTaskSchema,
   CompleteTaskSchema,
+  CreateTaskHandoffSchema,
   CreateTaskSchema,
   FailTaskSchema,
   GetTaskQuerySchema,
@@ -38,7 +39,9 @@ import {
   matchesCapability,
   isArchivableTaskStatus,
   isTerminalTaskStatus,
+  resolveArtisanScopes,
   type ArchiveCompletedResult,
+  type ArtisanScope,
   type ArtisanActivityFeedResponse,
   type ClaimNextTaskResult,
   type ArchiveTaskResult,
@@ -60,6 +63,8 @@ import {
   type Task,
   type TaskCompletionResult,
   type TaskDetail,
+  type TaskHandoff,
+  type TaskHandoffsResponse,
   type TaskStatus,
   type TaskSummary,
   type UnarchiveTaskResult,
@@ -71,6 +76,15 @@ import { ProjectsService } from '../projects/projects.service';
 import { ArtisansService, toArtisanDto } from '../artisans/artisans.service';
 import { TaskModel, type TaskDocument } from './task.schema';
 import { TaskActivityModel, type TaskActivityDocument } from './task-activity.schema';
+import { TaskHandoffModel, type TaskHandoffDocument } from './task-handoff.schema';
+import {
+  assertArtisanScope,
+  assertProjectAccess,
+  canAccessProject,
+  isProjectRestricted,
+  projectArtisanDtoForActor,
+  type KoboActor,
+} from '../artisans/kobo-actor';
 import { toActivityDto, toSubtaskSummaryDto, toTaskDto, toTaskSummaryDto } from './task.mapper';
 import { WorkshopSchedulerService } from './workshop-scheduler.service';
 import { TelemetryService } from './telemetry.service';
@@ -105,12 +119,8 @@ function toValidObjectId(id: unknown): Types.ObjectId | null {
   return new Types.ObjectId(id);
 }
 
-type TaskActor = {
-  actorType: 'artisan' | 'foreman' | 'system';
-  actorId: string;
-  /** Identity proven by credential (admin token / Artisan API key). */
-  authenticated?: boolean;
-};
+/** Guard-resolved actor (see kobo-actor.ts); scopes/allowlist ride along. */
+type TaskActor = KoboActor;
 
 /** Normalize a possibly-string fallback actor into a TaskActor. */
 function toTaskActor(fallback: string | TaskActor): TaskActor {
@@ -136,12 +146,10 @@ function hasUsageKey(
   return stored.includes(`${operation}:${key}`) || stored.includes(key);
 }
 
-function resolveTaskActor(explicitActorId: string | undefined, fallback: TaskActor): TaskActor {
-  const actorId = explicitActorId || fallback.actorId;
-  const actorType =
-    explicitActorId && fallback.actorType === 'foreman' ? 'artisan' : fallback.actorType;
-  return { actorType, actorId };
-}
+/** Per-Task outgoing Handoff cap (M5 storage/prompt-flooding bound). */
+const MAX_HANDOFFS_PER_TASK = 100;
+/** Default page for listTasks; total/hasMore ride response headers (M7). */
+const DEFAULT_TASK_LIST_LIMIT = 500;
 
 const DANGEROUS_METADATA_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -266,6 +274,23 @@ function cloneRounds(rounds: ReviewRound[] | undefined): ReviewRound[] {
   return JSON.parse(JSON.stringify(rounds ?? [])) as ReviewRound[];
 }
 
+export function toHandoffDto(doc: TaskHandoffDocument): TaskHandoff {
+  return {
+    id: doc._id.toString(),
+    projectId: doc.projectId,
+    fromTaskId: doc.fromTaskId,
+    toTaskIds: doc.toTaskIds ?? [],
+    fromArtisan: doc.fromArtisan,
+    summary: doc.summary,
+    decisions: doc.decisions ?? [],
+    caveats: doc.caveats ?? [],
+    nextSteps: doc.nextSteps ?? [],
+    artifacts: doc.artifacts ?? [],
+    idempotencyKey: doc.dedupeKey ?? null,
+    createdAt: doc.createdAt.toISOString(),
+  };
+}
+
 @Injectable()
 export class TasksService {
   private readonly logger = new Logger(TasksService.name);
@@ -275,6 +300,8 @@ export class TasksService {
     private readonly taskModel: Model<TaskDocument>,
     @InjectModel(TaskActivityModel.name)
     private readonly activityModel: Model<TaskActivityDocument>,
+    @InjectModel(TaskHandoffModel.name)
+    private readonly handoffModel: Model<TaskHandoffDocument>,
     @Inject(ProjectsService)
     private readonly projectsService: ProjectsService,
     @Inject(ArtisansService)
@@ -369,6 +396,127 @@ export class TasksService {
   }
 
   /**
+   * H5: server-derived attribution for create/PATCH. An Artisan actor
+   * (proven or claimed) may only be attributed as itself — a body
+   * actorId naming anyone else is ARTISAN_MISMATCH. A Foreman/open-mode
+   * caller may name an actor only if that Artisan is registered (no
+   * ghost/victim attribution in activities or the Artisan Stream).
+   */
+  private async resolveAttribution(
+    bodyActorId: string | undefined,
+    actor: TaskActor,
+  ): Promise<{ actorType: 'artisan' | 'foreman' | 'system'; actorId: string }> {
+    if (actor.actorType === 'artisan') {
+      const selfDoc = await this.artisansService.findByIdOrHandle(actor.actorId);
+      if (bodyActorId && bodyActorId !== actor.actorId) {
+        const bodyDoc = await this.artisansService.findByIdOrHandle(bodyActorId);
+        const same = selfDoc && bodyDoc && selfDoc._id.toString() === bodyDoc._id.toString();
+        if (!same) {
+          throw new ForbiddenException({
+            code: 'ARTISAN_MISMATCH',
+            message: `Artisan "${actor.actorId}" cannot act as "${bodyActorId}"`,
+          });
+        }
+      }
+      return { actorType: 'artisan', actorId: selfDoc?.handle ?? actor.actorId };
+    }
+    if (bodyActorId && bodyActorId !== 'foreman') {
+      const named = await this.artisansService.findByIdOrHandle(bodyActorId);
+      if (!named) {
+        throw new ConflictException({
+          code: 'UNREGISTERED_ARTISAN',
+          message: `Artisan "${bodyActorId}" is not registered; attribution requires a registered Artisan`,
+        });
+      }
+      return { actorType: 'artisan', actorId: named.handle };
+    }
+    return {
+      actorType: actor.actorType === 'system' ? 'system' : 'foreman',
+      actorId: actor.actorType === 'system' ? actor.actorId : 'foreman',
+    };
+  }
+
+  /** Creator handle/'foreman' for PATCH authorization (M1). */
+  private async creatorOf(doc: TaskDocument): Promise<string | null> {
+    if (doc.createdBy) return doc.createdBy;
+    const created = await this.activityModel
+      .findOne({ taskId: { $eq: doc._id.toString() }, kind: { $eq: 'created' } })
+      .sort({ createdAt: 1, _id: 1 })
+      .select('actorId')
+      .exec();
+    return created?.actorId ?? null;
+  }
+
+  /**
+   * Single-Task read narrowing for claim/write-only Artisans (chunk C):
+   * without `tasks:read`, an authenticated Artisan may read only a Task
+   * assigned to it, created by it, or (for Task detail/Handoffs) a
+   * `ready` Task it could claim — enough for the MCP execution prompts,
+   * not a general read grant. `tasks:read` holders are unaffected.
+   */
+  private async assertTaskReadAccess(
+    doc: TaskDocument,
+    actor: TaskActor | undefined,
+    options: { allowReady: boolean },
+  ): Promise<void> {
+    if (!actor || actor.actorType !== 'artisan' || !actor.authenticated) return;
+    if ((actor.scopes ?? []).includes('tasks:read')) return;
+    if (options.allowReady && doc.status === 'ready') return;
+    if (doc.createdBy && doc.createdBy.toLowerCase() === actor.actorId.toLowerCase()) return;
+    if (await this.isSameArtisan(doc.assigneeId, actor.actorId)) return;
+    throw new ForbiddenException({
+      code: 'INSUFFICIENT_SCOPE',
+      message:
+        `Artisan "${actor.actorId}" lacks required scopes: tasks:read ` +
+        '(claim/write-only access covers ready or self-assigned Tasks only)',
+      requiredScopes: ['tasks:read'],
+      missingScopes: ['tasks:read'],
+    });
+  }
+
+  private async isSameArtisan(handleOrId: string | null | undefined, actorId: string) {
+    if (!handleOrId) return false;
+    if (handleOrId === actorId) return true;
+    const [a, b] = await Promise.all([
+      this.artisansService.findByIdOrHandle(handleOrId),
+      this.artisansService.findByIdOrHandle(actorId),
+    ]);
+    return Boolean(a && b && a._id.toString() === b._id.toString());
+  }
+
+  /**
+   * M4: blockers must exist in the same Project. One generic error for
+   * missing and cross-Project ids alike, so the response is not an
+   * existence/completion oracle for foreign Tasks. Returns deduped ids.
+   */
+  private async validateBlockedBy(
+    blockedBy: string[],
+    projectId: string,
+    selfId?: string,
+  ): Promise<string[]> {
+    const deduped = [...new Set(blockedBy)];
+    if (selfId && deduped.includes(selfId)) {
+      throw new BadRequestException('Task cannot depend on itself in blockedBy');
+    }
+    if (deduped.length === 0) return deduped;
+    const objectIds = deduped.map((id) => toValidObjectId(id));
+    const invalid = () =>
+      new BadRequestException({
+        code: 'BLOCKED_BY_INVALID',
+        message: 'blockedBy Tasks must exist in the same project as this Task',
+      });
+    if (objectIds.some((id) => id === null)) throw invalid();
+    const docs = await this.taskModel
+      .find({ _id: { $in: objectIds as Types.ObjectId[] } })
+      .select('projectId')
+      .exec();
+    if (docs.length !== deduped.length || docs.some((d) => d.projectId !== projectId)) {
+      throw invalid();
+    }
+    return deduped;
+  }
+
+  /**
    * Roll back a slot reservation after a lost transition race — unless
    * the winning caller is now holding the Task in_progress under the
    * same Artisan (double request_changes / parallel claim: the loser
@@ -394,6 +542,7 @@ export class TasksService {
     doc: TaskDocument,
     data: UpdateTaskInput & Record<string, unknown>,
     actor: TaskActor,
+    role: { isCreator: boolean; isAssignee: boolean } = { isCreator: false, isAssignee: false },
   ): Promise<void> {
     if (
       data.reviewChecklist !== undefined &&
@@ -425,9 +574,48 @@ export class TasksService {
         message: `Artisans cannot loosen "${field}" on a Task; ask the Foreman`,
       });
     };
-    if (data.priority !== undefined && data.priority < (doc.priority ?? 1)) deny('priority');
+    // M1 extended tighten-only rules. The creator keeps planning edits
+    // (title/description/priority, adding/removing its own blockers);
+    // a non-creator assignee may only tighten, never rewrite the
+    // instructions it was given, jump the queue, move the Task in the
+    // tree, pull its schedule earlier, or extend lease/retries.
+    if (!role.isCreator) {
+      if (data.title !== undefined && data.title !== doc.title) deny('title');
+      if (data.description !== undefined && data.description !== (doc.description ?? ''))
+        deny('description');
+      if (data.priority !== undefined && data.priority !== (doc.priority ?? 1)) deny('priority');
+      if (data.budgetUsd !== undefined && data.budgetUsd !== (doc.budgetUsd ?? null))
+        deny('budgetUsd');
+      if (data.parentTaskId !== undefined && data.parentTaskId !== (doc.parentTaskId ?? null))
+        deny('parentTaskId');
+      if (data.blockedBy !== undefined) {
+        const kept = new Set(data.blockedBy);
+        if ((doc.blockedBy ?? []).some((id) => !kept.has(id))) deny('blockedBy');
+      }
+    }
+    if (data.scheduledAt !== undefined) {
+      const next = data.scheduledAt ? new Date(data.scheduledAt).getTime() : null;
+      const prev = doc.scheduledAt ? doc.scheduledAt.getTime() : null;
+      // Pulling the schedule earlier (or clearing a future schedule)
+      // loosens readiness; delaying is tightening.
+      if (prev !== null && (next === null || next < prev)) deny('scheduledAt');
+    }
+    if (
+      data.leaseDurationSeconds !== undefined &&
+      data.leaseDurationSeconds > (doc.leaseDurationSeconds ?? 900)
+    ) {
+      deny('leaseDurationSeconds');
+    }
+    if (data.maxRetries !== undefined && data.maxRetries > (doc.maxRetries ?? 3)) {
+      deny('maxRetries');
+    }
+    if (role.isCreator && data.priority !== undefined && data.priority < (doc.priority ?? 1)) {
+      // Creator may reprioritize its own Task either way; the legacy
+      // lower-priority denial applied to non-creator editors above.
+    }
     if (data.requireReview === false && doc.requireReview) deny('requireReview');
     if (
+      role.isCreator &&
       data.budgetUsd !== undefined &&
       (data.budgetUsd === null || doc.budgetUsd === null || data.budgetUsd > doc.budgetUsd)
     ) {
@@ -441,6 +629,12 @@ export class TasksService {
         (c) => !data.requiredCapabilities!.includes(c),
       );
       if (removed.length) deny('requiredCapabilities');
+    }
+    if (data.preferredCapabilities !== undefined) {
+      const removed = (doc.preferredCapabilities ?? []).filter(
+        (c) => !data.preferredCapabilities!.includes(c),
+      );
+      if (removed.length) deny('preferredCapabilities');
     }
     if (data.tags !== undefined) {
       const policy = await this.getReviewPolicy(doc.projectId);
@@ -505,7 +699,7 @@ export class TasksService {
 
   async createTask(
     raw: CreateTaskInput,
-    actor: { actorType: 'artisan' | 'foreman' | 'system'; actorId: string } = {
+    actor: TaskActor = {
       actorType: 'foreman',
       actorId: 'foreman',
     },
@@ -516,6 +710,7 @@ export class TasksService {
     }
     const data = parsed.data;
     const projectId = await this.projectsService.resolveProjectId(data.projectId);
+    assertProjectAccess(actor, projectId);
     if (actor.actorType === 'artisan' && data.tags.length) {
       const policy = await this.getReviewPolicy(projectId);
       const autoTags = new Set((policy.autoApproveTags ?? []).map((t) => t.toLowerCase()));
@@ -527,10 +722,12 @@ export class TasksService {
       }
     }
     await this.validateParentTask(data.parentTaskId, projectId);
+    const blockedBy = await this.validateBlockedBy(data.blockedBy, projectId);
+    const resolvedActor = await this.resolveAttribution(data.actorId, actor);
     const scheduledAt = data.scheduledAt ? new Date(data.scheduledAt) : null;
     const isScheduledFuture =
       scheduledAt !== null && scheduledAt.getTime() > this.clock.now().getTime();
-    const depsSatisfied = await this.schedulerService.areDependenciesSatisfied(data.blockedBy);
+    const depsSatisfied = await this.schedulerService.areDependenciesSatisfied(blockedBy);
     const status = isScheduledFuture || !depsSatisfied ? 'pending' : 'ready';
 
     const doc = await this.taskModel.create({
@@ -544,7 +741,7 @@ export class TasksService {
       requiredCapabilities: data.requiredCapabilities,
       preferredCapabilities: data.preferredCapabilities,
       routingMode: data.routingMode,
-      blockedBy: data.blockedBy,
+      blockedBy,
       scheduledAt,
       requireReview: data.requireReview,
       leaseDurationSeconds: data.leaseDurationSeconds,
@@ -561,9 +758,8 @@ export class TasksService {
       preferredAssigneeId: null,
       failureReason: null,
       archivedAt: null,
+      createdBy: resolvedActor.actorId,
     });
-
-    const resolvedActor = resolveTaskActor(data.actorId, actor);
 
     await this.activityModel.create({
       taskId: doc._id.toString(),
@@ -586,7 +782,26 @@ export class TasksService {
 
   async listTasks(
     rawQuery: ListTasksQuery | Record<string, unknown> = {},
+    actor?: TaskActor,
   ): Promise<Array<Task | TaskSummary>> {
+    return (await this.listTasksPage(rawQuery, actor)).items;
+  }
+
+  /**
+   * Bounded list (default limit, M7) plus total/hasMore. The array
+   * response shape is unchanged for web/MCP consumers; the controller
+   * surfaces total/hasMore as X-Total-Count / X-Has-More headers.
+   */
+  async listTasksPage(
+    rawQuery: ListTasksQuery | Record<string, unknown> = {},
+    actor?: TaskActor,
+  ): Promise<{
+    items: Array<Task | TaskSummary>;
+    total: number;
+    hasMore: boolean;
+    limit: number;
+    offset: number;
+  }> {
     const rawObj = rawQuery as Record<string, unknown>;
     const normalizedQuery = {
       ...rawObj,
@@ -604,7 +819,10 @@ export class TasksService {
     const filter: FilterQuery<TaskDocument> = {};
     if (q.projectId) {
       const resolvedProjectId = await this.projectsService.resolveProjectId(q.projectId);
+      assertProjectAccess(actor, resolvedProjectId);
       filter.projectId = { $eq: String(resolvedProjectId) };
+    } else if (isProjectRestricted(actor)) {
+      filter.projectId = { $in: actor.allowedProjectIds };
     }
     const archivedFilter = q.archived ?? 'active';
     if (archivedFilter === 'active') {
@@ -624,29 +842,35 @@ export class TasksService {
         { description: { $regex: escaped, $options: 'i' } },
       ];
     }
-
-    const query = this.taskModel.find(filter).sort({ priority: -1, createdAt: 1 });
-    if (q.offset !== undefined && q.offset > 0) {
-      query.skip(q.offset);
-    }
-    if (q.limit !== undefined) {
-      query.limit(q.limit);
-    }
+    const limit = q.limit ?? DEFAULT_TASK_LIST_LIMIT;
+    const offset = q.offset ?? 0;
+    const query = this.taskModel
+      .find(filter)
+      .sort({ priority: -1, createdAt: 1, _id: 1 })
+      .skip(offset)
+      .limit(limit);
     if (q.summaryOnly) {
       query.select(
         'projectId parentTaskId title status priority tags requiredCapabilities preferredCapabilities routingMode blockedBy requireReview assigneeId budgetUsd usageTotals unroutableNotifiedAt revisionCount archivedAt updatedAt',
       );
-      const docs = await query.exec();
-      return docs.map(toTaskSummaryDto);
     }
-
-    const docs = await query.exec();
-    return docs.map(toTaskDto);
+    const [docs, total] = await Promise.all([
+      query.exec(),
+      this.taskModel.countDocuments(filter).exec(),
+    ]);
+    return {
+      items: q.summaryOnly ? docs.map(toTaskSummaryDto) : docs.map(toTaskDto),
+      total,
+      hasMore: offset + docs.length < total,
+      limit,
+      offset,
+    };
   }
 
   async getTask(
     taskId: string,
     rawQuery?: GetTaskQuery | Record<string, unknown>,
+    actor?: TaskActor,
   ): Promise<TaskDetail> {
     const rawObj = (rawQuery ?? {}) as Record<string, unknown>;
     const normalizedQuery = {
@@ -656,49 +880,96 @@ export class TasksService {
             includeSubtaskDescriptions: normalizeBooleanQuery(rawObj.includeSubtaskDescriptions),
           }
         : {}),
+      ...(rawObj.activityLimit !== undefined
+        ? { activityLimit: normalizeNumberQuery(rawObj.activityLimit) }
+        : {}),
+      ...(rawObj.subtaskLimit !== undefined
+        ? { subtaskLimit: normalizeNumberQuery(rawObj.subtaskLimit) }
+        : {}),
     };
     const parsedQuery = GetTaskQuerySchema.safeParse(normalizedQuery);
     if (!parsedQuery.success) {
       throw new BadRequestException(z.flattenError(parsedQuery.error));
     }
     const includeSubtaskDescriptions = Boolean(parsedQuery.data.includeSubtaskDescriptions);
+    const activityLimit = parsedQuery.data.activityLimit ?? 200;
+    const subtaskLimit = parsedQuery.data.subtaskLimit ?? 200;
     const subtaskFields = includeSubtaskDescriptions
       ? 'title status priority assigneeId blockedBy archivedAt description'
       : 'title status priority assigneeId blockedBy archivedAt';
 
     const doc = await this.findTaskOrThrow(taskId);
+    assertProjectAccess(actor, doc.projectId);
+    await this.assertTaskReadAccess(doc, actor, { allowReady: true });
     const parentId = doc._id.toString();
-    const blockerObjectIds = doc.blockedBy
+    const blockerObjectIds = [...new Set(doc.blockedBy)]
       .map((id) => toValidObjectId(id))
       .filter((id): id is Types.ObjectId => id !== null);
-    const [subtaskDocs, activityDocs, blockerDocs] = await Promise.all([
-      this.taskModel
-        .find({ projectId: { $eq: doc.projectId }, parentTaskId: { $eq: parentId } })
-        .select(subtaskFields)
-        .sort({ createdAt: 1 })
-        .exec(),
-      this.activityModel
-        .find({ taskId: { $eq: parentId } })
-        .sort({ createdAt: 1 })
-        .exec(),
-      blockerObjectIds.length > 0
-        ? this.taskModel
-            .find({ _id: { $in: blockerObjectIds } })
-            .select('title status')
-            .exec()
-        : Promise.resolve([]),
-    ]);
+    const subtaskFilter = { projectId: { $eq: doc.projectId }, parentTaskId: { $eq: parentId } };
+    const [subtaskDocs, activityDocsDesc, blockerDocs, subtasksTotal, activitiesTotal, statusAgg] =
+      await Promise.all([
+        this.taskModel
+          .find(subtaskFilter)
+          .select(subtaskFields)
+          .sort({ createdAt: 1, _id: 1 })
+          .limit(subtaskLimit)
+          .exec(),
+        // Most recent activities, presented chronologically (M7 bound).
+        this.activityModel
+          .find({ taskId: { $eq: parentId } })
+          .sort({ createdAt: -1, _id: -1 })
+          .limit(activityLimit)
+          .exec(),
+        blockerObjectIds.length > 0
+          ? this.taskModel
+              .find({ _id: { $in: blockerObjectIds } })
+              .select('title status projectId')
+              .exec()
+          : Promise.resolve([]),
+        this.taskModel.countDocuments(subtaskFilter).exec(),
+        this.activityModel.countDocuments({ taskId: { $eq: parentId } }).exec(),
+        this.taskModel
+          .aggregate<{ _id: TaskStatus; count: number }>([
+            { $match: { projectId: doc.projectId, parentTaskId: parentId } },
+            { $group: { _id: '$status', count: { $sum: 1 } } },
+          ])
+          .exec(),
+      ]);
     const subtasks = subtaskDocs.map((s) => toSubtaskSummaryDto(s, includeSubtaskDescriptions));
+    const subtaskRollup = computeSubtaskRollup([]);
+    for (const row of statusAgg) {
+      subtaskRollup.total += row.count;
+      if (row._id === 'completed') subtaskRollup.completed += row.count;
+      else if (row._id === 'in_progress') subtaskRollup.inProgress += row.count;
+      else if (row._id === 'ready') subtaskRollup.ready += row.count;
+      else if (row._id === 'pending') subtaskRollup.pending += row.count;
+      else if (row._id === 'awaiting_review') subtaskRollup.awaitingReview += row.count;
+      else if (row._id === 'failed') subtaskRollup.failed += row.count;
+      else if (row._id === 'cancelled') subtaskRollup.cancelled += row.count;
+    }
+    const handoffs = await this.getTaskHandoffsForDoc(doc);
     return {
       ...toTaskDto(doc),
-      blockedByStatuses: blockerDocs.map((b) => ({
-        id: b._id.toString(),
-        title: b.title,
-        status: b.status,
-      })),
+      blockedByStatuses: blockerDocs
+        .filter((b) => canAccessProject(actor, b.projectId))
+        .map((b) => ({
+          id: b._id.toString(),
+          title: b.title,
+          status: b.status,
+        })),
       subtasks,
-      subtaskRollup: computeSubtaskRollup(subtasks.map((s) => s.status)),
-      activities: activityDocs.map(toActivityDto),
+      subtaskRollup,
+      activities: [...activityDocsDesc].reverse().map(toActivityDto),
+      incomingHandoffs: handoffs.incoming,
+      outgoingHandoffs: handoffs.outgoing,
+      activitiesTotal,
+      activitiesHasMore: activitiesTotal > activityDocsDesc.length,
+      subtasksTotal,
+      subtasksHasMore: subtasksTotal > subtaskDocs.length,
+      incomingHandoffsTotal: handoffs.incomingTotal,
+      incomingHandoffsHasMore: handoffs.incomingHasMore,
+      outgoingHandoffsTotal: handoffs.outgoingTotal,
+      outgoingHandoffsHasMore: handoffs.outgoingHasMore,
     };
   }
 
@@ -779,85 +1050,136 @@ export class TasksService {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.findTaskOrThrow(taskId);
+    assertProjectAccess(actor, doc.projectId);
     this.assertTaskMutable(doc, 'update');
     if (isTerminalTaskStatus(doc.status)) {
       throw new BadRequestException(`Cannot edit task in terminal status "${doc.status}"`);
     }
+    const data = parsed.data;
+    const resolvedActor = await this.resolveAttribution(data.actorId, actor);
+    // M1: an Artisan may PATCH only Tasks it created or is assigned to;
+    // any other worker's Task is Foreman-only territory.
+    let role = { isCreator: false, isAssignee: false };
+    if (actor.actorType === 'artisan') {
+      const creator = await this.creatorOf(doc);
+      role = {
+        isCreator: await this.isSameArtisan(creator, actor.actorId),
+        isAssignee: await this.isSameArtisan(doc.assigneeId, actor.actorId),
+      };
+      if (!role.isCreator && !role.isAssignee) {
+        throw new ForbiddenException({
+          code: 'TASK_PATCH_FORBIDDEN',
+          message: `Artisan "${actor.actorId}" may only edit Tasks it created or is assigned to`,
+        });
+      }
+    }
+    await this.assertTaskEditAllowed(
+      doc,
+      data as UpdateTaskInput & Record<string, unknown>,
+      actor,
+      role,
+    );
+
     const prevStatus = doc.status;
     const prevBlockedBy = [...doc.blockedBy];
-    const data = parsed.data;
-    await this.assertTaskEditAllowed(doc, data as UpdateTaskInput & Record<string, unknown>, actor);
-    if (data.title !== undefined) doc.title = data.title;
-    if (data.description !== undefined) doc.description = data.description;
-    if (data.priority !== undefined) doc.priority = data.priority;
-    if (data.tags !== undefined) doc.tags = data.tags;
+    // M9: build a $set of named fields only; nothing else on the
+    // snapshot is written back over a concurrent claim/transition.
+    const setFields: Record<string, unknown> = {};
+    if (data.title !== undefined) setFields.title = data.title;
+    if (data.description !== undefined) setFields.description = data.description;
+    if (data.priority !== undefined) setFields.priority = data.priority;
+    if (data.tags !== undefined) setFields.tags = [...new Set(data.tags)];
     if (data.requiredCapabilities !== undefined)
-      doc.requiredCapabilities = data.requiredCapabilities;
+      setFields.requiredCapabilities = data.requiredCapabilities;
     if (data.preferredCapabilities !== undefined)
-      doc.preferredCapabilities = data.preferredCapabilities;
-    if (data.routingMode !== undefined) doc.routingMode = data.routingMode;
-    if (data.budgetUsd !== undefined) doc.budgetUsd = data.budgetUsd;
+      setFields.preferredCapabilities = data.preferredCapabilities;
+    if (data.routingMode !== undefined) setFields.routingMode = data.routingMode;
+    if (data.budgetUsd !== undefined) setFields.budgetUsd = data.budgetUsd;
     if (
       data.requiredCapabilities !== undefined ||
       data.preferredCapabilities !== undefined ||
       data.routingMode !== undefined
     ) {
-      doc.unroutableNotifiedAt = null;
+      setFields.unroutableNotifiedAt = null;
     }
+    let nextBlockedBy = prevBlockedBy;
     if (data.blockedBy !== undefined) {
-      await this.assertNoDependencyCycle(doc._id.toString(), data.blockedBy);
-      doc.blockedBy = data.blockedBy;
+      nextBlockedBy = await this.validateBlockedBy(
+        data.blockedBy,
+        doc.projectId,
+        doc._id.toString(),
+      );
+      await this.assertNoDependencyCycle(doc._id.toString(), nextBlockedBy);
+      setFields.blockedBy = nextBlockedBy;
     }
     if (data.parentTaskId !== undefined) {
       await this.validateParentTask(data.parentTaskId, doc.projectId, doc._id.toString());
-      doc.parentTaskId = data.parentTaskId;
+      setFields.parentTaskId = data.parentTaskId;
     }
-    if (data.scheduledAt !== undefined) {
-      doc.scheduledAt = data.scheduledAt ? new Date(data.scheduledAt) : null;
-    }
-    if (data.requireReview !== undefined) doc.requireReview = data.requireReview;
+    const nextScheduledAt =
+      data.scheduledAt !== undefined
+        ? data.scheduledAt
+          ? new Date(data.scheduledAt)
+          : null
+        : doc.scheduledAt;
+    if (data.scheduledAt !== undefined) setFields.scheduledAt = nextScheduledAt;
+    if (data.requireReview !== undefined) setFields.requireReview = data.requireReview;
     if (data.leaseDurationSeconds !== undefined)
-      doc.leaseDurationSeconds = data.leaseDurationSeconds;
-    if (data.maxRetries !== undefined) doc.maxRetries = data.maxRetries;
+      setFields.leaseDurationSeconds = data.leaseDurationSeconds;
+    if (data.maxRetries !== undefined) setFields.maxRetries = data.maxRetries;
     if (data.reviewChecklist !== undefined) {
-      doc.reviewChecklist = normalizeChecklist(
+      setFields.reviewChecklist = normalizeChecklist(
         data.reviewChecklist,
         doc.reviewChecklist ?? [],
-        actor.actorId,
+        resolvedActor.actorId,
       );
-      doc.markModified('reviewChecklist');
     }
 
-    if (doc.status === 'pending' || doc.status === 'ready') {
+    let nextStatus = prevStatus;
+    if (prevStatus === 'pending' || prevStatus === 'ready') {
       const isFuture =
-        doc.scheduledAt !== null && doc.scheduledAt.getTime() > this.clock.now().getTime();
-      const depsOk = await this.schedulerService.areDependenciesSatisfied(doc.blockedBy);
-      doc.status = isFuture || !depsOk ? 'pending' : 'ready';
+        nextScheduledAt !== null && nextScheduledAt.getTime() > this.clock.now().getTime();
+      const depsOk = await this.schedulerService.areDependenciesSatisfied(nextBlockedBy);
+      nextStatus = isFuture || !depsOk ? 'pending' : 'ready';
+      setFields.status = nextStatus;
     }
 
-    // Invalidate stale transition snapshots (M1 ABA guard).
-    doc.stateVersion = (doc.stateVersion ?? 0) + 1;
-    await doc.save();
+    if (Object.keys(setFields).length === 0) return toTaskDto(doc);
+    const stateVersion = doc.stateVersion ?? 0;
+    const updated = await this.taskModel.findOneAndUpdate(
+      {
+        _id: doc._id,
+        status: prevStatus,
+        archivedAt: null,
+        stateVersion: stateVersion === 0 ? { $in: [0, null] } : stateVersion,
+      },
+      { $set: setFields, $inc: { stateVersion: 1 } },
+      { returnDocument: 'after' },
+    );
+    if (!updated) {
+      throw new ConflictException(
+        `Task "${taskId}" changed concurrently; update not applied, retry`,
+      );
+    }
 
-    if (prevStatus !== doc.status) {
-      const resolvedActor = resolveTaskActor(data.actorId, actor);
+    if (prevStatus !== updated.status) {
       const blockedByChanged =
         data.blockedBy !== undefined &&
-        JSON.stringify(prevBlockedBy) !== JSON.stringify(doc.blockedBy);
+        JSON.stringify(prevBlockedBy) !== JSON.stringify(nextBlockedBy);
       await this.activityModel.create({
         taskId: doc._id.toString(),
         actorType: resolvedActor.actorType,
         actorId: resolvedActor.actorId,
         kind: 'state_change',
         message: blockedByChanged
-          ? `Task status transitioned ${prevStatus} → ${doc.status} after dependency update`
-          : `Task status transitioned ${prevStatus} → ${doc.status} after task update`,
+          ? `Task status transitioned ${prevStatus} → ${updated.status} after dependency update`
+          : `Task status transitioned ${prevStatus} → ${updated.status} after task update`,
         fromStatus: prevStatus,
-        toStatus: doc.status,
+        toStatus: updated.status,
       });
     }
 
-    const dto = toTaskDto(doc);
+    const dto = toTaskDto(updated);
     this.eventEmitter.emit('workshop.event', {
       type: 'task.updated',
       projectId: dto.projectId,
@@ -948,6 +1270,44 @@ export class TasksService {
       Math.min(ageMinutes * 0.5, 30) -
       missing * 200
     );
+  }
+
+  /**
+   * The claimant's stored Project allowlist AND scopes bind claim /
+   * claim-next / assign no matter who asks (M3): work must never land
+   * on an Artisan that cannot submit it (no tasks:claim/tasks:write),
+   * which would wedge the Task behind heartbeat lease renewal. The
+   * artisan document is re-read fresh in resolveClaimant, so this also
+   * rechecks the guard's scope snapshot at claim time (M9).
+   */
+  private assertClaimantEligible(
+    artisanDoc: Awaited<ReturnType<ArtisansService['findByIdOrHandle']>>,
+    projectId?: string,
+  ): void {
+    const allowed = artisanDoc?.allowedProjectIds;
+    if (
+      projectId !== undefined &&
+      allowed !== null &&
+      allowed !== undefined &&
+      !allowed.includes(projectId)
+    ) {
+      throw new ForbiddenException({
+        code: 'PROJECT_ACCESS_DENIED',
+        message: `Artisan "${artisanDoc?.handle}" is not allowed to access project "${projectId}"`,
+        projectId,
+      });
+    }
+    const granted = resolveArtisanScopes(artisanDoc?.scopes);
+    const required: ArtisanScope[] = ['tasks:claim', 'tasks:write'];
+    const missing = required.filter((scope) => !granted.includes(scope));
+    if (missing.length) {
+      throw new ForbiddenException({
+        code: 'INSUFFICIENT_SCOPE',
+        message: `Artisan "${artisanDoc?.handle}" lacks required scopes to claim work: ${missing.join(', ')}`,
+        requiredScopes: required,
+        missingScopes: missing,
+      });
+    }
   }
 
   /**
@@ -1076,11 +1436,13 @@ export class TasksService {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.findTaskOrThrow(taskId);
+    assertProjectAccess(toTaskActor(fallbackActor), doc.projectId);
     this.assertTaskMutable(doc, 'claim');
     const { assigneeId: resolvedAssignee, artisanDoc } = await this.resolveClaimant(
       parsed.data.artisanId,
       fallbackActor,
     );
+    this.assertClaimantEligible(artisanDoc, doc.projectId);
     this.assertWithinBudget(doc);
     const offered = artisanDoc?.capabilities ?? [];
     if ((doc.routingMode ?? 'strict') === 'strict') {
@@ -1147,6 +1509,7 @@ export class TasksService {
       }
       capabilities = parsed.data.capabilitiesOverride;
     }
+    this.assertClaimantEligible(artisanDoc);
     const maxConcurrentTasks = artisanDoc?.maxConcurrentTasks ?? 1;
     const activeIds = artisanDoc ? await this.artisansService.pruneStaleSlots(artisanDoc) : [];
     const activeCount = activeIds.length;
@@ -1163,16 +1526,62 @@ export class TasksService {
       status: { $eq: 'ready' },
       archivedAt: { $eq: null },
     };
+    // Intersect the requested Project with the claimant's allowlist: a
+    // restricted Artisan naming a foreign Project gets 403, and without
+    // a Project filter only allowlisted Projects are scanned.
+    const claimantAllowed = artisanDoc?.allowedProjectIds;
     if (parsed.data.projectId) {
       const resolvedProjectId = await this.projectsService.resolveProjectId(parsed.data.projectId);
+      assertProjectAccess(toTaskActor(fallbackActor), resolvedProjectId);
+      this.assertClaimantEligible(artisanDoc, resolvedProjectId);
       filter.projectId = { $eq: String(resolvedProjectId) };
+    } else if (claimantAllowed !== null && claimantAllowed !== undefined) {
+      filter.projectId = { $in: claimantAllowed };
     }
 
-    // L1: scan beyond the old 50-candidate window so a matchable Task
-    // behind many unmatchable ones is not starved.
+    // M7 starvation mitigation: push matchability into the query so
+    // any number of higher-priority unmatchable strict Tasks cannot
+    // crowd a matchable one out of a fixed scan window. A strict Task
+    // matches when no required capability is unmatched by the offered
+    // set (exact names, `prefix:*` wildcards, or `*`).
+    if (!capabilities.includes('*')) {
+      const exact = capabilities.filter((c) => !c.endsWith(':*'));
+      const wildcardPrefixes = capabilities
+        .filter((c) => c.endsWith(':*'))
+        .map((c) => c.slice(0, -1));
+      // Capability matching is case-insensitive (matchesCapability).
+      const offered = [
+        ...exact.map((cap) => `${escapeRegExp(cap)}$`),
+        ...wildcardPrefixes.map((prefix) => `${escapeRegExp(prefix)}.*$`),
+      ];
+      // An element is unmatched when it matches none of the offered
+      // exact/wildcard patterns (negative lookahead, case-insensitive).
+      const unmatched =
+        offered.length === 0
+          ? { $exists: true }
+          : { $regex: new RegExp(`^(?!(?:${offered.join('|')})).`, 'i') };
+      filter.$or = [
+        { routingMode: { $eq: 'prefer_match' } },
+        { requiredCapabilities: { $not: { $elemMatch: unmatched } } },
+      ];
+    }
+    // Over-budget Tasks are also excluded in-query so they cannot
+    // crowd the candidate window either.
+    filter.$and = [
+      {
+        $or: [
+          { budgetUsd: { $eq: null } },
+          {
+            $expr: {
+              $lt: [{ $ifNull: ['$usageTotals.totalCostUsd', 0] }, '$budgetUsd'],
+            },
+          },
+        ],
+      },
+    ];
     const candidates = await this.taskModel
       .find(filter)
-      .sort({ priority: -1, createdAt: 1 })
+      .sort({ priority: -1, createdAt: 1, _id: 1 })
       .limit(500)
       .exec();
     const now = this.clock.now();
@@ -1227,10 +1636,14 @@ export class TasksService {
     this.assertTaskMutable(doc, 'assign');
     // Foreman assignment bypasses capability routing but not registration,
     // budget, or concurrency caps (H4).
-    const { assigneeId: resolvedAssignee } = await this.resolveClaimant(parsed.data.assigneeId, {
-      actorType: 'foreman',
-      actorId: 'foreman',
-    });
+    const { assigneeId: resolvedAssignee, artisanDoc } = await this.resolveClaimant(
+      parsed.data.assigneeId,
+      {
+        actorType: 'foreman',
+        actorId: 'foreman',
+      },
+    );
+    this.assertClaimantEligible(artisanDoc, doc.projectId);
     this.assertWithinBudget(doc);
     const slot = await this.artisansService.tryReserveTaskSlot(resolvedAssignee, taskId);
     if (!slot.reserved && !slot.alreadyReserved) {
@@ -1265,7 +1678,14 @@ export class TasksService {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.findTaskOrThrow(taskId);
+    assertProjectAccess(toTaskActor(fallbackActor), doc.projectId);
     this.assertTaskMutable(doc, 'post status to');
+    if (isTerminalTaskStatus(doc.status)) {
+      throw new ConflictException({
+        code: 'TASK_TERMINAL',
+        message: `Cannot post status or record usage on a Task in terminal status "${doc.status}"`,
+      });
+    }
 
     // H2: actorType is derived server-side; a body actorType claiming
     // foreman/system from an Artisan actor is a spoof attempt. Usage
@@ -1428,6 +1848,7 @@ export class TasksService {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.findTaskOrThrow(taskId);
+    assertProjectAccess(toTaskActor(fallbackActor), doc.projectId);
     this.assertTaskMutable(doc, 'release');
     if (doc.status !== 'in_progress') {
       throw new BadRequestException(
@@ -1543,8 +1964,10 @@ export class TasksService {
     return normalizeDeliverables(merged);
   }
 
-  async getReviewFeedback(taskId: string): Promise<ReviewFeedbackSummary> {
+  async getReviewFeedback(taskId: string, actor?: TaskActor): Promise<ReviewFeedbackSummary> {
     const doc = await this.findTaskOrThrow(taskId);
+    assertProjectAccess(actor, doc.projectId);
+    await this.assertTaskReadAccess(doc, actor, { allowReady: false });
     const rounds = doc.reviewRounds ?? [];
     return {
       taskId: doc._id.toString(),
@@ -1561,37 +1984,91 @@ export class TasksService {
     projectIdOrSlug: string,
     limit = 100,
     offset = 0,
+    actor?: TaskActor,
   ): Promise<PendingReviewItem[]> {
+    return (await this.listPendingReviewsPage(projectIdOrSlug, limit, offset, actor)).items;
+  }
+
+  /**
+   * Review Queue ordered by waitingSince (latest pending round's
+   * submittedAt, else updatedAt) BEFORE pagination (M7), with
+   * total/hasMore for the controller headers. Ordering is computed in
+   * the aggregation so pages cannot repeat/vanish items.
+   */
+  async listPendingReviewsPage(
+    projectIdOrSlug: string,
+    limit = 100,
+    offset = 0,
+    actor?: TaskActor,
+  ): Promise<{ items: PendingReviewItem[]; total: number; hasMore: boolean }> {
     const projectId = await this.projectsService.resolveProjectId(projectIdOrSlug);
-    // Bounded page (default 100, max 500): the queue endpoint must not
-    // return an unbounded payload as awaiting_review grows.
+    assertProjectAccess(actor, projectId);
     const pageLimit = Math.min(Math.max(Math.trunc(limit) || 100, 1), 500);
-    const pageOffset = Math.max(Math.trunc(offset) || 0, 0);
-    const docs = await this.taskModel
-      .find({
-        projectId: { $eq: String(projectId) },
-        status: { $eq: 'awaiting_review' as TaskStatus },
-        archivedAt: { $eq: null },
-      })
-      .sort({ updatedAt: 1 })
-      .skip(pageOffset)
-      .limit(pageLimit)
-      .exec();
-    const items = docs.map((doc) => {
+    const pageOffset = Math.min(Math.max(Math.trunc(offset) || 0, 0), 10000);
+    const match = {
+      projectId: String(projectId),
+      status: 'awaiting_review',
+      archivedAt: null,
+    };
+    const [rows, total] = await Promise.all([
+      this.taskModel
+        .aggregate<TaskDocument & { waitingSinceSort: string }>([
+          { $match: match },
+          {
+            $addFields: {
+              waitingSinceSort: {
+                $let: {
+                  vars: {
+                    pending: {
+                      $filter: {
+                        input: { $ifNull: ['$reviewRounds', []] },
+                        as: 'round',
+                        cond: { $eq: ['$$round.status', 'pending'] },
+                      },
+                    },
+                  },
+                  in: {
+                    $cond: [
+                      { $gt: [{ $size: '$$pending' }, 0] },
+                      { $arrayElemAt: ['$$pending.submittedAt', -1] },
+                      {
+                        $dateToString: {
+                          format: '%Y-%m-%dT%H:%M:%S.%LZ',
+                          date: '$updatedAt',
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+          { $sort: { waitingSinceSort: 1, _id: 1 } },
+          { $skip: pageOffset },
+          { $limit: pageLimit },
+        ])
+        .exec(),
+      this.taskModel.countDocuments(match).exec(),
+    ]);
+    const items = rows.map((doc) => {
       const rounds = doc.reviewRounds ?? [];
       const latestRound =
         [...rounds].reverse().find((r) => r.status === 'pending') ??
         (rounds.length ? rounds[rounds.length - 1] : null);
       return {
-        task: toTaskSummaryDto(doc),
+        // Aggregation rows are plain objects; the summary mapper only
+        // reads fields (updatedAt may be a Date from Mongo).
+        task: toTaskSummaryDto({
+          ...doc,
+          updatedAt: new Date(doc.updatedAt),
+        } as unknown as TaskDocument),
         latestRound,
-        waitingSince: latestRound?.submittedAt ?? doc.updatedAt.toISOString(),
+        waitingSince: latestRound?.submittedAt ?? new Date(doc.updatedAt).toISOString(),
         deliverableCount:
           latestRound?.deliverables?.length ?? doc.result?.deliverables?.length ?? 0,
       };
     });
-    items.sort((a, b) => a.waitingSince.localeCompare(b.waitingSince));
-    return items;
+    return { items, total, hasMore: pageOffset + items.length < total };
   }
 
   /**
@@ -1604,7 +2081,11 @@ export class TasksService {
    * query/payload — older Tasks (and their events) fall outside the
    * Timeline window. `limit` bounds events (earliest first).
    */
-  async getProjectTimeline(projectId: string, rawQuery: unknown): Promise<ProjectTimelineResponse> {
+  async getProjectTimeline(
+    projectId: string,
+    rawQuery: unknown,
+    actor?: TaskActor,
+  ): Promise<ProjectTimelineResponse> {
     const parsed = ListProjectTimelineQuerySchema.safeParse(rawQuery ?? {});
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
@@ -1615,11 +2096,15 @@ export class TasksService {
       throw new BadRequestException('Timeline "from" must not be after "to"');
     }
     const resolvedProjectId = await this.projectsService.resolveProjectId(projectId);
-    const taskDocs = await this.taskModel
-      .find({ projectId: { $eq: String(resolvedProjectId) } })
-      .sort({ updatedAt: -1, _id: -1 })
-      .limit(2000)
-      .exec();
+    assertProjectAccess(actor, resolvedProjectId);
+    const [taskDocs, tasksTotal] = await Promise.all([
+      this.taskModel
+        .find({ projectId: { $eq: String(resolvedProjectId) } })
+        .sort({ updatedAt: -1, _id: -1 })
+        .limit(2000)
+        .exec(),
+      this.taskModel.countDocuments({ projectId: { $eq: String(resolvedProjectId) } }).exec(),
+    ]);
 
     const titleById = new Map(taskDocs.map((t) => [t._id.toString(), t.title]));
     const taskIds = Array.from(titleById.keys());
@@ -1632,14 +2117,22 @@ export class TasksService {
       activityFilter.createdAt = createdAt;
     }
 
-    const activityDocs =
+    // window=recent: newest `limit` events, still chronological, so a
+    // long-lived Project's Replay can start from the recent past
+    // instead of silently truncating at the earliest events (M7).
+    const recent = parsed.data.window === 'recent';
+    const [activityDocsRaw, eventsTotal] =
       taskIds.length === 0
-        ? []
-        : await this.activityModel
-            .find(activityFilter)
-            .sort({ createdAt: 1, _id: 1 })
-            .limit(parsed.data.limit)
-            .exec();
+        ? [[], 0]
+        : await Promise.all([
+            this.activityModel
+              .find(activityFilter)
+              .sort(recent ? { createdAt: -1, _id: -1 } : { createdAt: 1, _id: 1 })
+              .limit(parsed.data.limit)
+              .exec(),
+            this.activityModel.countDocuments(activityFilter).exec(),
+          ]);
+    const activityDocs = recent ? [...activityDocsRaw].reverse() : activityDocsRaw;
 
     const events: TimelineEvent[] = activityDocs.map((a) => ({
       id: a._id.toString(),
@@ -1654,7 +2147,20 @@ export class TasksService {
       timestamp: a.createdAt.toISOString(),
     }));
 
-    const artisans = await this.artisansService.listArtisans();
+    // M6: slim roster for non-Foreman actors; a Project-restricted
+    // Artisan only gets Artisans who appear in this Project's events
+    // or Task assignments (plus itself), not the whole workshop roster.
+    let artisans = await this.artisansService.listArtisans(actor);
+    if (isProjectRestricted(actor)) {
+      const relevant = new Set<string>([actor.actorId.toLowerCase()]);
+      for (const event of events) relevant.add(event.actorId.toLowerCase());
+      for (const task of taskDocs) {
+        if (task.assigneeId) relevant.add(task.assigneeId.toLowerCase());
+      }
+      artisans = artisans.filter(
+        (a) => relevant.has(a.handle.toLowerCase()) || relevant.has(a.id.toLowerCase()),
+      );
+    }
 
     return {
       projectId: String(resolvedProjectId),
@@ -1663,6 +2169,10 @@ export class TasksService {
       events,
       tasks: taskDocs.map(toTaskSummaryDto),
       artisans,
+      eventsTotal,
+      eventsTruncated: eventsTotal > events.length,
+      tasksTotal,
+      tasksTruncated: tasksTotal > taskDocs.length,
     };
   }
 
@@ -1680,6 +2190,7 @@ export class TasksService {
   async getArtisanActivities(
     idOrHandle: string,
     rawQuery: unknown,
+    actor?: TaskActor,
   ): Promise<ArtisanActivityFeedResponse> {
     const parsed = ListArtisanActivitiesQuerySchema.safeParse(rawQuery ?? {});
     if (!parsed.success) {
@@ -1689,7 +2200,7 @@ export class TasksService {
     if (!artisanDoc) {
       throw new NotFoundException(`Artisan "${idOrHandle}" not found`);
     }
-    const artisan = toArtisanDto(artisanDoc, this.clock.now());
+    const artisan = projectArtisanDtoForActor(toArtisanDto(artisanDoc, this.clock.now()), actor);
     const activeIds = artisan.activeTaskIds?.length
       ? artisan.activeTaskIds
       : artisan.currentTaskId
@@ -1707,28 +2218,389 @@ export class TasksService {
       }
     }
 
-    const [activeTaskDocs, activityDocs] = await Promise.all([
+    // M7: project filtering happens inside the query, before the
+    // limit — a restricted actor gets a full page of accessible
+    // activity instead of a short page after in-memory filtering.
+    const activityMatch: Record<string, unknown> = {
+      actorType: 'artisan',
+      actorId: { $in: actorIds },
+    };
+    const restricted = isProjectRestricted(actor);
+    const activityPipeline: PipelineStage[] = [{ $match: activityMatch }];
+    if (restricted) {
+      activityPipeline.push(
+        {
+          $lookup: {
+            from: 'tasks',
+            let: { taskIdStr: '$taskId' },
+            pipeline: [
+              {
+                $match: {
+                  $expr: {
+                    $and: [
+                      { $eq: [{ $toString: '$_id' }, '$$taskIdStr'] },
+                      { $in: ['$projectId', actor.allowedProjectIds] },
+                    ],
+                  },
+                },
+              },
+              { $project: { _id: 1 } },
+            ],
+            as: 'accessibleTask',
+          },
+        },
+        { $match: { accessibleTask: { $ne: [] } } },
+        { $project: { accessibleTask: 0 } },
+      );
+    }
+    const [activeTaskDocs, activityRows, countRows] = await Promise.all([
       activeObjectIds.length > 0
         ? this.taskModel.find({ _id: { $in: activeObjectIds } }).exec()
         : Promise.resolve([]),
       this.activityModel
-        .find({ actorType: { $eq: 'artisan' }, actorId: { $in: actorIds } })
-        .sort({ createdAt: -1, _id: -1 })
-        .limit(parsed.data.limit)
+        .aggregate<TaskActivityDocument>([
+          ...activityPipeline,
+          { $sort: { createdAt: -1, _id: -1 } },
+          { $limit: parsed.data.limit },
+        ])
+        .exec(),
+      this.activityModel
+        .aggregate<{ total: number }>([...activityPipeline, { $count: 'total' }])
         .exec(),
     ]);
 
     const activeById = new Map(activeTaskDocs.map((d) => [d._id.toString(), d]));
     const activeTasks = [...new Set(activeIds)].flatMap((id) => {
       const doc = activeById.get(id);
-      return doc ? [toTaskSummaryDto(doc)] : [];
+      return doc && canAccessProject(actor, doc.projectId) ? [toTaskSummaryDto(doc)] : [];
     });
-
+    const activitiesTotal = countRows[0]?.total ?? 0;
     return {
       artisan,
       activeTasks,
-      activities: activityDocs.map(toActivityDto),
+      activities: activityRows.map((row) =>
+        toActivityDto({
+          ...row,
+          createdAt: new Date(row.createdAt),
+        } as unknown as TaskActivityDocument),
+      ),
+      activitiesTotal,
+      activitiesHasMore: activitiesTotal > activityRows.length,
     };
+  }
+
+  /**
+   * Validate explicit Handoff targets: they must exist, belong to the
+   * same Project as the source Task, and not be the source itself.
+   * Returns the deduplicated id list.
+   */
+  private async validateHandoffTargets(doc: TaskDocument, toTaskIds: string[]): Promise<string[]> {
+    const deduped = [...new Set(toTaskIds)];
+    if (deduped.includes(doc._id.toString())) {
+      throw new BadRequestException({
+        code: 'HANDOFF_TARGET_SELF',
+        message: 'A Task cannot hand off to itself',
+      });
+    }
+    if (deduped.length === 0) return deduped;
+    const objectIds = deduped.map((id) => toValidObjectId(id));
+    if (objectIds.some((id) => id === null)) {
+      throw new BadRequestException({
+        code: 'HANDOFF_TARGET_NOT_FOUND',
+        message: 'One or more handoff target Tasks do not exist',
+        toTaskIds: deduped,
+      });
+    }
+    const targets = await this.taskModel
+      .find({ _id: { $in: objectIds as Types.ObjectId[] } })
+      .select('projectId')
+      .exec();
+    if (targets.length !== deduped.length) {
+      throw new BadRequestException({
+        code: 'HANDOFF_TARGET_NOT_FOUND',
+        message: 'One or more handoff target Tasks do not exist',
+        toTaskIds: deduped,
+      });
+    }
+    const crossProject = targets.filter((t) => t.projectId !== doc.projectId);
+    if (crossProject.length > 0) {
+      throw new BadRequestException({
+        code: 'HANDOFF_TARGET_PROJECT_MISMATCH',
+        message: 'Handoff target Tasks must belong to the same project as the source Task',
+        toTaskIds: crossProject.map((t) => t._id.toString()),
+      });
+    }
+    return deduped;
+  }
+
+  /**
+   * Server-derived Handoff author. An Artisan may only author as itself
+   * and only on a Task assigned to it; a Foreman override is attributed
+   * to the assignee. Body `actorId` is only an open-mode consistency
+   * claim — it never overrides a proven identity, and an authenticated
+   * Foreman's body actorId is ignored.
+   */
+  private async resolveHandoffAuthor(
+    doc: TaskDocument,
+    bodyActorId: string | undefined,
+    fallback: string | TaskActor,
+  ): Promise<string> {
+    const actor = toTaskActor(fallback);
+    if (actor.actorType === 'viewer') {
+      throw new ForbiddenException({
+        code: 'VIEWER_READ_ONLY',
+        message: 'Viewer credentials allow read-only GET requests only',
+      });
+    }
+    if (actor.actorType === 'artisan') {
+      if (bodyActorId && bodyActorId !== actor.actorId) {
+        const [actorDoc, bodyDoc] = await Promise.all([
+          this.artisansService.findByIdOrHandle(actor.actorId),
+          this.artisansService.findByIdOrHandle(bodyActorId),
+        ]);
+        const same = actorDoc && bodyDoc && actorDoc._id.toString() === bodyDoc._id.toString();
+        if (!same) {
+          throw new ForbiddenException({
+            code: 'ARTISAN_MISMATCH',
+            message: `Artisan "${actor.actorId}" cannot create a handoff as "${bodyActorId}"`,
+          });
+        }
+      }
+      const artisanDoc = await this.artisansService.findByIdOrHandle(actor.actorId);
+      if (!artisanDoc) {
+        throw new ConflictException({
+          code: 'UNREGISTERED_ARTISAN',
+          message: `Artisan "${actor.actorId}" is not registered; register before creating handoffs`,
+        });
+      }
+      if (
+        !doc.assigneeId ||
+        (doc.assigneeId !== artisanDoc.handle && doc.assigneeId !== artisanDoc._id.toString())
+      ) {
+        throw new ForbiddenException({
+          code: 'ARTISAN_MISMATCH',
+          message: `Task is assigned to "${doc.assigneeId ?? 'nobody'}"; Artisan "${artisanDoc.handle}" cannot create a handoff for it`,
+        });
+      }
+      return artisanDoc.handle;
+    }
+    if (doc.assigneeId) return doc.assigneeId;
+    if (bodyActorId && !actor.authenticated) {
+      const artisanDoc = await this.artisansService.findByIdOrHandle(bodyActorId);
+      if (artisanDoc) return artisanDoc.handle;
+      throw new ConflictException({
+        code: 'UNREGISTERED_ARTISAN',
+        message: `Artisan "${bodyActorId}" is not registered; register before creating handoffs`,
+      });
+    }
+    return 'foreman';
+  }
+
+  private async findHandoffByDedupe(
+    taskId: string,
+    dedupeKey: string | null | undefined,
+  ): Promise<TaskHandoff | null> {
+    if (!dedupeKey) return null;
+    const existing = await this.handoffModel
+      .findOne({ fromTaskId: { $eq: taskId }, dedupeKey: { $eq: dedupeKey } })
+      .exec();
+    return existing ? toHandoffDto(existing) : null;
+  }
+
+  /**
+   * Idempotent Handoff persistence (H6/M5): a dedupe key (explicit
+   * client key, or derived from the completion usage key) records
+   * exactly one Handoff per source Task — retries return the recorded
+   * one. Per-Task cap bounds storage/prompt flooding.
+   */
+  private async persistHandoff(
+    doc: TaskDocument,
+    data: {
+      toTaskIds: string[];
+      summary: string;
+      decisions: string[];
+      caveats: string[];
+      nextSteps: string[];
+      artifacts: DeliverableArtifact[];
+    },
+    fromArtisan: string,
+    dedupeKey?: string | null,
+  ): Promise<{ handoff: TaskHandoff; created: boolean }> {
+    const taskId = doc._id.toString();
+    const existing = await this.findHandoffByDedupe(taskId, dedupeKey);
+    if (existing) return { handoff: existing, created: false };
+    const outgoingCount = await this.handoffModel
+      .countDocuments({ fromTaskId: { $eq: taskId } })
+      .exec();
+    if (outgoingCount >= MAX_HANDOFFS_PER_TASK) {
+      throw new ConflictException({
+        code: 'HANDOFF_LIMIT_REACHED',
+        message: `Task already has ${MAX_HANDOFFS_PER_TASK} Handoffs; no more may be recorded`,
+      });
+    }
+    let created;
+    try {
+      created = await this.handoffModel.create({
+        projectId: doc.projectId,
+        fromTaskId: taskId,
+        toTaskIds: data.toTaskIds,
+        fromArtisan,
+        summary: data.summary,
+        decisions: data.decisions,
+        caveats: data.caveats,
+        nextSteps: data.nextSteps,
+        artifacts: data.artifacts,
+        dedupeKey: dedupeKey ?? null,
+      });
+    } catch (err) {
+      // Concurrent duplicate with the same dedupe key won the unique
+      // index; return its record instead of failing the retry.
+      const raced = await this.findHandoffByDedupe(taskId, dedupeKey);
+      if (raced) return { handoff: raced, created: false };
+      throw err;
+    }
+    const dto = toHandoffDto(created);
+    await this.bestEffort('handoff activity log', () =>
+      this.activityModel.create({
+        taskId,
+        actorType: fromArtisan === 'foreman' ? 'foreman' : 'artisan',
+        actorId: fromArtisan,
+        kind: 'handoff_created',
+        message: `Handoff created: ${data.summary}`,
+        fromStatus: doc.status,
+        toStatus: doc.status,
+        metadata: { handoffId: dto.id, toTaskIds: data.toTaskIds },
+      }),
+    );
+    this.eventEmitter.emit('workshop.event', {
+      type: 'task.handoff_created',
+      projectId: doc.projectId,
+      payload: { task: toTaskDto(doc), handoff: dto },
+    });
+    return { handoff: dto, created: true };
+  }
+
+  async createHandoff(
+    taskId: string,
+    raw: unknown,
+    fallbackActor: string | TaskActor,
+  ): Promise<TaskHandoff> {
+    const parsed = CreateTaskHandoffSchema.safeParse(raw ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException(z.flattenError(parsed.error));
+    }
+    const doc = await this.findTaskOrThrow(taskId);
+    assertProjectAccess(toTaskActor(fallbackActor), doc.projectId);
+    this.assertTaskMutable(doc, 'create a handoff on');
+    // M5 status gate: Handoffs are written while doing/finishing work,
+    // not sprayed onto ready/pending/failed/cancelled Tasks.
+    if (!['in_progress', 'awaiting_review', 'completed'].includes(doc.status)) {
+      throw new ConflictException({
+        code: 'HANDOFF_STATUS_INVALID',
+        message: `Handoffs may only be created on in_progress, awaiting_review, or completed Tasks (current: ${doc.status})`,
+      });
+    }
+    const fromArtisan = await this.resolveHandoffAuthor(doc, parsed.data.actorId, fallbackActor);
+    const toTaskIds = await this.validateHandoffTargets(doc, parsed.data.toTaskIds);
+    const artifacts = this.mergeDeliverables(parsed.data.artifacts, undefined);
+    const { handoff } = await this.persistHandoff(
+      doc,
+      {
+        toTaskIds,
+        summary: parsed.data.summary,
+        decisions: parsed.data.decisions,
+        caveats: parsed.data.caveats,
+        nextSteps: parsed.data.nextSteps,
+        artifacts,
+      },
+      fromArtisan,
+      parsed.data.idempotencyKey ? `key:${parsed.data.idempotencyKey}` : null,
+    );
+    return handoff;
+  }
+
+  private async getTaskHandoffsForDoc(doc: TaskDocument): Promise<TaskHandoffsResponse> {
+    const taskId = doc._id.toString();
+    const outgoingFilter = { fromTaskId: { $eq: taskId }, projectId: { $eq: doc.projectId } };
+    const incomingFilter = {
+      projectId: { $eq: doc.projectId },
+      $or: [
+        { toTaskIds: { $eq: taskId } },
+        {
+          fromTaskId: { $in: [...new Set(doc.blockedBy ?? [])] },
+          toTaskIds: { $size: 0 },
+        },
+      ],
+    };
+    const [outgoingDocs, incomingDocs, outgoingTotal, incomingTotal] = await Promise.all([
+      this.handoffModel.find(outgoingFilter).sort({ createdAt: -1, _id: -1 }).limit(100).exec(),
+      // Newest first (M5): the most relevant Handoff is never the one
+      // silently truncated away.
+      this.handoffModel.find(incomingFilter).sort({ createdAt: -1, _id: -1 }).limit(100).exec(),
+      this.handoffModel.countDocuments(outgoingFilter).exec(),
+      this.handoffModel.countDocuments(incomingFilter).exec(),
+    ]);
+    return {
+      incoming: incomingDocs.map(toHandoffDto),
+      outgoing: outgoingDocs.map(toHandoffDto),
+      incomingTotal,
+      incomingHasMore: incomingTotal > incomingDocs.length,
+      outgoingTotal,
+      outgoingHasMore: outgoingTotal > outgoingDocs.length,
+    };
+  }
+
+  async getTaskHandoffs(taskId: string, actor?: TaskActor): Promise<TaskHandoffsResponse> {
+    const doc = await this.findTaskOrThrow(taskId);
+    assertProjectAccess(actor, doc.projectId);
+    await this.assertTaskReadAccess(doc, actor, { allowReady: true });
+    return this.getTaskHandoffsForDoc(doc);
+  }
+
+  /**
+   * H6: persist a prepared inline Handoff, or report distinctly that
+   * it was not persisted. The Task transition has already won, so a
+   * persistence failure must not 500 into a retry that then silently
+   * drops the Handoff — the caller sees handoffPersisted:false and
+   * re-posts standalone (dedupe makes that safe).
+   */
+  private async persistPreparedHandoff(
+    doc: TaskDocument,
+    prepared: {
+      toTaskIds: string[];
+      summary: string;
+      decisions: string[];
+      caveats: string[];
+      nextSteps: string[];
+      artifacts: DeliverableArtifact[];
+    },
+    submitter: string,
+    dedupeKey: string | null,
+  ): Promise<{ handoffPersisted: boolean; handoff: TaskHandoff | null; handoffError?: string }> {
+    try {
+      const { handoff } = await this.persistHandoff(doc, prepared, submitter, dedupeKey);
+      return { handoffPersisted: true, handoff };
+    } catch (err) {
+      this.logger.error(
+        `Handoff persistence failed for task ${doc._id.toString()}: ${String(err)}`,
+      );
+      return {
+        handoffPersisted: false,
+        handoff: null,
+        handoffError:
+          'Handoff was not persisted; re-post it via POST /tasks/:id/handoffs (idempotencyKey dedupes)',
+      };
+    }
+  }
+
+  /** Dedupe key for an inline completion Handoff. */
+  private handoffDedupeKey(
+    handoff: { idempotencyKey?: string } | undefined,
+    usageKey: string | undefined,
+  ): string | null {
+    if (handoff?.idempotencyKey) return `key:${handoff.idempotencyKey}`;
+    if (usageKey) return `complete:${usageKey}`;
+    return null;
   }
 
   async completeTask(
@@ -1741,12 +2613,48 @@ export class TasksService {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.findTaskOrThrow(taskId);
+    assertProjectAccess(toTaskActor(fallbackActor), doc.projectId);
     this.assertTaskMutable(doc, 'complete');
     if (doc.status !== 'in_progress') {
-      // Idempotent retry of a completed submission with the same usage key.
+      // Idempotent retry of a completed submission with the same usage
+      // key. H6: the retry still proves it is the submitter (no DTO
+      // leak to a write-only Artisan who knows the key), still needs
+      // handoffs:write for an inline Handoff, and persists that
+      // Handoff idempotently instead of silently dropping it.
       const key = parsed.data.usage?.idempotencyKey;
-      if (key && hasUsageKey(doc.usageIdempotencyKeys, 'complete', key)) {
-        return { ...toTaskDto(doc), unblockedTasks: [] };
+      if (
+        key &&
+        (doc.status === 'completed' || doc.status === 'awaiting_review') &&
+        hasUsageKey(doc.usageIdempotencyKeys, 'complete', key)
+      ) {
+        const retrySubmitter = await this.resolveSubmitter(doc, parsed.data.actorId, fallbackActor);
+        if (!parsed.data.handoff) {
+          const existing = await this.findHandoffByDedupe(
+            taskId,
+            this.handoffDedupeKey(undefined, key),
+          );
+          return {
+            ...toTaskDto(doc),
+            unblockedTasks: [],
+            ...(existing ? { handoffPersisted: true, handoff: existing } : {}),
+          };
+        }
+        assertArtisanScope(toTaskActor(fallbackActor), 'handoffs:write');
+        const prepared = {
+          toTaskIds: await this.validateHandoffTargets(doc, parsed.data.handoff.toTaskIds),
+          summary: parsed.data.handoff.summary,
+          decisions: parsed.data.handoff.decisions,
+          caveats: parsed.data.handoff.caveats,
+          nextSteps: parsed.data.handoff.nextSteps,
+          artifacts: this.mergeDeliverables(parsed.data.handoff.artifacts, undefined),
+        };
+        const outcome = await this.persistPreparedHandoff(
+          doc,
+          prepared,
+          retrySubmitter,
+          this.handoffDedupeKey(parsed.data.handoff, key),
+        );
+        return { ...toTaskDto(doc), unblockedTasks: [], ...outcome };
       }
       throw new BadRequestException(
         `Only in_progress tasks can be completed (current: ${doc.status})`,
@@ -1754,6 +2662,48 @@ export class TasksService {
     }
 
     const submitter = await this.resolveSubmitter(doc, parsed.data.actorId, fallbackActor);
+    // Handoff is validated (scope, targets, artifacts) before the atomic
+    // transition so an invalid Handoff cannot complete the Task, then
+    // persisted after the transition wins and before dependents unblock,
+    // so a downstream Artisan claiming immediately already sees it.
+    let preparedHandoff: {
+      toTaskIds: string[];
+      summary: string;
+      decisions: string[];
+      caveats: string[];
+      nextSteps: string[];
+      artifacts: DeliverableArtifact[];
+    } | null = null;
+    if (parsed.data.handoff) {
+      assertArtisanScope(toTaskActor(fallbackActor), 'handoffs:write');
+      preparedHandoff = {
+        toTaskIds: await this.validateHandoffTargets(doc, parsed.data.handoff.toTaskIds),
+        summary: parsed.data.handoff.summary,
+        decisions: parsed.data.handoff.decisions,
+        caveats: parsed.data.handoff.caveats,
+        nextSteps: parsed.data.handoff.nextSteps,
+        artifacts: this.mergeDeliverables(parsed.data.handoff.artifacts, undefined),
+      };
+      // Cap is checked before the transition so a full Handoff log
+      // cannot complete the Task and then fail to record (unless this
+      // exact Handoff is already recorded under its dedupe key).
+      const dedupeKey = this.handoffDedupeKey(
+        parsed.data.handoff,
+        parsed.data.usage?.idempotencyKey,
+      );
+      const alreadyRecorded = await this.findHandoffByDedupe(taskId, dedupeKey);
+      if (!alreadyRecorded) {
+        const outgoingCount = await this.handoffModel
+          .countDocuments({ fromTaskId: { $eq: taskId } })
+          .exec();
+        if (outgoingCount >= MAX_HANDOFFS_PER_TASK) {
+          throw new ConflictException({
+            code: 'HANDOFF_LIMIT_REACHED',
+            message: `Task already has ${MAX_HANDOFFS_PER_TASK} Handoffs; no more may be recorded`,
+          });
+        }
+      }
+    }
     const policy = await this.getReviewPolicy(doc.projectId);
     let needsReview = this.shouldRequireReview(doc, policy);
     // Auto-approve bypass: project defaults to review, but an auto rule
@@ -1811,7 +2761,16 @@ export class TasksService {
       'complete',
     );
     if (duplicate) {
-      return { ...toTaskDto(updated), unblockedTasks: [] };
+      // Concurrent same-key completer: its inline Handoff is persisted
+      // idempotently here if the winner's body did not carry it (H6).
+      if (!preparedHandoff) return { ...toTaskDto(updated), unblockedTasks: [] };
+      const outcome = await this.persistPreparedHandoff(
+        updated,
+        preparedHandoff,
+        submitter,
+        this.handoffDedupeKey(parsed.data.handoff, parsed.data.usage?.idempotencyKey),
+      );
+      return { ...toTaskDto(updated), unblockedTasks: [], ...outcome };
     }
     await this.bestEffort('slot release', () =>
       this.artisansService.releaseTaskSlot(prevAssignee, taskId),
@@ -1846,6 +2805,15 @@ export class TasksService {
       );
     }
 
+    const handoffOutcome = preparedHandoff
+      ? await this.persistPreparedHandoff(
+          updated,
+          preparedHandoff,
+          submitter,
+          this.handoffDedupeKey(parsed.data.handoff, parsed.data.usage?.idempotencyKey),
+        )
+      : null;
+
     const dto = toTaskDto(updated);
     this.eventEmitter.emit('workshop.event', {
       type: needsReview ? 'task.awaiting_review' : 'task.completed',
@@ -1860,13 +2828,16 @@ export class TasksService {
       });
     }
     if (needsReview) {
-      return { ...dto, unblockedTasks: [] };
+      return { ...dto, unblockedTasks: [], ...(handoffOutcome ?? {}) };
     }
-    const unblockedTasks = await this.unblockDependents(taskId);
-    return { ...dto, unblockedTasks };
+    const unblockedTasks = await this.unblockDependents(taskId, toTaskActor(fallbackActor));
+    return { ...dto, unblockedTasks, ...(handoffOutcome ?? {}) };
   }
 
-  private async unblockDependents(completedTaskId: string): Promise<UnblockedTaskSummary[]> {
+  private async unblockDependents(
+    completedTaskId: string,
+    actor?: TaskActor,
+  ): Promise<UnblockedTaskSummary[]> {
     const dependents = await this.taskModel
       .find({ status: { $eq: 'pending' }, blockedBy: { $eq: String(completedTaskId) } })
       .select('_id')
@@ -1874,7 +2845,12 @@ export class TasksService {
     if (dependents.length === 0) {
       return [];
     }
-    return this.schedulerService.promoteReadyTasksDetailed(dependents.map((d) => d._id.toString()));
+    const promoted = await this.schedulerService.promoteReadyTasksDetailed(
+      dependents.map((d) => d._id.toString()),
+    );
+    // M4: dependents still promote, but titles of Tasks outside the
+    // actor's Projects never leak in the completion response.
+    return promoted.filter((t) => !t.projectId || canAccessProject(actor, t.projectId));
   }
 
   async requestReview(
@@ -1887,6 +2863,7 @@ export class TasksService {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.findTaskOrThrow(taskId);
+    assertProjectAccess(toTaskActor(fallbackActor), doc.projectId);
     this.assertTaskMutable(doc, 'request review on');
     if (doc.status !== 'in_progress') {
       throw new BadRequestException(
@@ -2044,7 +3021,7 @@ export class TasksService {
         projectId: dto.projectId,
         payload: { task: dto },
       });
-      const unblockedTasks = await this.unblockDependents(taskId);
+      const unblockedTasks = await this.unblockDependents(taskId, actor);
       return { ...dto, unblockedTasks };
     }
 
@@ -2073,12 +3050,35 @@ export class TasksService {
       (submitterDoc !== null &&
         getMissingCapabilities(doc.requiredCapabilities ?? [], submitterDoc.capabilities ?? [])
           .length === 0);
+    const projectEligible =
+      submitterDoc !== null &&
+      (submitterDoc.allowedProjectIds === null ||
+        submitterDoc.allowedProjectIds === undefined ||
+        submitterDoc.allowedProjectIds.includes(doc.projectId));
+    // M3: resume/affinity require the submitter to still hold
+    // tasks:claim+tasks:write, and resume reserves for the assignee
+    // only when assignee and submitter are the same Artisan (a
+    // Foreman-override submission must not hand work back to a
+    // different, possibly ineligible, assignee).
+    const submitterScopes = submitterDoc ? resolveArtisanScopes(submitterDoc.scopes) : [];
+    const scopeEligible =
+      submitterScopes.includes('tasks:claim') && submitterScopes.includes('tasks:write');
+    const assigneeIsSubmitter =
+      submitterDoc !== null &&
+      assignee !== null &&
+      (assignee === submitterDoc.handle || assignee === submitterDoc._id.toString());
+    const affinityEligible = Boolean(
+      submitterDoc && routingEligible && projectEligible && scopeEligible,
+    );
     let slot: Awaited<ReturnType<ArtisansService['tryReserveTaskSlot']>> | null = null;
-    if (parsed.data.reassignToSameArtisan && assignee && !overBudget && routingEligible) {
-      const artisanDoc = await this.artisansService.findByIdOrHandle(assignee);
-      if (artisanDoc) {
-        slot = await this.artisansService.tryReserveTaskSlot(artisanDoc.handle, taskId);
-      }
+    if (
+      parsed.data.reassignToSameArtisan &&
+      assignee &&
+      assigneeIsSubmitter &&
+      !overBudget &&
+      affinityEligible
+    ) {
+      slot = await this.artisansService.tryReserveTaskSlot(submitterDoc!.handle, taskId);
     }
     const canResume = Boolean(assignee && slot && (slot.reserved || slot.alreadyReserved));
     const nextStatus = canResume ? 'in_progress' : 'ready';
@@ -2107,7 +3107,9 @@ export class TasksService {
               reviewRounds,
               revisionCount,
               preferredAssigneeId:
-                parsed.data.reassignToSameArtisan && submitterDoc ? submitterDoc.handle : null,
+                parsed.data.reassignToSameArtisan && affinityEligible && submitterDoc
+                  ? submitterDoc.handle
+                  : null,
             },
         undefined,
         null,
@@ -2157,10 +3159,14 @@ export class TasksService {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
     const doc = await this.findTaskOrThrow(taskId);
+    assertProjectAccess(toTaskActor(fallbackActor), doc.projectId);
     this.assertTaskMutable(doc, 'fail');
     if (doc.status !== 'in_progress') {
       const key = parsed.data.usage?.idempotencyKey;
-      if (key && hasUsageKey(doc.usageIdempotencyKeys, 'fail', key)) {
+      if (key && doc.status === 'failed' && hasUsageKey(doc.usageIdempotencyKeys, 'fail', key)) {
+        // H6: prove submitter identity before returning the DTO on a
+        // retry; knowing the usage key is not authorization.
+        await this.resolveSubmitter(doc, parsed.data.actorId, fallbackActor);
         return toTaskDto(doc);
       }
       throw new BadRequestException(

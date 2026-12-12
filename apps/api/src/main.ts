@@ -4,6 +4,7 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { configureUnifiedHosting } from './unified-hosting';
+import { authBootWarnings, resolveAuthConfig, resolveBindHost } from './artisans/auth-config';
 
 function sanitizeMongoTarget(): string {
   const uri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017';
@@ -64,9 +65,17 @@ async function bootstrap() {
     enableUnifiedMcp: process.env.ENABLE_UNIFIED_MCP === 'true',
   });
 
-  await app.listen(port, '0.0.0.0');
+  // Secure default (H4): bind loopback unless HOST explicitly opts
+  // into a wider interface (Docker images set HOST=0.0.0.0 inside the
+  // container and require auth). Open mode on a non-loopback bind is
+  // a network Foreman — warn loudly at boot.
+  const bindHost = resolveBindHost();
+  for (const warning of authBootWarnings(resolveAuthConfig(), bindHost)) {
+    console.warn(warning);
+  }
+  await app.listen(port, bindHost);
   console.log(
-    `Connected to MongoDB (${sanitizeMongoTarget()}) — Kobo API listening on http://127.0.0.1:${port}/api`,
+    `Connected to MongoDB (${sanitizeMongoTarget()}) — Kobo API listening on http://${bindHost}:${port}/api`,
   );
 }
 

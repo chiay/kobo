@@ -4,11 +4,13 @@ import type {
   ArchiveTaskResult,
   Artisan,
   ArtisanActivityFeedResponse,
+  CreatePlaybookInput,
   CreateProjectInput,
   CreateTaskInput,
   ListTasksQuery,
   PendingReviewItem,
   Project,
+  ProjectPlaybook,
   ProjectTelemetrySummary,
   ProjectTimelineResponse,
   RegisterArtisanInput,
@@ -17,6 +19,7 @@ import type {
   TaskDetail,
   UnarchiveTaskResult,
   UpdateArtisanInput,
+  UpdatePlaybookInput,
   UpdateProjectInput,
   UpdateTaskInput,
   WebhookSubscription,
@@ -24,14 +27,40 @@ import type {
   WorkshopEventEnvelope,
 } from '@kobo/shared';
 
+/**
+ * Surface the API's actual error text. Nest wraps structured bodies as
+ * `{ message: { code, message } }` and Zod validation as
+ * `{ message: { formErrors, fieldErrors } }` (e.g. Playbook variable
+ * validation) — both used to collapse into axios's generic
+ * "Request failed with status code 400".
+ */
 export function getWorkshopErrorMessage(error: unknown, fallback: string): string {
   if (axios.isAxiosError(error)) {
-    const data = error.response?.data as { message?: string | string[] } | undefined;
-    if (typeof data?.message === 'string' && data.message.trim()) {
-      return data.message;
-    }
-    if (Array.isArray(data?.message) && data.message.length > 0) {
-      return data.message.join(', ');
+    const data = error.response?.data as { message?: unknown } | undefined;
+    const message = data?.message;
+    if (typeof message === 'string' && message.trim()) return message;
+    if (Array.isArray(message) && message.length > 0) return message.join(', ');
+    if (message && typeof message === 'object') {
+      const nested = message as {
+        message?: unknown;
+        formErrors?: unknown;
+        fieldErrors?: Record<string, unknown>;
+      };
+      if (typeof nested.message === 'string' && nested.message.trim()) return nested.message;
+      const parts: string[] = [];
+      if (Array.isArray(nested.formErrors)) {
+        parts.push(...nested.formErrors.filter((e): e is string => typeof e === 'string'));
+      }
+      if (nested.fieldErrors && typeof nested.fieldErrors === 'object') {
+        for (const [field, errors] of Object.entries(nested.fieldErrors)) {
+          if (Array.isArray(errors)) {
+            for (const entry of errors) {
+              if (typeof entry === 'string') parts.push(`${field}: ${entry}`);
+            }
+          }
+        }
+      }
+      if (parts.length > 0) return parts.join('; ');
     }
   }
   if (error instanceof Error && error.message.trim()) {
@@ -39,6 +68,8 @@ export function getWorkshopErrorMessage(error: unknown, fallback: string): strin
   }
   return fallback;
 }
+
+export type WorkshopCredentialKind = 'admin' | 'viewer';
 
 export interface WorkshopErrorDetails {
   code?: string;
@@ -69,6 +100,10 @@ export interface WorkshopTransport {
   createProject(input: CreateProjectInput): Promise<Project>;
   updateProject?(projectId: string, input: UpdateProjectInput): Promise<Project>;
   listPendingReviews?(projectId: string): Promise<PendingReviewItem[]>;
+  listPlaybooks?(projectId?: string): Promise<ProjectPlaybook[]>;
+  createPlaybook?(input: CreatePlaybookInput): Promise<ProjectPlaybook>;
+  updatePlaybook?(id: string, input: UpdatePlaybookInput): Promise<ProjectPlaybook>;
+  deletePlaybook?(id: string): Promise<void>;
   listTasks(query?: ListTasksQuery): Promise<Task[]>;
   getTask(taskId: string): Promise<TaskDetail>;
   createTask(input: CreateTaskInput): Promise<Task>;
@@ -91,6 +126,10 @@ export interface WorkshopTransport {
   addWebhook?(projectId: string, input: WebhookSubscriptionInput): Promise<WebhookSubscription>;
   deleteWebhook?(projectId: string, webhookId: string): Promise<void>;
   setAdminToken?(token: string | null): void;
+  setCredential?(token: string | null, kind: WorkshopCredentialKind): void;
+  fetchEventsTicket?(
+    projectId: string | null,
+  ): Promise<{ ticket: string; expiresAt: string; projectId: string | null }>;
   subscribeEvents(
     projectId: string | null,
     onEvent: (event: WorkshopEventEnvelope) => void,
@@ -131,7 +170,7 @@ export function computeBackoffDelayMs(
 export class AxiosSseWorkshopTransport implements WorkshopTransport {
   private readonly http: AxiosInstance;
   private readonly baseUrl: string;
-  private adminToken: string | null = null;
+  private credential: { token: string; kind: WorkshopCredentialKind } | null = null;
 
   constructor(
     baseUrl = import.meta.env.VITE_API_BASE_URL || '/api',
@@ -143,15 +182,32 @@ export class AxiosSseWorkshopTransport implements WorkshopTransport {
       timeout: 15000,
     });
     this.http.interceptors.request.use((config) => {
-      if (this.adminToken) {
-        config.headers['X-Kobo-Admin-Token'] = this.adminToken;
+      if (this.credential?.kind === 'admin') {
+        config.headers['X-Kobo-Admin-Token'] = this.credential.token;
+      } else if (this.credential?.kind === 'viewer') {
+        config.headers.Authorization = `Bearer ${this.credential.token}`;
       }
       return config;
     });
   }
 
   setAdminToken(token: string | null) {
-    this.adminToken = token?.trim() || null;
+    this.setCredential(token, 'admin');
+  }
+
+  /**
+   * Dashboard credential (chunk C): admin (Foreman; SSE via ticket) or
+   * viewer (full-read GET; SSE denied server-side, so no stream is
+   * opened). Held in memory by the transport; the provider persists it
+   * in sessionStorage only, never localStorage or a URL.
+   */
+  setCredential(token: string | null, kind: WorkshopCredentialKind) {
+    const trimmed = token?.trim() || null;
+    this.credential = trimmed ? { token: trimmed, kind } : null;
+  }
+
+  get credentialKind(): WorkshopCredentialKind | null {
+    return this.credential?.kind ?? null;
   }
 
   async listProjects(): Promise<Project[]> {
@@ -179,9 +235,52 @@ export class AxiosSseWorkshopTransport implements WorkshopTransport {
     return data;
   }
 
-  async listTasks(query: ListTasksQuery = {}): Promise<Task[]> {
-    const { data } = await this.http.get<Task[]>('/tasks', { params: query });
+  async listPlaybooks(projectId?: string): Promise<ProjectPlaybook[]> {
+    // Explicit page size: the API default (100) would silently hide
+    // Playbooks in the manager. 500 is the API maximum.
+    const { data } = await this.http.get<ProjectPlaybook[]>('/playbooks', {
+      params: { ...(projectId ? { projectId } : {}), limit: 500 },
+    });
     return data;
+  }
+
+  async createPlaybook(input: CreatePlaybookInput): Promise<ProjectPlaybook> {
+    const { data } = await this.http.post<ProjectPlaybook>('/playbooks', input);
+    return data;
+  }
+
+  async updatePlaybook(id: string, input: UpdatePlaybookInput): Promise<ProjectPlaybook> {
+    const { data } = await this.http.patch<ProjectPlaybook>(
+      `/playbooks/${encodeURIComponent(id)}`,
+      input,
+    );
+    return data;
+  }
+
+  async deletePlaybook(id: string): Promise<void> {
+    await this.http.delete(`/playbooks/${encodeURIComponent(id)}`);
+  }
+
+  async listTasks(query: ListTasksQuery = {}): Promise<Task[]> {
+    if (query.limit !== undefined) {
+      const { data } = await this.http.get<Task[]>('/tasks', { params: query });
+      return data;
+    }
+    // The API defaults to a 500-Task page (M7) and reports
+    // X-Total-Count/X-Has-More headers. The dashboard needs the whole
+    // Project, so page through instead of silently truncating at 500.
+    const pageSize = 500;
+    const all: Task[] = [];
+    let offset = query.offset ?? 0;
+    for (;;) {
+      const response = await this.http.get<Task[]>('/tasks', {
+        params: { ...query, limit: pageSize, offset },
+      });
+      all.push(...response.data);
+      const hasMore = String(response.headers['x-has-more'] ?? '') === 'true';
+      if (!hasMore || response.data.length === 0 || offset >= 10_000) return all;
+      offset += response.data.length;
+    }
   }
 
   async getTask(taskId: string): Promise<TaskDetail> {
@@ -313,6 +412,22 @@ export class AxiosSseWorkshopTransport implements WorkshopTransport {
     );
   }
 
+  /**
+   * Exchange the configured admin credential for a short-lived,
+   * single-use SSE ticket (M11). EventSource cannot send headers, and
+   * the admin token itself must never appear in a URL.
+   */
+  async fetchEventsTicket(
+    projectId: string | null,
+  ): Promise<{ ticket: string; expiresAt: string; projectId: string | null }> {
+    const { data } = await this.http.post<{
+      ticket: string;
+      expiresAt: string;
+      projectId: string | null;
+    }>('/events/ticket', projectId ? { projectId } : {});
+    return data;
+  }
+
   subscribeEvents(
     projectId: string | null,
     onEvent: (event: WorkshopEventEnvelope) => void,
@@ -321,9 +436,21 @@ export class AxiosSseWorkshopTransport implements WorkshopTransport {
     if (typeof EventSource === 'undefined') {
       return () => {};
     }
-    const url = projectId
-      ? `${this.baseUrl}/events?projectId=${encodeURIComponent(projectId)}`
-      : `${this.baseUrl}/events`;
+    if (this.credential?.kind === 'viewer') {
+      // Viewer credentials are denied the SSE stream (403); opening an
+      // EventSource would reconnect-loop forever. The dashboard shows
+      // the loaded snapshot and manual reconnect reloads it.
+      onStatus?.('reconnecting');
+      return () => {};
+    }
+    const buildUrl = (ticket?: string, ticketProjectId?: string | null) => {
+      const params = new URLSearchParams();
+      const effectiveProjectId = ticketProjectId ?? projectId;
+      if (effectiveProjectId) params.set('projectId', effectiveProjectId);
+      if (ticket) params.set('ticket', ticket);
+      const query = params.toString();
+      return query ? `${this.baseUrl}/events?${query}` : `${this.baseUrl}/events`;
+    };
     const heartbeatTimeoutMs =
       this.reconnectOptions.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
 
@@ -334,6 +461,7 @@ export class AxiosSseWorkshopTransport implements WorkshopTransport {
     let attempt = 0;
     let lastActivityAt = 0;
     let isConnected = false;
+    let connectGeneration = 0;
 
     const clearTimers = () => {
       if (reconnectTimer !== null) {
@@ -385,6 +513,7 @@ export class AxiosSseWorkshopTransport implements WorkshopTransport {
 
     const scheduleReconnect = (immediate: boolean) => {
       if (closed) return;
+      connectGeneration += 1;
       closeSource();
       clearTimers();
       onStatus?.('reconnecting');
@@ -407,6 +536,27 @@ export class AxiosSseWorkshopTransport implements WorkshopTransport {
       if (closed) return;
       closeSource();
       clearTimers();
+      const generation = ++connectGeneration;
+      // With an admin credential configured (require-auth dashboard),
+      // fetch a fresh single-use ticket for every (re)connect. Without
+      // one, open local mode connects directly as before.
+      if (this.credential?.kind === 'admin') {
+        void this.fetchEventsTicket(projectId)
+          .then(({ ticket, projectId: ticketProjectId }) => {
+            if (closed || generation !== connectGeneration) return;
+            openSource(buildUrl(ticket, ticketProjectId));
+          })
+          .catch(() => {
+            if (closed || generation !== connectGeneration) return;
+            scheduleReconnect(false);
+          });
+        return;
+      }
+      openSource(buildUrl());
+    };
+
+    const openSource = (url: string) => {
+      if (closed) return;
       const nextSource = new EventSource(url);
       source = nextSource;
       resetHeartbeat();
@@ -474,6 +624,7 @@ export class AxiosSseWorkshopTransport implements WorkshopTransport {
 
     return () => {
       closed = true;
+      connectGeneration += 1;
       clearTimers();
       closeSource();
       if (typeof window !== 'undefined') {
