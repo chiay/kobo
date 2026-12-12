@@ -121,6 +121,8 @@ export class TaskModel {
 }
 
 export const TaskSchema = SchemaFactory.createForClass(TaskModel);
+// Timeline: covered `_id`-only Project Task set + summary ordering.
+TaskSchema.index({ projectId: 1, updatedAt: -1, _id: -1 });
 TaskSchema.index({ projectId: 1, parentTaskId: 1 });
 TaskSchema.index({ projectId: 1, archivedAt: 1, status: 1 });
 TaskSchema.index({ projectId: 1, status: 1, priority: -1, createdAt: 1 });

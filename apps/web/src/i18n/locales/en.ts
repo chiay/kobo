@@ -239,6 +239,7 @@ export const en = {
       ariaLabel: 'Artisan Stream for @{{handle}}',
       logAria: 'Live activity stream for @{{handle}}',
       liveBadge: 'Live',
+      reconnectingBadge: 'Reconnecting',
       loading: 'Loading activity stream...',
       loadError: 'Could not load this Artisan stream.',
       empty: 'No activity recorded for this Artisan yet.',
@@ -265,6 +266,7 @@ export const en = {
       eventCounter: 'Event {{current}} / {{total}}',
       emptyTimeline: 'No timeline events recorded yet.',
       bufferedLive: '{{count}} live event(s) buffered',
+      truncatedRange: 'Showing latest {{shown}} of {{total}} events · {{start}} – {{end}}',
     },
     audio: {
       groupAria: 'Pixel Soundscape controls',

@@ -241,6 +241,7 @@ export const zhCN: TranslationSchema = {
       ariaLabel: '@{{handle}} 的工匠动态',
       logAria: '@{{handle}} 的实时活动流',
       liveBadge: '实时',
+      reconnectingBadge: '重连中',
       loading: '正在加载活动流...',
       loadError: '无法加载该工匠的动态。',
       empty: '该工匠尚无活动记录。',
@@ -267,6 +268,7 @@ export const zhCN: TranslationSchema = {
       eventCounter: '事件 {{current}} / {{total}}',
       emptyTimeline: '尚无时间线事件记录。',
       bufferedLive: '已缓冲 {{count}} 个实时事件',
+      truncatedRange: '显示最近 {{shown}} / {{total}} 条事件 · {{start}} – {{end}}',
     },
     audio: {
       groupAria: '像素音景控制',

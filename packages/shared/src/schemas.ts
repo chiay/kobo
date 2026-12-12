@@ -453,6 +453,18 @@ export const ListProjectTimelineQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(2000).default(500),
   /** `recent` returns the newest `limit` events (still chronological). */
   window: z.enum(['earliest', 'recent']).optional(),
+  /**
+   * Opaque page cursor from a previous response's `nextCursor`
+   * (base64url). With `window=recent` it pages to strictly older
+   * events; with the earliest window to strictly newer ones. The API
+   * validates the decoded payload and rejects malformed cursors 400.
+   */
+  cursor: z
+    .string()
+    .min(1)
+    .max(256)
+    .regex(/^[A-Za-z0-9_-]+$/, 'cursor is malformed')
+    .optional(),
 });
 
 export const ListArtisanActivitiesQuerySchema = z.object({

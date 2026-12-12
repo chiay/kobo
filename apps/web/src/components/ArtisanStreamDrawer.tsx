@@ -2,12 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Activity, X } from 'lucide-react';
 import type {
-  ActivityKind,
   ArtisanActivityFeedResponse,
   Task,
   TaskActivity,
   WorkshopEventEnvelope,
-  WorkshopEventType,
 } from '@kobo/shared';
 import { useWorkshop } from '../workspace/WorkshopContext';
 import { ArtisanPortrait } from './ArtisanPortrait';
@@ -15,73 +13,88 @@ import { useFocusTrap } from './useFocusTrap';
 
 /**
  * Artisan Stream drawer (Living Workshop, ADR 0020): one Artisan's activity
- * feed, loaded from GET /api/artisans/:handle/activities, then kept live by
- * SSE. Most SSE payloads carry only `{ task }` (status posts also carry the
- * real `activity`), so live entries are synthesized from the envelope and
- * deduplicated against the initial load by activity id when available, else
- * by task + kind + near-identical timestamp.
+ * feed, loaded from GET /api/artisans/:handle/activities, then kept live.
+ *
+ * Live entries are NEVER synthesized from an envelope: most SSE payloads
+ * carry only `{ task }`, and inferring the actor from the assignee
+ * misattributes Foreman/system actions (assign, archive, lease expiry…)
+ * to the Artisan. Instead, envelopes carrying a real `payload.activity`
+ * for this Artisan are appended directly, and every other `task.*` event
+ * triggers a debounced refetch of the feed, whose server-side attribution
+ * is authoritative (and which also catches created/release/lease-expiry
+ * activities the old synthesis missed). A periodic resync, a refetch on
+ * stream reconnect, and a refetch on window focus close any remaining
+ * gaps (there is no Last-Event-ID replay). Fetch failures never discard
+ * existing or buffered real entries; the next event/reconnect retries.
+ *
+ * Deduplication is by real activity id only — rapid claim→complete pairs
+ * with distinct ids are both kept — and the list is capped to the latest
+ * entries so a long-lived drawer cannot grow unbounded.
  */
 
-const LIVE_EVENT_KINDS: Partial<Record<WorkshopEventType, ActivityKind>> = {
-  'task.created': 'created',
-  'task.claimed': 'state_change',
-  'task.status_posted': 'status_post',
-  'task.awaiting_review': 'review_requested',
-  'task.completed': 'state_change',
-  'task.auto_approved': 'review_resolved',
-  'task.changes_requested': 'review_resolved',
-  'task.failed': 'state_change',
-  'task.budget_exceeded': 'state_change',
-  'task.cancelled': 'state_change',
-  'task.archived': 'archived',
-  'task.unarchived': 'unarchived',
-};
+export const ARTISAN_STREAM_ENTRY_CAP = 200;
+/** Debounce window coalescing bursts of task.* events into one refetch. */
+export const ARTISAN_STREAM_REFETCH_DEBOUNCE_MS = 400;
+/** Periodic resync while the drawer is open. */
+export const ARTISAN_STREAM_RESYNC_MS = 15_000;
 
-interface StreamEntry extends TaskActivity {
+export interface StreamEntry extends TaskActivity {
   taskTitle?: string;
 }
 
-function entryFromEnvelope(
+/**
+ * The real activity an envelope carries for this Artisan, or null when the
+ * envelope has no activity payload or it belongs to someone else. This is
+ * the only envelope shape appended directly; nothing is synthesized.
+ */
+export function realStreamEntryFromEnvelope(
   envelope: WorkshopEventEnvelope,
   handle: string,
   artisanId: string | undefined,
 ): StreamEntry | null {
-  const kind = LIVE_EVENT_KINDS[envelope.type];
-  if (!kind) return null;
   const payload = envelope.payload as { task?: Task; activity?: TaskActivity };
   const activity = payload.activity;
-  if (activity) {
-    if (activity.actorId !== handle && activity.actorId !== artisanId) return null;
-    return { ...activity, taskTitle: payload.task?.title };
-  }
-  const task = payload.task;
-  if (!task || task.assigneeId !== handle) return null;
-  return {
-    id: `sse:${envelope.eventId}`,
-    taskId: task.id,
-    taskTitle: task.title,
-    actorType: 'artisan',
-    actorId: handle,
-    kind,
-    message: task.title,
-    fromStatus: null,
-    toStatus: task.status,
-    createdAt: envelope.timestamp,
-  };
+  if (!activity) return null;
+  if (activity.actorId !== handle && activity.actorId !== artisanId) return null;
+  return { ...activity, taskTitle: payload.task?.title };
 }
 
-function isDuplicate(entry: StreamEntry, existing: StreamEntry[]): boolean {
-  return existing.some((other) => {
-    if (other.id === entry.id) return true;
-    if (other.taskId !== entry.taskId) return false;
-    const timeDiff = Math.abs(Date.parse(other.createdAt) - Date.parse(entry.createdAt));
-    if (timeDiff > 2_000) return false;
-    return (
-      other.kind === entry.kind ||
-      (entry.kind === 'state_change' && other.kind === 'review_resolved') ||
-      (entry.kind === 'review_resolved' && other.kind === 'state_change')
-    );
-  });
+/**
+ * Whether an envelope should schedule a feed refetch: any `task.*` event
+ * that did not already deliver this Artisan's real activity (including one
+ * carrying another actor's activity, whose knock-on activity for this
+ * Artisan — e.g. a lease expiry — only the server can attribute).
+ */
+export function shouldRefetchStreamForEnvelope(
+  envelope: WorkshopEventEnvelope,
+  handle: string,
+  artisanId: string | undefined,
+): boolean {
+  if (!envelope.type.startsWith('task.')) return false;
+  return realStreamEntryFromEnvelope(envelope, handle, artisanId) === null;
+}
+
+/**
+ * Merge incoming real activities into the entry list: dedupe by activity
+ * id only (Set lookup), chronological order, capped to the latest `cap`
+ * entries. Existing entries win on id collision so task-title enrichment
+ * from a live envelope survives a refetch. Pure; unit-tested directly.
+ */
+export function mergeStreamEntries(
+  existing: StreamEntry[],
+  incoming: StreamEntry[],
+  cap: number = ARTISAN_STREAM_ENTRY_CAP,
+): StreamEntry[] {
+  const seen = new Set(existing.map((entry) => entry.id));
+  const merged = [...existing];
+  for (const entry of incoming) {
+    if (seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    merged.push(entry);
+  }
+  // Stable sort: same-instant entries keep insertion (server) order.
+  merged.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  return merged.length > cap ? merged.slice(merged.length - cap) : merged;
 }
 
 export function ArtisanStreamDrawer() {
@@ -109,12 +122,36 @@ export function ArtisanStreamDrawer() {
     () => state.artisans.find((a) => a.handle === handle) ?? null,
     [state.artisans, handle],
   );
-  const artisan = feed?.artisan ?? fallbackArtisan;
+  // Prefer the live roster record (presence/capabilities stay current);
+  // the fetched feed is the fallback for Artisans outside the roster.
+  const artisan = fallbackArtisan ?? feed?.artisan ?? null;
+  const streamStatus = state.streamStatus;
+  // Set by the load/subscribe effect so the reconnect effect below can
+  // trigger a resync without rerunning that effect.
+  const scheduleRefetchRef = useRef<(() => void) | null>(null);
+  const prevStreamStatusRef = useRef(streamStatus);
+
+  // Resync after a stream reconnect: events missed while disconnected
+  // (no Last-Event-ID replay) are recovered from the feed.
+  useEffect(() => {
+    const prev = prevStreamStatusRef.current;
+    prevStreamStatusRef.current = streamStatus;
+    if (handle && prev === 'reconnecting' && streamStatus === 'connected') {
+      scheduleRefetchRef.current?.();
+    }
+  }, [handle, streamStatus]);
 
   useEffect(() => {
     if (!handle) return;
     let cancelled = false;
-    let loaded = false;
+    let hasLoadedOnce = false;
+    let artisanId: string | undefined = fallbackArtisan?.id;
+    let fetchInFlight = false;
+    let refetchQueued = false;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    // Envelopes carrying a real activity that could not be matched yet
+    // (actor may be this Artisan's id, known only after the first fetch).
+    // Retained across fetch failures so buffered entries are never lost.
     const buffered: WorkshopEventEnvelope[] = [];
     setFeed(null);
     setEntries([]);
@@ -123,52 +160,100 @@ export function ArtisanStreamDrawer() {
     setPinned(true);
     pinnedRef.current = true;
 
-    // Subscribe before fetching so no live event is lost in the gap;
-    // buffered envelopes are merged (and deduplicated) after the load.
-    const unsubscribe = actionsRef.current.subscribeWorkshopEvents((envelope) => {
-      if (!loaded) {
-        buffered.push(envelope);
+    const fetchAndMerge = async (): Promise<void> => {
+      if (fetchInFlight) {
+        refetchQueued = true;
         return;
       }
-      setEntries((prev) => {
-        const entry = entryFromEnvelope(envelope, handle, fallbackArtisan?.id);
-        if (!entry || isDuplicate(entry, prev)) return prev;
-        return [...prev, entry];
-      });
-    });
-
-    actionsRef.current
-      .fetchArtisanActivities(handle)
-      .then((fetched) => {
+      fetchInFlight = true;
+      try {
+        const fetched = await actionsRef.current.fetchArtisanActivities(handle);
         if (cancelled) return;
-        loaded = true;
         if (!fetched) {
+          // Keep existing/buffered real entries; next event retries.
           setLoadError(true);
           return;
         }
+        hasLoadedOnce = true;
+        artisanId = fetched.artisan.id;
         setFeed(fetched);
-        const initial: StreamEntry[] = [...fetched.activities].reverse();
-        const merged = [...initial];
-        for (const envelope of buffered) {
-          const entry = entryFromEnvelope(envelope, handle, fetched.artisan.id);
-          if (entry && !isDuplicate(entry, merged)) merged.push(entry);
-        }
-        merged.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-        setEntries(merged);
-      })
-      .catch(() => {
+        setLoadError(false);
+        const bufferedEntries = buffered.flatMap((envelope) => {
+          const entry = realStreamEntryFromEnvelope(envelope, handle, artisanId);
+          return entry ? [entry] : [];
+        });
+        buffered.length = 0;
+        const incoming: StreamEntry[] = [...fetched.activities].reverse();
+        setEntries((prev) => mergeStreamEntries(prev, [...incoming, ...bufferedEntries]));
+      } catch {
+        if (!cancelled) setLoadError(true);
+      } finally {
+        fetchInFlight = false;
         if (!cancelled) {
-          loaded = true;
-          setLoadError(true);
+          setLoading(false);
+          if (refetchQueued) {
+            refetchQueued = false;
+            scheduleRefetch();
+          }
         }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+      }
+    };
+
+    const scheduleRefetch = () => {
+      if (cancelled) return;
+      if (fetchInFlight) {
+        refetchQueued = true;
+        return;
+      }
+      if (debounceTimer !== null) return;
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        void fetchAndMerge();
+      }, ARTISAN_STREAM_REFETCH_DEBOUNCE_MS);
+    };
+    scheduleRefetchRef.current = scheduleRefetch;
+
+    // Subscribe before fetching so no live event is lost in the gap.
+    const unsubscribe = actionsRef.current.subscribeWorkshopEvents((envelope) => {
+      const entry = realStreamEntryFromEnvelope(envelope, handle, artisanId);
+      if (entry) {
+        setEntries((prev) => mergeStreamEntries(prev, [entry]));
+        return;
+      }
+      if (!shouldRefetchStreamForEnvelope(envelope, handle, artisanId)) return;
+      const payload = envelope.payload as { activity?: TaskActivity };
+      if (!hasLoadedOnce && payload.activity) {
+        buffered.push(envelope);
+        if (buffered.length > ARTISAN_STREAM_ENTRY_CAP) buffered.shift();
+      }
+      scheduleRefetch();
+    });
+
+    void fetchAndMerge();
+
+    // Periodic resync while open, plus catch-up on focus/visibility —
+    // together with reconnect refetch these bound how stale the feed
+    // can get when SSE delivery has gaps.
+    const resyncTimer = setInterval(() => {
+      if (!document.hidden) void fetchAndMerge();
+    }, ARTISAN_STREAM_RESYNC_MS);
+    const onFocus = () => scheduleRefetch();
+    const onVisibility = () => {
+      if (!document.hidden) scheduleRefetch();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
       cancelled = true;
       unsubscribe();
+      if (debounceTimer !== null) clearTimeout(debounceTimer);
+      clearInterval(resyncTimer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (scheduleRefetchRef.current === scheduleRefetch) {
+        scheduleRefetchRef.current = null;
+      }
     };
     // fallbackArtisan id is only a matching hint; refetching on roster
     // changes would reset the stream.
@@ -256,9 +341,15 @@ export function ArtisanStreamDrawer() {
                 <h2 className="flex items-center gap-2 truncate text-base font-semibold text-amber-100">
                   <Activity className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
                   {artisan?.name ?? handle}
-                  <span className="rounded-full border border-emerald-600/70 bg-emerald-950/70 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
-                    {t('workshop.stream.liveBadge')}
-                  </span>
+                  {streamStatus === 'connected' ? (
+                    <span className="rounded-full border border-emerald-600/70 bg-emerald-950/70 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                      {t('workshop.stream.liveBadge')}
+                    </span>
+                  ) : (
+                    <span className="animate-pulse rounded-full border border-amber-600/70 bg-amber-950/70 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+                      {t('workshop.stream.reconnectingBadge')}
+                    </span>
+                  )}
                 </h2>
                 <p className="truncate font-mono text-xs text-stone-400">
                   @{handle}

@@ -666,13 +666,33 @@ export interface ProjectTimelineResponse {
   rangeStart: string | null;
   rangeEnd: string | null;
   events: TimelineEvent[];
+  /**
+   * Summaries for exactly the Tasks referenced by `events` (coherent
+   * page: every event's Task is present, however old it is), most
+   * recently updated first. Tasks with no event on this page are
+   * omitted; `tasksTotal` counts all Tasks in the Project.
+   */
   tasks: TaskSummary[];
   artisans: Artisan[];
-  /** Truncation signals: totals behind the bounded events/tasks arrays. */
+  /**
+   * Truncation signals. `eventsTotal` counts all events in the
+   * requested `from`/`to` range (ignoring `cursor`);
+   * `eventsTruncated` is true when another page exists in the paging
+   * direction (`window=recent` pages to older events, the default
+   * earliest window to newer ones). `tasksTruncated` is true when the
+   * Project holds Tasks outside this page's referenced set.
+   */
   eventsTotal?: number;
   eventsTruncated?: boolean;
   tasksTotal?: number;
   tasksTruncated?: boolean;
+  /**
+   * Opaque cursor for the next page in the paging direction, or
+   * `null` when this page reaches the end of the range. Pass it back
+   * as the `cursor` query param with the same `window`/`from`/`to`;
+   * pages never repeat the boundary event.
+   */
+  nextCursor?: string | null;
 }
 
 /** Artisan Stream feed: the Artisan, their active Tasks, newest-first activities. */

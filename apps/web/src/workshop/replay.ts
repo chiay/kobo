@@ -36,11 +36,21 @@ import type { CelebrationRecord, FailureRecord, StatusBubbleRecord } from './sce
  * Ghost avoidance: a Task only enters the stage at its first Timeline event
  * (its `created` event when the window includes it). Tasks whose creation
  * fell outside the fetched window therefore appear at their first recorded
- * activity inside the window rather than haunting the stage from the start;
- * their pre-window status is seeded from that first event's `fromStatus`
- * (falling back to the summary status) and assignee from the summary, since
- * nothing better is knowable. Tasks with no events in the window at all are
- * omitted — the Replay shows the recorded window, not today's roster.
+ * activity inside the window rather than haunting the stage from the start.
+ * Their pre-window status is seeded from that first event's `fromStatus`
+ * (falling back to the summary status), but the present-day summary's
+ * assignee/archivedAt are never leaked backwards: the seeded assignee is
+ * null unless inferable from the first event itself (an Artisan actor on a
+ * Task already `in_progress`/`awaiting_review`), and the seeded
+ * `archivedAt` is null unless the first event is `unarchived` (the Task was
+ * archived before the window, exact instant unknown). A non-Artisan actor
+ * (`foreman`/`system`/`scheduler`/…) is never assigned: claim/assign
+ * activities carry the assignee's handle as `actorId` even when
+ * `actorType` is `foreman` (see `atomicClaimById`), while a
+ * changes-requested resume carries the reviewer, so the previous assignee
+ * is kept — or stays unknown (null) when it was never observed. Tasks with
+ * no events in the window at all are omitted — the Replay shows the
+ * recorded window, not today's roster.
  */
 
 export const REPLAY_BUBBLE_TTL_MS = 4_000;
@@ -65,6 +75,7 @@ export interface ReplayStageSnapshot {
 
 interface PreparedTimeline {
   eventMs: number[];
+  rangeStartMs: number | null;
 }
 
 const preparedCache = new WeakMap<ProjectTimelineResponse, PreparedTimeline>();
@@ -73,9 +84,24 @@ function prepare(timeline: ProjectTimelineResponse): PreparedTimeline {
   const cached = preparedCache.get(timeline);
   if (cached) return cached;
   const eventMs = timeline.events.map((ev) => Date.parse(ev.timestamp));
-  const prepared = { eventMs };
+  const rangeStartMs = timeline.rangeStart ? Date.parse(timeline.rangeStart) : null;
+  const prepared = { eventMs, rangeStartMs };
   preparedCache.set(timeline, prepared);
   return prepared;
+}
+
+/** Built-in actors that must never appear as a Task assignee in replay. */
+const NON_ARTISAN_ACTOR_IDS = new Set(['foreman', 'viewer', 'system', 'health', 'scheduler']);
+
+/**
+ * The Artisan handle an event's actor identifies, or null for
+ * Foreman/system actors. Claim/assign activities record the assignee's
+ * handle as `actorId` (with `actorType: 'foreman'` for Foreman assignment),
+ * so this keys off the id, not the type.
+ */
+function artisanHandleOf(ev: TimelineEvent): string | null {
+  if (!ev.actorId || NON_ARTISAN_ACTOR_IDS.has(ev.actorId.toLowerCase())) return null;
+  return ev.actorId;
 }
 
 /** Binary search: last event index with eventMs <= cursorMs, else -1. */
@@ -113,16 +139,22 @@ export function reconstructStageAt(
         archivedAt: null,
       };
     }
-    // Creation outside the window: best-known pre-window state.
+    // Creation outside the window: seed only what the first event itself
+    // proves. The summary is present-day state — its assignee/archivedAt
+    // must not leak into the past.
+    const inferableAssignee =
+      firstEvent.actorType === 'artisan' &&
+      (firstEvent.fromStatus === 'in_progress' || firstEvent.fromStatus === 'awaiting_review')
+        ? artisanHandleOf(firstEvent)
+        : null;
     return {
       ...summary,
       status: firstEvent.fromStatus ?? summary.status,
-      archivedAt:
-        firstEvent.kind === 'archived'
-          ? null
-          : firstEvent.kind === 'unarchived'
-            ? summary.archivedAt
-            : summary.archivedAt,
+      assigneeId: inferableAssignee,
+      // `unarchived` proves the Task was archived before the window (the
+      // event application below immediately clears this placeholder);
+      // every other first event seeds unarchived, including `archived`.
+      archivedAt: firstEvent.kind === 'unarchived' ? firstEvent.timestamp : null,
     };
   };
   const summaryById = new Map(timeline.tasks.map((t) => [t.id, t]));
@@ -158,10 +190,15 @@ export function reconstructStageAt(
       const prevStatus = task.status;
       task.status = ev.toStatus;
       if (ev.toStatus === 'in_progress') {
-        // Claim/assign: actor is the assignee. Changes-requested resume:
-        // actor is the Foreman, previous assignee resumes.
-        if (prevStatus === 'ready' || prevStatus === 'pending' || !task.assigneeId) {
-          task.assigneeId = ev.actorId;
+        // Claim/assign from ready/pending: `actorId` is the assignee's
+        // handle (even for Foreman assignment), unless it names a built-in
+        // actor, in which case the assignee is unknown. Changes-requested
+        // resume: actor is the reviewer, previous assignee resumes (and
+        // stays unknown when never observed).
+        if (prevStatus === 'ready' || prevStatus === 'pending') {
+          task.assigneeId = artisanHandleOf(ev);
+        } else if (!task.assigneeId && ev.actorType === 'artisan') {
+          task.assigneeId = artisanHandleOf(ev);
         }
       } else if (ev.toStatus === 'ready' || ev.toStatus === 'pending') {
         task.assigneeId = null;
@@ -229,6 +266,13 @@ export function reconstructStageAt(
  * `speed`, compressing idle gaps longer than 30s of timeline time so dead
  * air does not stall playback: a compressed gap costs
  * REPLAY_GAP_COMPRESSED_MS / speed real milliseconds to cross.
+ *
+ * The compression rate derives from the ORIGINAL inter-event gap (previous
+ * event to next event), never from the remaining gap. Budgeting a fresh
+ * compressed crossing for the remaining gap on every rAF frame would decay
+ * exponentially (a 60s gap taking ~31s at 1x instead of 2s); with a fixed
+ * rate, incremental frames cross in ~2s/speed total, and scrubbing into
+ * the middle of a gap costs only the proportional remainder.
  */
 export function advanceReplayCursor(
   timeline: ProjectTimelineResponse,
@@ -237,7 +281,7 @@ export function advanceReplayCursor(
   speed: number,
 ): number {
   if (elapsedRealMs <= 0 || speed <= 0) return cursorMs;
-  const { eventMs } = prepare(timeline);
+  const { eventMs, rangeStartMs } = prepare(timeline);
   let cursor = cursorMs;
   let remainingRealMs = elapsedRealMs;
   // Index of the first event strictly after the cursor.
@@ -246,25 +290,29 @@ export function advanceReplayCursor(
     if (nextIdx >= eventMs.length) {
       return cursor + remainingRealMs * speed;
     }
-    const gapMs = eventMs[nextIdx] - cursor;
-    if (gapMs > REPLAY_GAP_COMPRESS_THRESHOLD_MS) {
-      const costRealMs = REPLAY_GAP_COMPRESSED_MS / speed;
-      if (remainingRealMs < costRealMs) {
-        // Partially through the compressed gap: interpolate across it.
-        return cursor + gapMs * (remainingRealMs / costRealMs);
-      }
-      remainingRealMs -= costRealMs;
-      cursor = eventMs[nextIdx];
+    const nextMs = eventMs[nextIdx];
+    const remainingGapMs = nextMs - cursor;
+    if (remainingGapMs <= 0) {
       nextIdx += 1;
-    } else {
-      const costRealMs = gapMs / speed;
-      if (remainingRealMs < costRealMs) {
-        return cursor + remainingRealMs * speed;
-      }
-      remainingRealMs -= costRealMs;
-      cursor = eventMs[nextIdx];
-      nextIdx += 1;
+      continue;
     }
+    // Segment anchor: the previous event, or the window start when the
+    // cursor sits before the first event.
+    const segmentStartMs =
+      nextIdx > 0 ? eventMs[nextIdx - 1] : Math.min(rangeStartMs ?? cursor, cursor);
+    const originalGapMs = nextMs - segmentStartMs;
+    // Timeline milliseconds advanced per real millisecond in this segment.
+    const rate =
+      originalGapMs > REPLAY_GAP_COMPRESS_THRESHOLD_MS
+        ? (originalGapMs * speed) / REPLAY_GAP_COMPRESSED_MS
+        : speed;
+    const costRealMs = remainingGapMs / rate;
+    if (remainingRealMs < costRealMs) {
+      return cursor + remainingRealMs * rate;
+    }
+    remainingRealMs -= costRealMs;
+    cursor = nextMs;
+    nextIdx += 1;
   }
   return cursor;
 }

@@ -151,6 +151,54 @@ const MAX_HANDOFFS_PER_TASK = 100;
 /** Default page for listTasks; total/hasMore ride response headers (M7). */
 const DEFAULT_TASK_LIST_LIMIT = 500;
 
+/** Fields `toTaskSummaryDto` reads; Timeline summaries select only these. */
+const TASK_SUMMARY_SELECT =
+  'projectId parentTaskId title status priority tags requiredCapabilities ' +
+  'preferredCapabilities routingMode blockedBy requireReview assigneeId ' +
+  'budgetUsd usageTotals.totalCostUsd unroutableNotifiedAt revisionCount ' +
+  'archivedAt updatedAt';
+
+/** Fields the Timeline event projection reads. */
+const TIMELINE_ACTIVITY_SELECT =
+  'taskId actorType actorId kind message fromStatus toStatus createdAt';
+
+interface TimelineCursor {
+  createdAt: Date;
+  id: Types.ObjectId;
+}
+
+/**
+ * Opaque Timeline page cursor: base64url of `{ t, id }` — the
+ * (createdAt, _id) boundary event of the previous page. Decoding is
+ * strict (canonical re-encode must match) so hand-rolled or corrupted
+ * cursors are a 400, never a silent restart from the first page.
+ */
+function encodeTimelineCursor(createdAt: Date, id: Types.ObjectId): string {
+  return Buffer.from(JSON.stringify({ t: createdAt.getTime(), id: id.toString() })).toString(
+    'base64url',
+  );
+}
+
+function decodeTimelineCursor(raw: string): TimelineCursor {
+  const invalid = () => new BadRequestException('Timeline "cursor" is malformed');
+  let payload: unknown;
+  try {
+    payload = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+  } catch {
+    throw invalid();
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw invalid();
+  const { t, id, ...rest } = payload as Record<string, unknown>;
+  if (Object.keys(rest).length > 0) throw invalid();
+  if (typeof t !== 'number' || !Number.isSafeInteger(t)) throw invalid();
+  const createdAt = new Date(t);
+  if (Number.isNaN(createdAt.getTime())) throw invalid();
+  if (typeof id !== 'string' || !/^[0-9a-f]{24}$/.test(id)) throw invalid();
+  const objectId = new Types.ObjectId(id);
+  if (encodeTimelineCursor(createdAt, objectId) !== raw) throw invalid();
+  return { createdAt, id: objectId };
+}
+
 const DANGEROUS_METADATA_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /** Recursively strip prototype-pollution keys from free-form metadata. */
@@ -2072,14 +2120,41 @@ export class TasksService {
   }
 
   /**
-   * Project Timeline (Living Workshop, ADR 0020): chronological
-   * TaskActivity events for one Project plus the Task/Artisan summaries
-   * the Replay engine reconstructs the stage from. Events are scoped
-   * strictly to Tasks owned by the resolved Project (no cross-Project
-   * leak); the Task set feeding the `$in` is capped at the 2000 most
-   * recently updated Tasks so a huge Project cannot force an unbounded
-   * query/payload — older Tasks (and their events) fall outside the
-   * Timeline window. `limit` bounds events (earliest first).
+   * Project Timeline (Living Workshop, ADR 0020): one chronological
+   * page of TaskActivity events for one Project plus the Task/Artisan
+   * summaries the Replay engine reconstructs the stage from.
+   *
+   * Coherence (M3): the event page is fetched first and `tasks`
+   * carries summaries for exactly the Tasks those events reference —
+   * every event's Task is present however old it is, and no Task
+   * without an event on the page is included. (Previously `tasks`
+   * was the 2000 most recently updated Tasks while events were the
+   * earliest `limit`, so an event could reference a Task missing
+   * from `tasks` and Replay silently dropped it.)
+   *
+   * Paging (M3): default window is the earliest `limit` events;
+   * `window=recent` is the newest `limit` (still chronological), so
+   * `from`/`to` + `window=recent` returns the recent end of the
+   * range. `nextCursor` pages strictly past the boundary event in
+   * the paging direction (recent -> older, earliest -> newer) using
+   * a strict (createdAt, _id) inequality, so pages never duplicate
+   * or skip the boundary even within same-millisecond clusters.
+   * `eventsTotal` counts the whole `from`/`to` range ignoring the
+   * cursor; `eventsTruncated` means another page exists in the
+   * paging direction. `tasksTotal` counts all Project Tasks and
+   * `tasksTruncated` flags Tasks outside this page's referenced set.
+   *
+   * Work bounds (M2): the Project Task-id set is a lean, `_id`-only
+   * projection served by the {projectId, updatedAt, _id} index, and
+   * the activity page/count use the {taskId, createdAt, _id} index
+   * with lean + select. Activities deliberately do NOT denormalize
+   * `projectId`: legacy rows have no such field and there is no
+   * backfill/migration path, so filtering on it would silently hide
+   * pre-existing history. The residual cost is an `$in` over the
+   * Project's Task ids (ids only, no hydration); removing it needs
+   * a denormalize-and-backfill migration, not a query tweak.
+   * Events are scoped strictly to Tasks owned by the resolved
+   * Project (no cross-Project leak).
    */
   async getProjectTimeline(
     projectId: string,
@@ -2095,44 +2170,93 @@ export class TasksService {
     if (from && to && from.getTime() > to.getTime()) {
       throw new BadRequestException('Timeline "from" must not be after "to"');
     }
+    const cursor = parsed.data.cursor ? decodeTimelineCursor(parsed.data.cursor) : null;
+    const recent = parsed.data.window === 'recent';
     const resolvedProjectId = await this.projectsService.resolveProjectId(projectId);
     assertProjectAccess(actor, resolvedProjectId);
-    const [taskDocs, tasksTotal] = await Promise.all([
-      this.taskModel
-        .find({ projectId: { $eq: String(resolvedProjectId) } })
-        .sort({ updatedAt: -1, _id: -1 })
-        .limit(2000)
-        .exec(),
-      this.taskModel.countDocuments({ projectId: { $eq: String(resolvedProjectId) } }).exec(),
-    ]);
+    const projectIdStr = String(resolvedProjectId);
 
-    const titleById = new Map(taskDocs.map((t) => [t._id.toString(), t.title]));
-    const taskIds = Array.from(titleById.keys());
+    // Lean `_id`-only Task set for the Project (index-covered). Its
+    // length is also `tasksTotal`, so no separate count query.
+    const taskIdDocs = await this.taskModel
+      .find({ projectId: { $eq: projectIdStr } })
+      .select('_id')
+      .lean()
+      .exec();
+    const taskIds = taskIdDocs.map((t) => t._id.toString());
+    const tasksTotal = taskIds.length;
 
-    const activityFilter: Record<string, unknown> = { taskId: { $in: taskIds } };
+    const rangeFilter: Record<string, unknown> = { taskId: { $in: taskIds } };
     if (from || to) {
       const createdAt: Record<string, Date> = {};
       if (from) createdAt.$gte = from;
       if (to) createdAt.$lte = to;
-      activityFilter.createdAt = createdAt;
+      rangeFilter.createdAt = createdAt;
     }
+    // Strict (createdAt, _id) boundary in the paging direction.
+    const pageFilter: Record<string, unknown> = cursor
+      ? {
+          $and: [
+            rangeFilter,
+            {
+              $or: recent
+                ? [
+                    { createdAt: { $lt: cursor.createdAt } },
+                    { createdAt: { $eq: cursor.createdAt }, _id: { $lt: cursor.id } },
+                  ]
+                : [
+                    { createdAt: { $gt: cursor.createdAt } },
+                    { createdAt: { $eq: cursor.createdAt }, _id: { $gt: cursor.id } },
+                  ],
+            },
+          ],
+        }
+      : rangeFilter;
 
-    // window=recent: newest `limit` events, still chronological, so a
-    // long-lived Project's Replay can start from the recent past
-    // instead of silently truncating at the earliest events (M7).
-    const recent = parsed.data.window === 'recent';
+    // Fetch one extra row to learn whether another page exists
+    // (nextCursor/eventsTruncated) without a second query.
     const [activityDocsRaw, eventsTotal] =
       taskIds.length === 0
         ? [[], 0]
         : await Promise.all([
             this.activityModel
-              .find(activityFilter)
+              .find(pageFilter)
               .sort(recent ? { createdAt: -1, _id: -1 } : { createdAt: 1, _id: 1 })
-              .limit(parsed.data.limit)
+              .limit(parsed.data.limit + 1)
+              .select(TIMELINE_ACTIVITY_SELECT)
+              .lean()
               .exec(),
-            this.activityModel.countDocuments(activityFilter).exec(),
+            this.activityModel.countDocuments(rangeFilter).exec(),
           ]);
-    const activityDocs = recent ? [...activityDocsRaw].reverse() : activityDocsRaw;
+    const hasNextPage = activityDocsRaw.length > parsed.data.limit;
+    const pageDocs = hasNextPage ? activityDocsRaw.slice(0, parsed.data.limit) : activityDocsRaw;
+    // Boundary is the last row in paging order (oldest for recent,
+    // newest for earliest) before chronological reversal.
+    const boundary = pageDocs[pageDocs.length - 1];
+    const nextCursor =
+      hasNextPage && boundary ? encodeTimelineCursor(boundary.createdAt, boundary._id) : null;
+    const activityDocs = recent ? [...pageDocs].reverse() : pageDocs;
+
+    // Summaries for exactly the Tasks referenced by this page. The
+    // projectId condition is defense-in-depth: ids already came from
+    // the Project's own Task set via the activity `$in`.
+    const referencedIds = [...new Set(activityDocs.map((a) => a.taskId))];
+    const referencedObjectIds = referencedIds
+      .map((id) => toValidObjectId(id))
+      .filter((id): id is Types.ObjectId => id !== null);
+    const taskDocs =
+      referencedObjectIds.length === 0
+        ? []
+        : await this.taskModel
+            .find({
+              _id: { $in: referencedObjectIds },
+              projectId: { $eq: projectIdStr },
+            })
+            .sort({ updatedAt: -1, _id: -1 })
+            .select(TASK_SUMMARY_SELECT)
+            .lean()
+            .exec();
+    const titleById = new Map(taskDocs.map((t) => [t._id.toString(), t.title]));
 
     const events: TimelineEvent[] = activityDocs.map((a) => ({
       id: a._id.toString(),
@@ -2148,8 +2272,9 @@ export class TasksService {
     }));
 
     // M6: slim roster for non-Foreman actors; a Project-restricted
-    // Artisan only gets Artisans who appear in this Project's events
-    // or Task assignments (plus itself), not the whole workshop roster.
+    // Artisan only gets Artisans who appear in this page's events
+    // or referenced Task assignments (plus itself), not the whole
+    // workshop roster. listArtisans is capped (see ArtisansService).
     let artisans = await this.artisansService.listArtisans(actor);
     if (isProjectRestricted(actor)) {
       const relevant = new Set<string>([actor.actorId.toLowerCase()]);
@@ -2163,27 +2288,29 @@ export class TasksService {
     }
 
     return {
-      projectId: String(resolvedProjectId),
+      projectId: projectIdStr,
       rangeStart: events[0]?.timestamp ?? null,
       rangeEnd: events[events.length - 1]?.timestamp ?? null,
       events,
-      tasks: taskDocs.map(toTaskSummaryDto),
+      tasks: taskDocs.map((t) => toTaskSummaryDto(t as unknown as TaskDocument)),
       artisans,
       eventsTotal,
-      eventsTruncated: eventsTotal > events.length,
+      eventsTruncated: nextCursor !== null,
       tasksTotal,
       tasksTruncated: tasksTotal > taskDocs.length,
+      nextCursor,
     };
   }
 
   /**
    * Artisan Stream feed (Living Workshop, ADR 0020): one Artisan, their
    * active Tasks, and their own activities newest-first. Canonical
-   * activity `actorId` for Artisans is the handle (claim/submit paths
-   * normalize to it), but create/update paths can record a raw body
-   * `actorId`, so match handle and id — unless another Artisan's handle
-   * equals this Artisan's id (handles may be 24-hex), in which case the
-   * id form is dropped so their activities cannot leak into this feed.
+   * activity `actorId` for Artisans is the handle (create/update via
+   * `resolveAttribution`, claim/submit likewise normalize to it), but
+   * legacy rows can carry a raw Artisan id, so match handle and id —
+   * unless another Artisan's legacy handle equals this Artisan's id
+   * (new 24-hex handles are rejected at registration), in which case
+   * the id form is dropped so their activities cannot leak into this feed.
    * `actorType: 'artisan'` keeps Foreman/system rows (e.g. a handle of
    * "foreman") out.
    */

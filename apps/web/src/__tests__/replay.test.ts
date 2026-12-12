@@ -230,12 +230,141 @@ describe('reconstructStageAt', () => {
           message: 'mid-flight',
         }),
       ],
-      [summary('task-1', { status: 'in_progress', assigneeId: 'smith' })],
+      // Present-day summary: different assignee, archived today. Neither
+      // may leak into the seeded past; the assignee is inferred from the
+      // Artisan actor on an in_progress Task instead.
+      [
+        summary('task-1', {
+          status: 'completed',
+          assigneeId: 'present-day-artisan',
+          archivedAt: at(999_000),
+        }),
+      ],
     );
     expect(reconstructStageAt(tl, T0).tasks).toEqual([]);
     expect(reconstructStageAt(tl, T0 + 5_000).tasks[0]).toMatchObject({
       status: 'in_progress',
       assigneeId: 'smith',
+      archivedAt: null,
+    });
+  });
+
+  it('does not leak present assignee/archivedAt when not inferable from the first event', () => {
+    const tl = timeline(
+      [
+        event({
+          timestamp: at(5_000),
+          kind: 'review_resolved',
+          actorType: 'foreman',
+          actorId: 'foreman',
+          fromStatus: 'awaiting_review',
+          toStatus: 'completed',
+          message: 'approved',
+        }),
+      ],
+      [summary('task-1', { assigneeId: 'smith', archivedAt: at(50_000) })],
+    );
+    expect(reconstructStageAt(tl, T0 + 5_000).tasks[0]).toMatchObject({
+      status: 'completed',
+      assigneeId: null,
+      archivedAt: null,
+    });
+
+    // First event `archived`: archivedAt is the event instant, never the
+    // present-day summary value. First event `unarchived`: cleared.
+    const archivedTl = timeline(
+      [
+        event({
+          timestamp: at(5_000),
+          kind: 'archived',
+          actorType: 'foreman',
+          actorId: 'foreman',
+          fromStatus: 'completed',
+          toStatus: 'completed',
+        }),
+      ],
+      [summary('task-1', { archivedAt: at(50_000) })],
+    );
+    expect(reconstructStageAt(archivedTl, T0 + 5_000).tasks[0].archivedAt).toBe(at(5_000));
+
+    const unarchivedTl = timeline(
+      [
+        event({
+          timestamp: at(5_000),
+          kind: 'unarchived',
+          actorType: 'foreman',
+          actorId: 'foreman',
+          fromStatus: 'completed',
+          toStatus: 'completed',
+        }),
+      ],
+      [summary('task-1', { archivedAt: null })],
+    );
+    expect(reconstructStageAt(unarchivedTl, T0 + 5_000).tasks[0].archivedAt).toBeNull();
+  });
+
+  it('never assigns foreman/system; Foreman assign carries the assignee handle', () => {
+    const created = event({
+      timestamp: at(0),
+      kind: 'created',
+      actorType: 'foreman',
+      actorId: 'foreman',
+      toStatus: 'ready',
+    });
+    // Real assign semantics (atomicClaimById): actorType foreman, but
+    // actorId is the assignee's handle.
+    const assignTl = timeline([
+      created,
+      event({
+        timestamp: at(1_000),
+        actorType: 'foreman',
+        actorId: 'smith',
+        fromStatus: 'ready',
+        toStatus: 'in_progress',
+        message: 'Task claimed by smith',
+      }),
+    ]);
+    expect(reconstructStageAt(assignTl, T0 + 1_000).tasks[0]).toMatchObject({
+      status: 'in_progress',
+      assigneeId: 'smith',
+    });
+
+    // A foreman/system actor id itself must never become the assignee.
+    for (const actorId of ['foreman', 'system', 'scheduler']) {
+      const tl = timeline([
+        created,
+        event({
+          timestamp: at(1_000),
+          actorType: actorId === 'foreman' ? 'foreman' : 'system',
+          actorId,
+          fromStatus: 'ready',
+          toStatus: 'in_progress',
+        }),
+      ]);
+      expect(reconstructStageAt(tl, T0 + 1_000).tasks[0]).toMatchObject({
+        status: 'in_progress',
+        assigneeId: null,
+      });
+    }
+
+    // Changes-requested resume as the first observed event: previous
+    // assignee unknown, reviewer must not be assigned.
+    const resumeTl = timeline(
+      [
+        event({
+          timestamp: at(5_000),
+          kind: 'review_resolved',
+          actorType: 'foreman',
+          actorId: 'foreman',
+          fromStatus: 'awaiting_review',
+          toStatus: 'in_progress',
+        }),
+      ],
+      [summary('task-1', { assigneeId: 'smith' })],
+    );
+    expect(reconstructStageAt(resumeTl, T0 + 5_000).tasks[0]).toMatchObject({
+      status: 'in_progress',
+      assigneeId: null,
     });
   });
 
@@ -297,6 +426,47 @@ describe('advanceReplayCursor gap compression', () => {
     const start = T0 + 10 * 60_000;
     expect(advanceReplayCursor(tl, start, 1_000, 2)).toBe(start + 2_000);
     expect(advanceReplayCursor(tl, start, 10_000, 1)).toBe(start + 10_000);
+  });
+
+  it('crosses a 60s gap in ~2s/speed under incremental rAF frames', () => {
+    // Regression: budgeting a fresh compressed crossing for the remaining
+    // gap every frame decayed exponentially (~31s at 1x for a 60s gap).
+    const gapTl = timeline([
+      event({ timestamp: at(0), kind: 'created', toStatus: 'ready' }),
+      event({ timestamp: at(60_000), fromStatus: 'ready', toStatus: 'in_progress' }),
+    ]);
+    const frameMs = 16.7;
+    for (const [speed, expectedMs] of [
+      [1, 2_000],
+      [5, 400],
+    ] as const) {
+      let cursor = T0;
+      let frames = 0;
+      while (cursor < T0 + 60_000 && frames < 10_000) {
+        cursor = advanceReplayCursor(gapTl, cursor, frameMs, speed);
+        frames += 1;
+      }
+      const crossingMs = frames * frameMs;
+      expect(cursor).toBeGreaterThanOrEqual(T0 + 60_000);
+      // Within one frame of the intended compressed crossing time.
+      expect(crossingMs).toBeGreaterThanOrEqual(expectedMs - frameMs);
+      expect(crossingMs).toBeLessThanOrEqual(expectedMs + frameMs);
+    }
+  });
+
+  it('scrubbing into the middle of a gap costs only the proportional remainder', () => {
+    const gapTl = timeline([
+      event({ timestamp: at(0), kind: 'created', toStatus: 'ready' }),
+      event({ timestamp: at(60_000), fromStatus: 'ready', toStatus: 'in_progress' }),
+    ]);
+    // Halfway through the gap: half the 2s compressed cost remains at 1x.
+    expect(advanceReplayCursor(gapTl, T0 + 30_000, 1_000, 1)).toBe(T0 + 60_000);
+    expect(advanceReplayCursor(gapTl, T0 + 30_000, 500, 1)).toBe(T0 + 45_000);
+    // Incremental frames from the scrub point agree.
+    let cursor = T0 + 30_000;
+    for (let i = 0; i < 60; i++) cursor = advanceReplayCursor(gapTl, cursor, 16.7, 1);
+    expect(cursor).toBeGreaterThan(T0 + 59_000);
+    expect(cursor).toBeLessThanOrEqual(T0 + 60_000 + 16.7 * 30);
   });
 });
 
