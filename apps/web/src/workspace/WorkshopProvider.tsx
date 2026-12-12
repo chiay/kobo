@@ -397,7 +397,8 @@ export function WorkshopProvider({
     if (replayRef.current.active) {
       // Live SSE keeps applying to the hidden live store during replay;
       // count it as buffered and let replay-crossing sounds play instead.
-      replayRef.current.noteLiveEvent();
+      // Buffered count tracks Task events only, not presence/heartbeats.
+      if (envelope.type.startsWith('task.')) replayRef.current.noteLiveEvent();
     } else {
       workshopSoundscape.playForEvent(envelope.type);
     }
@@ -619,7 +620,12 @@ export function WorkshopProvider({
           setProjects((prev) =>
             prev.some((p) => p.id === created.id) ? prev : [...prev, created],
           );
+          // Switching Projects must not leave the previous Project's
+          // replay projection or Artisan Stream drawer running.
+          replayRef.current.exit();
+          setArtisanStreamHandle(null);
           setActiveProjectId(created.id);
+          activeProjectIdRef.current = created.id;
           setActiveModal(null);
           await loadWorkspace(created.id);
           return true;

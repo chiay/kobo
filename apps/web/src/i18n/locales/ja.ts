@@ -242,6 +242,7 @@ export const ja: TranslationSchema = {
       ariaLabel: '@{{handle}} の職人ストリーム',
       logAria: '@{{handle}} のライブ活動ストリーム',
       liveBadge: 'ライブ',
+      reconnectingBadge: '再接続中',
       loading: '活動ストリームを読み込み中...',
       loadError: 'この職人のストリームを読み込めませんでした。',
       empty: 'この職人の活動はまだ記録されていません。',
@@ -268,6 +269,7 @@ export const ja: TranslationSchema = {
       eventCounter: 'イベント {{current}} / {{total}}',
       emptyTimeline: 'タイムラインイベントはまだ記録されていません。',
       bufferedLive: 'ライブイベント {{count}} 件をバッファ中',
+      truncatedRange: '最新 {{shown}} / {{total}} 件のイベントを表示中 · {{start}} – {{end}}',
     },
     audio: {
       groupAria: 'ピクセルサウンドスケープ操作',

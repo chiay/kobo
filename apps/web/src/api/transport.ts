@@ -323,7 +323,9 @@ export class AxiosSseWorkshopTransport implements WorkshopTransport {
   async getProjectTimeline(projectId: string, limit = 2000): Promise<ProjectTimelineResponse> {
     const { data } = await this.http.get<ProjectTimelineResponse>(
       `/projects/${encodeURIComponent(projectId)}/timeline`,
-      { params: { limit } },
+      // Replay wants the most recent window (still chronological), with
+      // eventsTruncated/eventsTotal signalling any older history cut off.
+      { params: { limit, window: 'recent' } },
     );
     return data;
   }

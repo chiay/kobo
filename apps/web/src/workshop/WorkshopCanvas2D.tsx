@@ -94,17 +94,22 @@ export function WorkshopCanvas2D({
     transform: { scale: 1, offsetX: 0, offsetY: 0 },
   });
 
-  const { handlePointerDown, handlePointerMove, handlePointerUp, handlePointerLeave } =
-    useCanvasPointerControls({
-      canvasRef,
-      hitBoxesRef,
-      hoveredTargetRef,
-      panRef,
-      onPanChangeRef,
-      onSelectStationRef,
-      onSelectArtisanRef,
-      onHitTargetRef,
-    });
+  const {
+    handlePointerDown,
+    handlePointerMove,
+    handlePointerUp,
+    handlePointerCancel,
+    handlePointerLeave,
+  } = useCanvasPointerControls({
+    canvasRef,
+    hitBoxesRef,
+    hoveredTargetRef,
+    panRef,
+    onPanChangeRef,
+    onSelectStationRef,
+    onSelectArtisanRef,
+    onHitTargetRef,
+  });
 
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -214,10 +219,11 @@ export function WorkshopCanvas2D({
     >
       <canvas
         ref={canvasRef}
+        aria-hidden="true"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
         onPointerLeave={handlePointerLeave}
         className="block h-full w-full touch-none [image-rendering:pixelated]"
       />

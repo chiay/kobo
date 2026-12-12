@@ -52,6 +52,16 @@ export function ReplayTransportBar() {
       minute: '2-digit',
       second: '2-digit',
     }).format(new Date(ms));
+  const formatRangeDate = (iso: string | null) =>
+    iso
+      ? new Intl.DateTimeFormat(i18n.resolvedLanguage || 'en', {
+          year: 'numeric',
+          month: 'short',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        }).format(new Date(iso))
+      : '—';
 
   return (
     <div
@@ -131,6 +141,16 @@ export function ReplayTransportBar() {
             {t('workshop.replay.bufferedLive', { count: replay.bufferedLiveCount })}
           </span>
         )}
+        {timeline?.eventsTruncated && (
+          <span className="rounded-full border border-amber-700/70 bg-amber-950/60 px-2 py-0.5 text-[11px] text-amber-200">
+            {t('workshop.replay.truncatedRange', {
+              shown: timeline.events.length,
+              total: timeline.eventsTotal ?? timeline.events.length,
+              start: formatRangeDate(timeline.rangeStart),
+              end: formatRangeDate(timeline.rangeEnd),
+            })}
+          </span>
+        )}
 
         <button
           type="button"
@@ -148,7 +168,7 @@ export function ReplayTransportBar() {
             type="range"
             min={startMs}
             max={Math.max(endMs, startMs + 1)}
-            step={100}
+            step={Math.max(1, Math.round((endMs - startMs) / 1000))}
             value={Math.min(Math.max(cursorMs, startMs), endMs)}
             onChange={(e) => replay.seek(Number(e.target.value))}
             aria-label={t('workshop.replay.scrubberAria')}
@@ -168,7 +188,10 @@ export function ReplayTransportBar() {
       )}
 
       {activeEvent && (
-        <p className="mt-1.5 truncate text-xs text-stone-300" aria-live="polite">
+        <p
+          className="mt-1.5 truncate text-xs text-stone-300"
+          aria-live={replay.playing && replay.speed > 2 ? 'off' : 'polite'}
+        >
           <span className="font-mono text-amber-200">@{activeEvent.actorId}</span>{' '}
           {activeEvent.message}
           <span className="text-stone-500"> — {activeEvent.taskTitle}</span>

@@ -4273,6 +4273,113 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       });
     });
 
+    it('M2/M3: recent window + cursor paging are coherent and dup-free; malformed cursor 400', async () => {
+      const { projectA } = await seedTimeline('cursor');
+      // Three more Tasks (one `created` event each) so the Project has
+      // more Tasks/events than a small page references.
+      for (const title of ['Timeline extra one', 'Timeline extra two', 'Timeline extra three']) {
+        await axios.post(`${apiUrl}/tasks`, { projectId: projectA.id, title });
+      }
+      type TimelinePage = {
+        events: Array<{ id: string; taskId: string; timestamp: string }>;
+        tasks: Array<{ id: string }>;
+        eventsTotal: number;
+        eventsTruncated: boolean;
+        tasksTotal: number;
+        tasksTruncated: boolean;
+        nextCursor: string | null;
+      };
+      const getPage = async (params: Record<string, unknown>): Promise<TimelinePage> =>
+        (await axios.get(`${apiUrl}/projects/${projectA.id}/timeline`, { params })).data;
+
+      const full = await getPage({ limit: 2000 });
+      const allIds = full.events.map((e) => e.id);
+      expect(allIds.length).toBeGreaterThanOrEqual(7);
+      expect(full.eventsTotal).toBe(allIds.length);
+      expect(full.eventsTruncated).toBe(false);
+      expect(full.nextCursor).toBeNull();
+      expect(full.tasksTotal).toBe(5);
+      // Full page references every Task, so nothing is truncated away.
+      expect(full.tasks).toHaveLength(5);
+      expect(full.tasksTruncated).toBe(false);
+
+      // window=recent: newest events, still chronological, with
+      // coherent tasks (exactly the referenced set, all present).
+      const recentPage = await getPage({ limit: 2, window: 'recent' });
+      expect(recentPage.events.map((e) => e.id)).toEqual(allIds.slice(-2));
+      expect(recentPage.eventsTruncated).toBe(true);
+      expect(recentPage.eventsTotal).toBe(allIds.length);
+      expect(recentPage.nextCursor).toBeTruthy();
+      expect(new Set(recentPage.tasks.map((t) => t.id))).toEqual(
+        new Set(recentPage.events.map((e) => e.taskId)),
+      );
+      expect(recentPage.tasksTotal).toBe(5);
+      expect(recentPage.tasksTruncated).toBe(true);
+
+      // Cursor paging to older events: union is the whole timeline,
+      // no duplicates, no omissions, ends with a null cursor.
+      const recentIds = [...recentPage.events.map((e) => e.id)];
+      let cursor: string | null = recentPage.nextCursor;
+      while (cursor) {
+        const page: TimelinePage = await getPage({ limit: 2, window: 'recent', cursor });
+        // Every event's Task summary rides along on its page.
+        const pageTaskIds = new Set(page.tasks.map((t) => t.id));
+        expect(page.events.every((e) => pageTaskIds.has(e.taskId))).toBe(true);
+        recentIds.unshift(...page.events.map((e) => e.id));
+        cursor = page.nextCursor;
+        if (!cursor) expect(page.eventsTruncated).toBe(false);
+      }
+      expect(recentIds).toEqual(allIds);
+      expect(new Set(recentIds).size).toBe(allIds.length);
+
+      // Earliest window pages to strictly newer events, same union.
+      const earliestIds: string[] = [];
+      let earliestCursor: string | null = null;
+      do {
+        const page: TimelinePage = await getPage({
+          limit: 3,
+          ...(earliestCursor ? { cursor: earliestCursor } : {}),
+        });
+        earliestIds.push(...page.events.map((e) => e.id));
+        earliestCursor = page.nextCursor;
+      } while (earliestCursor);
+      expect(earliestIds).toEqual(allIds);
+
+      // from/to + window=recent returns the recent end of the range,
+      // and the cursor stays inside the range.
+      const from = full.events[1].timestamp;
+      const to = full.events[full.events.length - 1].timestamp;
+      const inRange = full.events.filter((e) => e.timestamp >= from && e.timestamp <= to);
+      const rangedRecent = await getPage({ from, to, limit: 2, window: 'recent' });
+      expect(rangedRecent.events.map((e) => e.id)).toEqual(inRange.slice(-2).map((e) => e.id));
+      expect(rangedRecent.eventsTotal).toBe(inRange.length);
+      expect(rangedRecent.nextCursor).toBeTruthy();
+      const rangedOlder = await getPage({
+        from,
+        to,
+        limit: 2,
+        window: 'recent',
+        cursor: rangedRecent.nextCursor,
+      });
+      expect(rangedOlder.events.map((e) => e.id)).toEqual(inRange.slice(-4, -2).map((e) => e.id));
+      expect(rangedOlder.eventsTotal).toBe(inRange.length);
+
+      // Malformed cursors are 400, never a silent first page: bad
+      // charset, non-JSON payload, and wrong payload shape.
+      for (const bad of [
+        'bad!!cursor',
+        Buffer.from('not json').toString('base64url'),
+        Buffer.from(JSON.stringify({ t: 'soon', id: 'nope' })).toString('base64url'),
+        Buffer.from(JSON.stringify({ t: 0, id: 'a'.repeat(24), extra: true })).toString(
+          'base64url',
+        ),
+      ]) {
+        await expect(
+          axios.get(`${apiUrl}/projects/${projectA.id}/timeline`, { params: { cursor: bad } }),
+        ).rejects.toMatchObject({ response: { status: 400 } });
+      }
+    });
+
     it("returns only that Artisan's activities newest-first, with active Tasks; 404 unknown", async () => {
       await seedTimeline('three');
       const smithRes = await axios.get(`${apiUrl}/artisans/timeline-smith-three/activities`);

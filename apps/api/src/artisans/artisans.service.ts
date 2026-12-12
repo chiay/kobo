@@ -271,10 +271,32 @@ export class ArtisansService implements OnModuleInit {
     return updated ?? doc;
   }
 
+  /**
+   * Roster read, capped at the 1000 earliest-registered Artisans
+   * (M2: the Timeline embeds this list, so it must not be unbounded).
+   * Order is unchanged for rosters under the cap; beyond it, later
+   * registrations are omitted from roster/Timeline responses (direct
+   * id/handle lookups are unaffected). Lean + select only the fields
+   * `toArtisanDto` reads — notably not `slotReservedAt`. Absent
+   * `scopes`/`allowedProjectIds` stay absent under lean, preserving
+   * the unset-vs-empty RBAC distinction.
+   */
   async listArtisans(actor?: KoboActor): Promise<Artisan[]> {
     const now = this.clock.now();
-    const docs = await this.artisanModel.find().sort({ createdAt: 1 }).exec();
-    return docs.map((d) => projectArtisanDtoForActor(toArtisanDto(d, now), actor));
+    const docs = await this.artisanModel
+      .find()
+      .sort({ createdAt: 1, _id: 1 })
+      .limit(1000)
+      .select(
+        'handle name capabilities scopes allowedProjectIds spriteConfig ' +
+          'currentTaskId maxConcurrentTasks activeTaskIds usageTotals ' +
+          'apiKeyHash lastSeenAt createdAt updatedAt',
+      )
+      .lean()
+      .exec();
+    return docs.map((d) =>
+      projectArtisanDtoForActor(toArtisanDto(d as unknown as ArtisanDocument, now), actor),
+    );
   }
 
   async findByIdOrHandle(idOrHandle: string): Promise<ArtisanDocument | null> {

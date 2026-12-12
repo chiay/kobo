@@ -114,3 +114,35 @@ and status post, so history is a projection problem, not new state.
   consumers must treat it as a window, not an audit export.
 - Open local mode (`KOBO_REQUIRE_AUTH=false`) remains a trust boundary
   for these read endpoints, consistent with the other read surfaces.
+
+## Addendum (2026-12-12): post-merge adversarial-review follow-up
+
+The 16 medium findings from the post-merge review of PR #13 were fixed
+locally (two — 24-hex handle shadowing and forged body `actorId` — had
+already been closed by the PR #14 RBAC hardening):
+
+- **Replay:** idle-gap compression rate derives from the original
+  inter-event gap, so incremental rAF frames cross a 60s gap in ~2s at
+  1x (previously exponential decay stalled playback); seed state never
+  leaks present-day assignee/`archivedAt`, and non-Artisan actors are
+  never seeded as assignees; creating a Project exits Replay and
+  closes the Artisan Stream drawer.
+- **Artisan Stream:** no synthesized live entries — only real
+  server-attributed activities append directly, other Task events
+  trigger a debounced refetch, with periodic/focus/reconnect resync,
+  id-only dedupe, a 200-entry cap, and a badge bound to stream status.
+- **Timeline:** `window=recent` is what Replay fetches (with a
+  truncated-range label); opaque `(createdAt, _id)` cursor paging,
+  page-referenced Task summaries only, lean/select queries and
+  supporting indexes bound the work, and the roster is capped at 1000.
+  Activities are deliberately not denormalized with `projectId`:
+  legacy rows lack the field and there is no backfill path, so
+  filtering on it would hide pre-existing history; the residual cost
+  is an ids-only `$in` over the Project's Tasks.
+- **Hit-testing/pointer:** targets resolve by visual z-order (footY),
+  one desk target per alcove, touch targets expand toward 24 CSS px,
+  the transform stays exact below 260px, and pan gestures (tracked by
+  pointerId/button/max-distance, cancel never selects) cannot end in
+  a click.
+- **Soundscape:** oscillators are only created while the context is
+  running, voices are capped, and volume rides a master gain.

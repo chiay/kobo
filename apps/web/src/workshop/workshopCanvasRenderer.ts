@@ -87,9 +87,49 @@ export interface ActorRuntime {
 }
 
 export interface CanvasHitBoxes {
-  /** Populated every frame in render order; see hitTest.ts. */
+  /** Populated every frame; each target's `z` is its drawable footY (see hitTest.ts). */
   targets: StageHitTarget[];
   transform: StageTransform;
+}
+
+/** Minimal Artisan shape needed to place workbench desk hit targets. */
+export interface DeskArtisanLike {
+  activeTaskId: string | null;
+  station: string;
+  alcove: CraftAlcoveId;
+}
+
+/**
+ * One workbench desk task target per craft alcove (M13): the desk shows a
+ * single unrolled scroll, so overlapping per-Artisan targets would make the
+ * opened Task depend on array order rather than anything visible. The first
+ * busy Artisan in each alcove (projection order) provides the desk Task;
+ * other Artisans' Tasks stay reachable via their sprites / the Scroll Board.
+ */
+export function buildWorkbenchDeskHitTargets(
+  artisans: readonly DeskArtisanLike[],
+  layout: RoomLayout,
+): StageHitTarget[] {
+  const seenAlcoves = new Set<CraftAlcoveId>();
+  const targets: StageHitTarget[] = [];
+  for (const art of artisans) {
+    if (!art.activeTaskId || art.station !== 'workbenches') continue;
+    if (seenAlcoves.has(art.alcove)) continue;
+    seenAlcoves.add(art.alcove);
+    const pos = layout.alcoves[art.alcove];
+    targets.push({
+      kind: 'task',
+      taskId: art.activeTaskId,
+      station: 'workbenches',
+      x: pos.x + 6,
+      y: pos.y + 10,
+      w: 24,
+      h: 10,
+      // Slightly above the alcove furniture (footY pos.y + 28).
+      z: pos.y + 28.5,
+    });
+  }
+  return targets;
 }
 
 export interface FrameRenderParams {
@@ -321,6 +361,9 @@ export function renderWorkshopCanvasFrame(args: {
   const worldW = layout.cols * TILE_SIZE;
   const worldH = layout.rows * TILE_SIZE;
 
+  // Minimum drawing size keeps the room legible on narrow viewports; the
+  // canvas CSS box may be smaller, squeezing the image. The transform
+  // carries cssW/cssH so hit-testing scales by the same squeeze (M14).
   const cssW = Math.max(viewport.clientWidth || 320, 260);
   const cssH = Math.max(viewport.clientHeight || (p.mode === 'atelier' ? 460 : 240), 180);
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -367,7 +410,7 @@ export function renderWorkshopCanvasFrame(args: {
   const offsetX = Math.round((cssW - worldW * scale) / 2 + camPanX * scale);
   const offsetY = Math.round((cssH - worldH * scale) / 2 + camPanY * scale);
 
-  hitBoxes.transform = { scale, offsetX, offsetY };
+  hitBoxes.transform = { scale, offsetX, offsetY, cssW, cssH };
 
   ctx.translate(offsetX, offsetY);
   ctx.scale(scale, scale);
@@ -448,9 +491,11 @@ export function renderWorkshopCanvasFrame(args: {
     });
   }
 
-  // Populate hit targets in render order (background first): station
-  // furniture, then task scrolls / the Review Counter lantern, then
-  // Artisan sprites (appended below) so foreground wins hit-testing.
+  // Populate hit targets with `z` = the footY each drawable is depth-sorted
+  // by above, so hit priority matches visual stacking (M13). Scrolls and the
+  // lantern sit slightly above their furniture; Artisan sprites (appended
+  // below) carry their own footY, so one behind a station loses to it and
+  // one in front wins.
   const hitTargets: StageHitTarget[] = [
     {
       kind: 'station',
@@ -459,6 +504,7 @@ export function renderWorkshopCanvasFrame(args: {
       y: layout.scrollBoard.y,
       w: 48,
       h: 36,
+      z: layout.scrollBoard.y + 34,
     },
     ...(['forge', 'scriptorium', 'carpentry', 'alchemy'] as const).map((a): StageHitTarget => ({
       kind: 'station',
@@ -467,6 +513,7 @@ export function renderWorkshopCanvasFrame(args: {
       y: layout.alcoves[a].y,
       w: 40,
       h: 32,
+      z: layout.alcoves[a].y + 28,
     })),
     {
       kind: 'station',
@@ -475,6 +522,7 @@ export function renderWorkshopCanvasFrame(args: {
       y: layout.reviewCounter.y,
       w: 48,
       h: 32,
+      z: layout.reviewCounter.y + 30,
     },
     {
       kind: 'station',
@@ -483,6 +531,7 @@ export function renderWorkshopCanvasFrame(args: {
       y: layout.completedShelf.y,
       w: 48,
       h: 40,
+      z: layout.completedShelf.y + 38,
     },
   ];
 
@@ -496,28 +545,22 @@ export function renderWorkshopCanvasFrame(args: {
       y: layout.scrollBoard.y + 8 + Math.floor(i / 6) * 9,
       w: 5,
       h: 7,
+      z: layout.scrollBoard.y + 34.5,
     });
   });
 
-  // Workbench task scrolls: the unrolled scroll / plank on each busy
-  // Artisan's craft alcove desk opens that Artisan's active Task.
-  const alcoveTaskCount = new Map<CraftAlcoveId, number>();
-  for (const art of p.projection.artisans) {
-    if (!art.activeTaskId || art.station !== 'workbenches') continue;
-    const alcoveKey = art.craftAlcove ?? archetypeToAlcove(art.spriteConfig.archetype);
-    const slot = alcoveTaskCount.get(alcoveKey) ?? 0;
-    alcoveTaskCount.set(alcoveKey, slot + 1);
-    const pos = layout.alcoves[alcoveKey];
-    hitTargets.push({
-      kind: 'task',
-      taskId: art.activeTaskId,
-      station: 'workbenches',
-      x: pos.x + 6 + (slot % 2) * 4,
-      y: pos.y + 10 + Math.floor(slot / 2) * 3,
-      w: 24,
-      h: 10,
-    });
-  }
+  // Workbench desk scroll: one target per alcove (see
+  // buildWorkbenchDeskHitTargets).
+  hitTargets.push(
+    ...buildWorkbenchDeskHitTargets(
+      p.projection.artisans.map((art) => ({
+        activeTaskId: art.activeTaskId,
+        station: art.station,
+        alcove: art.craftAlcove ?? archetypeToAlcove(art.spriteConfig.archetype),
+      })),
+      layout,
+    ),
+  );
 
   // Review Counter chochin lantern opens the Review Queue.
   hitTargets.push({
@@ -526,6 +569,7 @@ export function renderWorkshopCanvasFrame(args: {
     y: layout.reviewCounter.y + 1,
     w: 12,
     h: 14,
+    z: layout.reviewCounter.y + 30.5,
   });
 
   const frameIndex =
@@ -554,6 +598,7 @@ export function renderWorkshopCanvasFrame(args: {
       y: item.y,
       w: SPRITE_W,
       h: SPRITE_H,
+      z: item.footY,
     });
 
     drawables.push({
