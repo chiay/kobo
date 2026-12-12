@@ -1,5 +1,10 @@
 import { useCallback, useMemo, useState } from 'react';
-import { createEmptyUsageRollup, type Artisan, type Task } from '@kobo/shared';
+import {
+  DEFAULT_ARTISAN_SCOPES,
+  createEmptyUsageRollup,
+  type Artisan,
+  type Task,
+} from '@kobo/shared';
 import {
   projectWorkshopScene,
   type CelebrationRecord,
@@ -19,6 +24,8 @@ const DEMO_CAST: Artisan[] = [
     handle: 'tetsu-smith',
     name: 'Tetsu Forge',
     capabilities: ['backend', 'rust'],
+    scopes: [...DEFAULT_ARTISAN_SCOPES],
+    allowedProjectIds: null,
     spriteConfig: {
       archetype: 'blacksmith',
       primaryColor: '#b45309',
@@ -43,6 +50,8 @@ const DEMO_CAST: Artisan[] = [
     handle: 'fumi-scribe',
     name: 'Fumi Ink',
     capabilities: ['docs', 'review'],
+    scopes: [...DEFAULT_ARTISAN_SCOPES],
+    allowedProjectIds: null,
     spriteConfig: {
       archetype: 'scribe',
       primaryColor: '#1d4ed8',
@@ -67,6 +76,8 @@ const DEMO_CAST: Artisan[] = [
     handle: 'kiri-joiner',
     name: 'Kiri Cedar',
     capabilities: ['frontend', 'pixel-art'],
+    scopes: [...DEFAULT_ARTISAN_SCOPES],
+    allowedProjectIds: null,
     spriteConfig: {
       archetype: 'carpenter',
       primaryColor: '#15803d',
@@ -91,6 +102,8 @@ const DEMO_CAST: Artisan[] = [
     handle: 'hoshi-alch',
     name: 'Hoshi Flask',
     capabilities: ['mcp', 'testing'],
+    scopes: [...DEFAULT_ARTISAN_SCOPES],
+    allowedProjectIds: null,
     spriteConfig: {
       archetype: 'alchemist',
       primaryColor: '#6d28d9',

@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import i18n from '../i18n';
 import {
+  DEFAULT_ARTISAN_SCOPES,
   computeSubtaskRollup,
   createDefaultReviewPolicy,
   createEmptyUsageRollup,
@@ -11,12 +12,15 @@ import {
   type ArchiveCompletedResult,
   type ArchiveTaskResult,
   type Artisan,
+  type CreatePlaybookInput,
   type CreateProjectInput,
   type CreateTaskInput,
   type ListTasksQuery,
   type ArtisanActivityFeedResponse,
   type PendingReviewItem,
   type Project,
+  type ProjectPlaybook,
+  type TaskHandoff,
   type ProjectTimelineResponse,
   type TaskActivity,
   type TimelineEvent,
@@ -24,6 +28,8 @@ import {
   type Task,
   type TaskDetail,
   type UnarchiveTaskResult,
+  type UpdateArtisanInput,
+  type UpdatePlaybookInput,
   type UpdateProjectInput,
   type UpdateTaskInput,
   type WorkshopEventEnvelope,
@@ -171,6 +177,8 @@ class FakeWorkshopTransport implements WorkshopTransport {
       subtasks,
       subtaskRollup: computeSubtaskRollup(subtasks.map((s) => s.status)),
       activities,
+      incomingHandoffs: this.incomingHandoffsByTask.get(taskId) ?? [],
+      outgoingHandoffs: [],
     };
   }
 
@@ -264,6 +272,8 @@ class FakeWorkshopTransport implements WorkshopTransport {
       handle: input.handle,
       name: input.name,
       capabilities: input.capabilities ?? [],
+      scopes: [...DEFAULT_ARTISAN_SCOPES],
+      allowedProjectIds: null,
       spriteConfig: input.spriteConfig ?? {
         archetype: 'blacksmith',
         primaryColor: '#c2410c',
@@ -295,6 +305,59 @@ class FakeWorkshopTransport implements WorkshopTransport {
     if (!art) throw new Error('Artisan not found');
     art.hasApiKey = false;
     return { ...art };
+  }
+
+  lastUpdateArtisan: { id: string; input: UpdateArtisanInput } | null = null;
+
+  async updateArtisan(id: string, input: UpdateArtisanInput): Promise<Artisan> {
+    const art = this.artisans.find((a) => a.id === id);
+    if (!art) throw new Error('Artisan not found');
+    this.lastUpdateArtisan = { id, input };
+    Object.assign(art, input, { updatedAt: new Date().toISOString() });
+    return { ...art };
+  }
+
+  playbooks: ProjectPlaybook[] = [];
+  incomingHandoffsByTask = new Map<string, TaskHandoff[]>();
+
+  async listPlaybooks(projectId?: string): Promise<ProjectPlaybook[]> {
+    return this.playbooks.filter(
+      (playbook) => playbook.projectId === null || playbook.projectId === projectId,
+    );
+  }
+
+  async createPlaybook(input: CreatePlaybookInput): Promise<ProjectPlaybook> {
+    const now = new Date().toISOString();
+    const playbook: ProjectPlaybook = {
+      id: `playbook-${this.playbooks.length + 1}`,
+      projectId: input.projectId ?? null,
+      slug: input.slug,
+      title: input.title,
+      description: input.description ?? '',
+      template: input.template,
+      variables: (input.variables ?? []).map((variable) => ({
+        name: variable.name,
+        description: variable.description ?? '',
+        required: variable.required ?? false,
+        ...(variable.defaultValue ? { defaultValue: variable.defaultValue } : {}),
+      })),
+      tags: input.tags ?? [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.playbooks.push(playbook);
+    return playbook;
+  }
+
+  async updatePlaybook(id: string, input: UpdatePlaybookInput): Promise<ProjectPlaybook> {
+    const playbook = this.playbooks.find((candidate) => candidate.id === id);
+    if (!playbook) throw new Error('Playbook not found');
+    Object.assign(playbook, input, { updatedAt: new Date().toISOString() });
+    return { ...playbook };
+  }
+
+  async deletePlaybook(id: string): Promise<void> {
+    this.playbooks = this.playbooks.filter((playbook) => playbook.id !== id);
   }
 
   async assignTask(taskId: string, assigneeId: string): Promise<Task> {
@@ -769,6 +832,8 @@ describe('Dashboard & Workshop Stage Seam', () => {
         handle: 'smith-1',
         name: 'Smith One',
         capabilities: ['backend'],
+        scopes: [...DEFAULT_ARTISAN_SCOPES],
+        allowedProjectIds: null,
         spriteConfig: { archetype: 'blacksmith', primaryColor: '#c2410c', accentColor: '#fbbf24' },
         presenceStatus: 'working',
         currentTaskId: 't-1',
@@ -785,6 +850,8 @@ describe('Dashboard & Workshop Stage Seam', () => {
         handle: 'scribe-1',
         name: 'Scribe One',
         capabilities: ['review'],
+        scopes: [...DEFAULT_ARTISAN_SCOPES],
+        allowedProjectIds: null,
         spriteConfig: { archetype: 'scribe', primaryColor: '#1d4ed8', accentColor: '#93c5fd' },
         presenceStatus: 'idle',
         currentTaskId: null,
@@ -1021,6 +1088,8 @@ describe('Dashboard & Workshop Stage Seam', () => {
         handle: 'smith-1',
         name: 'Smith',
         capabilities: [],
+        scopes: [...DEFAULT_ARTISAN_SCOPES],
+        allowedProjectIds: null,
         spriteConfig: { archetype: 'blacksmith', primaryColor: '#c2410c', accentColor: '#fbbf24' },
         presenceStatus: 'working',
         currentTaskId: 't-craft-1',
@@ -1037,6 +1106,8 @@ describe('Dashboard & Workshop Stage Seam', () => {
         handle: 'alch-1',
         name: 'Alchemist',
         capabilities: [],
+        scopes: [...DEFAULT_ARTISAN_SCOPES],
+        allowedProjectIds: null,
         spriteConfig: { archetype: 'alchemist', primaryColor: '#4338ca', accentColor: '#38bdf8' },
         presenceStatus: 'working',
         currentTaskId: 't-craft-2',
@@ -1053,6 +1124,8 @@ describe('Dashboard & Workshop Stage Seam', () => {
         handle: 'carp-1',
         name: 'Carpenter',
         capabilities: [],
+        scopes: [...DEFAULT_ARTISAN_SCOPES],
+        allowedProjectIds: null,
         spriteConfig: { archetype: 'carpenter', primaryColor: '#15803d', accentColor: '#fde68a' },
         presenceStatus: 'idle',
         currentTaskId: null,
@@ -1069,6 +1142,8 @@ describe('Dashboard & Workshop Stage Seam', () => {
         handle: 'scribe-1',
         name: 'Scribe',
         capabilities: [],
+        scopes: [...DEFAULT_ARTISAN_SCOPES],
+        allowedProjectIds: null,
         spriteConfig: { archetype: 'scribe', primaryColor: '#1d4ed8', accentColor: '#93c5fd' },
         presenceStatus: 'idle',
         currentTaskId: null,
@@ -1289,6 +1364,8 @@ describe('Dashboard & Workshop Stage Seam', () => {
       handle: 'alch-1',
       name: 'Alchemist',
       capabilities: ['alchemy'],
+      scopes: [...DEFAULT_ARTISAN_SCOPES],
+      allowedProjectIds: null,
       spriteConfig: { archetype: 'alchemist', primaryColor: '#4338ca', accentColor: '#38bdf8' },
       presenceStatus: 'working',
       currentTaskId: 't-1',
@@ -3122,6 +3199,8 @@ describe('Frontend SSE Reconnect & Boot Recovery Seam', () => {
       subtasks: [],
       subtaskRollup: computeSubtaskRollup([]),
       activities: [],
+      incomingHandoffs: [],
+      outgoingHandoffs: [],
     });
 
     return { transport, project, task, listProjectsSpy, listTasksSpy, getTaskSpy };
@@ -3164,6 +3243,8 @@ describe('Frontend SSE Reconnect & Boot Recovery Seam', () => {
         subtasks: [],
         subtaskRollup: computeSubtaskRollup([]),
         activities: [],
+        incomingHandoffs: [],
+        outgoingHandoffs: [],
       });
 
       // Fatal HTTP error sets EventSource.CLOSED — native browser would never retry
@@ -3523,6 +3604,186 @@ describe('Frontend SSE Reconnect & Boot Recovery Seam', () => {
     expect(screen.getByText(/Round 1 — Changes Requested/i)).toBeInTheDocument();
     expect(screen.getByText('Please link the issue')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Approve & Complete/i })).not.toBeInTheDocument();
+  });
+
+  it('edits Artisan Access & Scopes with presets and distinct all-vs-no projects', async () => {
+    const user = userEvent.setup();
+    const now = '2026-11-29T12:00:00.000Z';
+    const transport = new FakeWorkshopTransport({
+      artisans: [
+        {
+          id: 'a-1',
+          handle: 'smith-1',
+          name: 'Smith One',
+          capabilities: ['backend'],
+          scopes: [...DEFAULT_ARTISAN_SCOPES],
+          allowedProjectIds: null,
+          spriteConfig: {
+            archetype: 'blacksmith',
+            primaryColor: '#c2410c',
+            accentColor: '#fbbf24',
+          },
+          presenceStatus: 'idle',
+          currentTaskId: null,
+          maxConcurrentTasks: 1,
+          activeTaskIds: [],
+          usageTotals: createEmptyUsageRollup(),
+          hasApiKey: true,
+          lastSeenAt: now,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    });
+    render(<App transport={transport} />);
+
+    await user.click(await screen.findByRole('button', { name: /Artisans \(1\)/i }));
+    await user.click(screen.getByRole('button', { name: /Access & Scopes/i }));
+    expect(screen.getByText(/Access & Scopes — @smith-1/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/tasks:read/i)).toBeChecked();
+    expect(screen.getByLabelText(/tasks:create/i)).not.toBeChecked();
+    expect(screen.getByLabelText(/All projects/i)).toBeChecked();
+
+    // Read-Only preset narrows scopes; specific-projects with none
+    // selected is the distinct "no projects" state ([]), not all (null).
+    await user.click(screen.getByRole('button', { name: /^Read-Only$/i }));
+    expect(screen.getByLabelText(/tasks:claim/i)).not.toBeChecked();
+    expect(screen.getByLabelText(/telemetry:read/i)).toBeChecked();
+    await user.click(screen.getByLabelText(/Specific projects only/i));
+    expect(screen.getByText(/cannot access any project/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: /Default Workshop/i }));
+    await user.click(screen.getByRole('button', { name: /Save Access/i }));
+
+    expect(transport.lastUpdateArtisan).toEqual({
+      id: 'a-1',
+      input: {
+        scopes: ['tasks:read', 'prompts:read', 'telemetry:read'],
+        allowedProjectIds: ['proj-default'],
+      },
+    });
+    expect(await screen.findByText(/Access saved/i)).toBeInTheDocument();
+  });
+
+  it('manages Playbooks in Project Settings with an escaped live preview', async () => {
+    const user = userEvent.setup();
+    const now = '2026-11-29T12:00:00.000Z';
+    const transport = new FakeWorkshopTransport();
+    transport.playbooks = [
+      {
+        id: 'pb-1',
+        projectId: 'proj-default',
+        slug: 'execute-safely',
+        title: 'Execute Safely',
+        description: 'Safe execution brief',
+        template: 'Build {{feature}} for {{audience}}.',
+        variables: [
+          { name: 'feature', description: 'Feature name', required: true },
+          { name: 'audience', description: '', required: false, defaultValue: 'the Foreman' },
+        ],
+        tags: ['execution'],
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+    render(<App transport={transport} />);
+
+    await user.click(await screen.findByRole('button', { name: /Project Settings/i }));
+    expect(await screen.findByText('Execute Safely')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^Edit$/i }));
+    // Default value interpolates; missing required value stays a placeholder.
+    expect(screen.getByText('Build {{feature}} for the Foreman.')).toBeInTheDocument();
+    await user.type(screen.getByLabelText(/Sample value for feature/i), '<b>lantern</b>');
+    // Rendered as text, never raw HTML.
+    expect(screen.getByText('Build <b>lantern</b> for the Foreman.')).toBeInTheDocument();
+    expect(document.querySelector('pre b')).toBeNull();
+
+    await user.clear(screen.getByLabelText(/Title/i));
+    await user.type(screen.getByLabelText(/Title/i), 'Execute Very Safely');
+    await user.click(screen.getByRole('button', { name: /Save Playbook/i }));
+    expect(await screen.findByText('Execute Very Safely')).toBeInTheDocument();
+    expect(transport.playbooks[0].title).toBe('Execute Very Safely');
+
+    await user.click(screen.getByRole('button', { name: /^Delete$/i }));
+    await user.click(screen.getByRole('button', { name: /Confirm delete/i }));
+    expect(await screen.findByText(/No playbooks yet/i)).toBeInTheDocument();
+    expect(transport.playbooks).toHaveLength(0);
+  });
+
+  it('shows the Upstream Handoffs panel above the Task description', async () => {
+    const user = userEvent.setup();
+    const now = '2026-11-29T12:00:00.000Z';
+    const downstream: Task = {
+      id: 't-down',
+      projectId: 'proj-default',
+      parentTaskId: null,
+      title: 'Polish downstream lantern',
+      description: 'Downstream description text',
+      status: 'ready',
+      priority: 1,
+      tags: [],
+      requiredCapabilities: [],
+      preferredCapabilities: [],
+      routingMode: 'strict',
+      budgetUsd: null,
+      usageTotals: createEmptyUsageRollup(),
+      unroutableNotifiedAt: null,
+      blockedBy: ['t-up'],
+      scheduledAt: null,
+      requireReview: false,
+      assigneeId: null,
+      leaseDurationSeconds: 900,
+      leaseExpiresAt: null,
+      retryCount: 0,
+      maxRetries: 3,
+      result: null,
+      failureReason: null,
+      reviewChecklist: [],
+      reviewRounds: [],
+      revisionCount: 0,
+      preferredAssigneeId: null,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const transport = new FakeWorkshopTransport({ tasks: [downstream] });
+    transport.incomingHandoffsByTask.set('t-down', [
+      {
+        id: 'handoff-1',
+        projectId: 'proj-default',
+        fromTaskId: 't-up',
+        toTaskIds: [],
+        fromArtisan: 'smith-1',
+        summary: 'Frame is forged and tempered.',
+        decisions: ['Use the amber glass'],
+        caveats: ['Glass is fragile until cooled'],
+        nextSteps: ['Polish the frame'],
+        artifacts: [
+          {
+            id: 'artifact-1',
+            kind: 'url',
+            label: 'Forge notes',
+            uri: 'https://example.com/forge-notes',
+          },
+        ],
+        createdAt: now,
+      },
+    ]);
+    render(<App transport={transport} />);
+
+    await user.click(await screen.findByText('Polish downstream lantern'));
+    const panel = await screen.findByText(/Upstream Handoffs \(1\)/i);
+    expect(panel).toBeInTheDocument();
+    expect(screen.getByText(/From @smith-1/i)).toBeInTheDocument();
+    expect(screen.getByText('Frame is forged and tempered.')).toBeInTheDocument();
+    expect(screen.getByText('Use the amber glass')).toBeInTheDocument();
+    expect(screen.getByText('Glass is fragile until cooled')).toBeInTheDocument();
+    expect(screen.getByText('Polish the frame')).toBeInTheDocument();
+    expect(screen.getByText('Forge notes')).toBeInTheDocument();
+    // Panel precedes the description in document order.
+    const description = screen.getByText('Downstream description text');
+    expect(
+      panel.compareDocumentPosition(description) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it('saves Project Settings review policy through PATCH updateProject', async () => {

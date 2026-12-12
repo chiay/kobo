@@ -19,6 +19,8 @@ import { WorkshopSchedulerService } from './tasks/workshop-scheduler.service';
 import { TelemetryService } from './tasks/telemetry.service';
 import { WebhooksService } from './webhooks/webhooks.service';
 import { EventsService } from './events/events.service';
+import { TaskHandoffModel, TaskHandoffSchema } from './tasks/task-handoff.schema';
+import { PlaybooksModule } from './playbooks/playbooks.module';
 import { EventsController } from './events/events.controller';
 
 export { CLOCK_TOKEN, SystemClock };
@@ -39,6 +41,7 @@ function buildMongooseOptions() {
 @Module({
   imports: [
     EventEmitterModule.forRoot(),
+    PlaybooksModule,
     HttpModule.register({ timeout: 4000, maxRedirects: 2 }),
     MongooseModule.forRootAsync({
       useFactory: () => buildMongooseOptions(),
@@ -48,6 +51,7 @@ function buildMongooseOptions() {
       { name: ArtisanModel.name, schema: ArtisanSchema },
       { name: TaskModel.name, schema: TaskSchema },
       { name: TaskActivityModel.name, schema: TaskActivitySchema },
+      { name: TaskHandoffModel.name, schema: TaskHandoffSchema },
     ]),
   ],
   controllers: [ProjectsController, ArtisansController, TasksController, EventsController],

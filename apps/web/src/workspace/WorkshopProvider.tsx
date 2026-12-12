@@ -15,6 +15,7 @@ import {
 import {
   computeBackoffDelayMs,
   getWorkshopErrorMessage,
+  type WorkshopCredentialKind,
   type WorkshopTransport,
 } from '../api/transport';
 import { projectWorkshopScene } from '../workshop/sceneProjection';
@@ -42,6 +43,23 @@ import {
 function filterTaskList(list: Task[], searchText: string, statusFilter: TaskStatus | ''): Task[] {
   const query = searchText.trim().toLowerCase();
   return list.filter((task) => matchesTaskFilter(task, query, statusFilter));
+}
+
+const CREDENTIAL_STORAGE_KEY = 'kobo.credential';
+
+/** Session-only dashboard credential (never localStorage/URL). */
+function readStoredCredential(): { token: string; kind: WorkshopCredentialKind } | null {
+  try {
+    const raw = sessionStorage.getItem(CREDENTIAL_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { token?: unknown; kind?: unknown };
+    if (typeof parsed.token === 'string' && parsed.token.trim()) {
+      return { token: parsed.token, kind: parsed.kind === 'viewer' ? 'viewer' : 'admin' };
+    }
+  } catch {
+    // Storage unavailable (privacy mode) — open-mode dashboard still works.
+  }
+  return null;
 }
 
 const STATION_STATUS_FILTER: Record<WorkshopStation, TaskStatus> = {
@@ -76,6 +94,8 @@ export function WorkshopProvider({
   const [statusFilter, setStatusFilter] = useState<TaskStatus | ''>('');
   const [searchText, setSearchText] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [credentialKind, setCredentialKind] = useState<WorkshopCredentialKind | null>(null);
+  const credentialAppliedRef = useRef(false);
   const [selectedTask, setSelectedTask] = useState<TaskDetail | null>(null);
   const [activeModal, setActiveModal] = useState<WorkshopModalId | null>(null);
   const [isClearingShelf, setIsClearingShelf] = useState(false);
@@ -139,7 +159,7 @@ export function WorkshopProvider({
           if (loadedScopeKeyRef.current === scopeKey) {
             loadedScopeKeyRef.current = '';
           }
-          setErrorMessage(err instanceof Error ? err.message : t('errors.loadWorkshop'));
+          setErrorMessage(getWorkshopErrorMessage(err, t('errors.loadWorkshop')));
         }
       }
     },
@@ -224,7 +244,7 @@ export function WorkshopProvider({
         if (scopeKey && loadedScopeKeyRef.current === scopeKey) {
           loadedScopeKeyRef.current = '';
         }
-        setErrorMessage(err instanceof Error ? err.message : tRef.current('errors.loadWorkshop'));
+        setErrorMessage(getWorkshopErrorMessage(err, tRef.current('errors.loadWorkshop')));
         if (options?.retryOnFailure || !activeProjectIdRef.current) {
           if (!activeProjectIdRef.current) {
             setIsBootRetrying(true);
@@ -252,6 +272,14 @@ export function WorkshopProvider({
   );
 
   useEffect(() => {
+    if (!credentialAppliedRef.current) {
+      credentialAppliedRef.current = true;
+      const stored = readStoredCredential();
+      if (stored) {
+        transport.setCredential?.(stored.token, stored.kind);
+        setCredentialKind(stored.kind);
+      }
+    }
     unmountedRef.current = false;
     void loadWorkspace(undefined, { retryOnFailure: true });
     return () => {
@@ -481,7 +509,7 @@ export function WorkshopProvider({
         setInspectorTab(tab);
         setSelectedTask(await transport.getTask(taskId));
       } catch (err) {
-        setErrorMessage(err instanceof Error ? err.message : t('errors.loadTaskDetail'));
+        setErrorMessage(getWorkshopErrorMessage(err, t('errors.loadTaskDetail')));
       }
     },
     [transport, t],
@@ -514,8 +542,35 @@ export function WorkshopProvider({
       setStatusFilter,
       setSearchText,
       dismissError: () => setErrorMessage(null),
+      setCredential: async (token, kind) => {
+        const trimmed = token?.trim() || null;
+        try {
+          if (trimmed) {
+            sessionStorage.setItem(
+              CREDENTIAL_STORAGE_KEY,
+              JSON.stringify({ token: trimmed, kind }),
+            );
+          } else {
+            sessionStorage.removeItem(CREDENTIAL_STORAGE_KEY);
+          }
+        } catch {
+          // Session storage unavailable; credential still applies in memory.
+        }
+        transport.setCredential?.(trimmed, kind);
+        setCredentialKind(trimmed ? kind : null);
+        await loadWorkspace(activeProjectIdRef.current || undefined, {
+          retryOnFailure: true,
+        });
+        triggerStreamReconnect();
+      },
       reconnectStream: () => {
-        if (pendingWorkspaceRetryRef.current || !activeProjectIdRef.current) {
+        // Viewer mode has no SSE stream to reconnect; reloading the
+        // snapshot is the manual refresh. Same for a pending boot retry.
+        if (
+          credentialKind === 'viewer' ||
+          pendingWorkspaceRetryRef.current ||
+          !activeProjectIdRef.current
+        ) {
           if (workspaceRetryTimerRef.current !== null) {
             clearTimeout(workspaceRetryTimerRef.current);
             workspaceRetryTimerRef.current = null;
@@ -569,7 +624,7 @@ export function WorkshopProvider({
           await loadWorkspace(created.id);
           return true;
         } catch (err) {
-          setErrorMessage(err instanceof Error ? err.message : t('errors.createProject'));
+          setErrorMessage(getWorkshopErrorMessage(err, t('errors.createProject')));
           return false;
         }
       },
@@ -589,6 +644,22 @@ export function WorkshopProvider({
         if (!projectId || !transport.listPendingReviews) return null;
         return transport.listPendingReviews(projectId);
       },
+      fetchPlaybooks: async (projectId) => {
+        if (!transport.listPlaybooks) return null;
+        return transport.listPlaybooks(projectId);
+      },
+      createPlaybook: async (input) => {
+        if (!transport.createPlaybook) throw new Error('Playbooks are not available');
+        return transport.createPlaybook(input);
+      },
+      updatePlaybook: async (id, input) => {
+        if (!transport.updatePlaybook) throw new Error('Playbooks are not available');
+        return transport.updatePlaybook(id, input);
+      },
+      deletePlaybook: async (id) => {
+        if (!transport.deletePlaybook) throw new Error('Playbooks are not available');
+        await transport.deletePlaybook(id);
+      },
       setInspectorTab,
       createTask: async (input) => {
         try {
@@ -603,7 +674,7 @@ export function WorkshopProvider({
           setActiveModal(null);
           return true;
         } catch (err) {
-          setErrorMessage(err instanceof Error ? err.message : t('errors.createTask'));
+          setErrorMessage(getWorkshopErrorMessage(err, t('errors.createTask')));
           return false;
         }
       },
@@ -621,7 +692,7 @@ export function WorkshopProvider({
           }
           setSelectedTask((prev) => (prev ? { ...prev, ...updated } : null));
         } catch (err) {
-          setErrorMessage(err instanceof Error ? err.message : t('errors.saveTask'));
+          setErrorMessage(getWorkshopErrorMessage(err, t('errors.saveTask')));
         }
       },
       addSubtask: async (parentTaskId, projectId, title) => {
@@ -636,7 +707,7 @@ export function WorkshopProvider({
           }
           return true;
         } catch (err) {
-          setErrorMessage(err instanceof Error ? err.message : t('errors.addSubtask'));
+          setErrorMessage(getWorkshopErrorMessage(err, t('errors.addSubtask')));
           return false;
         }
       },
@@ -785,6 +856,7 @@ export function WorkshopProvider({
     [
       transport,
       activeProjectId,
+      credentialKind,
       tasks,
       loadWorkspace,
       loadScopedTasks,
@@ -815,6 +887,7 @@ export function WorkshopProvider({
         viewMode,
         descriptionRenderMode,
         streamStatus: effectiveStreamStatus,
+        credentialKind,
         sceneProjection,
         statusFilter,
         searchText,
@@ -859,6 +932,7 @@ export function WorkshopProvider({
       viewMode,
       descriptionRenderMode,
       effectiveStreamStatus,
+      credentialKind,
       sceneProjection,
       statusFilter,
       searchText,

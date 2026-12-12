@@ -24,6 +24,8 @@ RUN pnpm --filter @kobo/shared build \
 FROM base AS api
 ENV NODE_ENV=production
 ENV PORT=3000
+ENV HOST=0.0.0.0
+ENV KOBO_REQUIRE_AUTH=true
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/packages/shared ./packages/shared
 COPY --from=build /app/apps/mcp ./apps/mcp
@@ -42,6 +44,9 @@ EXPOSE 80
 # Target 3: Standalone MCP Server (defaults to stdio; pass --http for Streamable HTTP)
 FROM base AS mcp
 ENV NODE_ENV=production
+# Only relevant with --http; publishing the port is the opt-in, and
+# per-request credentials are still required.
+ENV MCP_HTTP_HOST=0.0.0.0
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/packages/shared ./packages/shared
 COPY --from=build /app/apps/mcp ./apps/mcp
@@ -52,6 +57,8 @@ ENTRYPOINT ["node", "apps/mcp/dist/cli.js"]
 FROM base AS unified
 ENV NODE_ENV=production
 ENV PORT=3000
+ENV HOST=0.0.0.0
+ENV KOBO_REQUIRE_AUTH=true
 ENV SERVE_STATIC_DIR=/app/apps/web/dist
 ENV ENABLE_UNIFIED_MCP=true
 COPY --from=build /app/node_modules ./node_modules

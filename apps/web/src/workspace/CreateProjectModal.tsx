@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { RESERVED_SLUGS } from '@kobo/shared';
 import { useTranslation } from 'react-i18next';
 import { ModalDialog } from '../components/ModalDialog';
 import { useWorkshop } from './WorkshopContext';
@@ -13,11 +14,17 @@ function CreateProjectForm() {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
 
+  const normalizedSlug = slug.trim().toLowerCase();
+  const slugInvalid =
+    normalizedSlug.length > 0 &&
+    ((RESERVED_SLUGS as readonly string[]).includes(normalizedSlug) ||
+      !/^[a-z0-9-]+$/.test(normalizedSlug));
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!slug.trim() || !name.trim()) return;
+    if (!normalizedSlug || !name.trim() || slugInvalid) return;
     await createProject({
-      slug: slug.trim().toLowerCase(),
+      slug: normalizedSlug,
       name: name.trim(),
       description: description.trim(),
     });
@@ -38,9 +45,15 @@ function CreateProjectForm() {
           spellCheck={false}
           placeholder={t('projectModal.slugPlaceholder')}
           value={slug}
-          onChange={(e) => setSlug(e.target.value)}
+          onChange={(e) => setSlug(e.target.value.toLowerCase())}
+          aria-invalid={slugInvalid || undefined}
           className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
         />
+        {slugInvalid ? (
+          <span role="alert" className="text-[11px] text-rose-300">
+            {t('playbooks.slugReserved')}
+          </span>
+        ) : null}
       </div>
 
       <div className="flex flex-col gap-1">
@@ -81,7 +94,8 @@ function CreateProjectForm() {
         </button>
         <button
           type="submit"
-          className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-stone-950 hover:bg-amber-500"
+          disabled={slugInvalid}
+          className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-stone-950 hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-40"
         >
           {t('projectModal.submit')}
         </button>

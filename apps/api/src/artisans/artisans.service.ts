@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import {
   BadRequestException,
+  ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
@@ -15,6 +17,7 @@ import {
   UpdateArtisanSchema,
   createEmptyUsageRollup,
   getMissingCapabilities,
+  resolveArtisanScopes,
   type Artisan,
   type ArtisanPresence,
   type HeartbeatArtisanResult,
@@ -22,7 +25,9 @@ import {
   type UpdateArtisanInput,
 } from '@kobo/shared';
 import { CLOCK_TOKEN, type Clock } from '../clock';
+import { ProjectsService } from '../projects/projects.service';
 import { TaskModel, type TaskDocument } from '../tasks/task.schema';
+import { projectArtisanDtoForActor, type KoboActor } from './kobo-actor';
 import { ArtisanModel, type ArtisanDocument } from './artisan.schema';
 
 const PRESENCE_STALE_MS = 60_000;
@@ -62,6 +67,8 @@ export function toArtisanDto(doc: ArtisanDocument, now: Date): Artisan {
     handle: doc.handle,
     name: doc.name,
     capabilities: doc.capabilities ?? [],
+    scopes: resolveArtisanScopes(doc.scopes),
+    allowedProjectIds: doc.allowedProjectIds === undefined ? null : doc.allowedProjectIds,
     spriteConfig: doc.spriteConfig ?? {
       archetype: 'blacksmith',
       primaryColor: '#c2410c',
@@ -90,6 +97,8 @@ export class ArtisansService implements OnModuleInit {
     private readonly clock: Clock,
     @Inject(EventEmitter2)
     private readonly eventEmitter: EventEmitter2,
+    @Inject(ProjectsService)
+    private readonly projectsService: ProjectsService,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -262,18 +271,32 @@ export class ArtisansService implements OnModuleInit {
     return updated ?? doc;
   }
 
-  async listArtisans(): Promise<Artisan[]> {
+  async listArtisans(actor?: KoboActor): Promise<Artisan[]> {
     const now = this.clock.now();
     const docs = await this.artisanModel.find().sort({ createdAt: 1 }).exec();
-    return docs.map((d) => toArtisanDto(d, now));
+    return docs.map((d) => projectArtisanDtoForActor(toArtisanDto(d, now), actor));
   }
 
   async findByIdOrHandle(idOrHandle: string): Promise<ArtisanDocument | null> {
     if (typeof idOrHandle !== 'string' || !idOrHandle) return null;
+    // M8: a 24-hex string is an ObjectId first — a legacy handle equal
+    // to another Artisan's id must not shadow it. New 24-hex handles
+    // are rejected at registration.
+    if (/^[0-9a-fA-F]{24}$/.test(idOrHandle)) {
+      const byId = await this.artisanModel
+        .findOne({ _id: { $eq: new Types.ObjectId(idOrHandle) } })
+        .exec();
+      if (byId) return byId;
+    }
     const byHandle = await this.artisanModel.findOne({ handle: { $eq: idOrHandle } }).exec();
     if (byHandle) return byHandle;
-    if (!Types.ObjectId.isValid(idOrHandle)) return null;
-    return this.artisanModel.findOne({ _id: { $eq: new Types.ObjectId(idOrHandle) } }).exec();
+    // Legacy mixed-case handles: lookup is case-insensitive so `Alice`
+    // and `alice` resolve to the same Artisan (registration normalizes
+    // new handles to lowercase and reuses the existing document).
+    return this.artisanModel
+      .findOne({ $expr: { $eq: [{ $toLower: '$handle' }, idOrHandle.toLowerCase()] } })
+      .sort({ createdAt: 1 })
+      .exec();
   }
 
   async findByApiKey(rawKey: string): Promise<ArtisanDocument | null> {
@@ -281,33 +304,73 @@ export class ArtisansService implements OnModuleInit {
     return this.artisanModel.findOne({ apiKeyHash: { $eq: digest } }).exec();
   }
 
-  async registerOrUpsert(raw: RegisterArtisanInput): Promise<Artisan> {
+  async registerOrUpsert(raw: RegisterArtisanInput, actor?: KoboActor): Promise<Artisan> {
+    // Privilege-escalation guard (ADR 0021): RegisterArtisanSchema has no
+    // scopes/allowedProjectIds fields, so self-registration payloads
+    // carrying them are stripped by Zod, and neither $set nor
+    // $setOnInsert below touches the stored RBAC grant. Only the
+    // Foreman-only PATCH (updateArtisan) changes scopes/allowedProjectIds.
     const parsed = RegisterArtisanSchema.safeParse(raw);
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
     const now = this.clock.now();
-    const data = parsed.data;
+    const data = { ...parsed.data, handle: parsed.data.handle.toLowerCase() };
+    const rawInput = raw as { capabilities?: string[]; maxConcurrentTasks?: number };
+    // Reuse a legacy mixed-case document instead of minting a second
+    // lowercase identity for the same handle (M8).
+    const existing = await this.findByIdOrHandle(data.handle);
+    // H7: capabilities/maxConcurrentTasks are routing/concurrency grants.
+    // First registration may set initial values (onboarding); once the
+    // Artisan exists, a proven Artisan identity cannot change them —
+    // only the Foreman PATCH can. Identical values are a no-op (MCP
+    // startup re-registration), and omitted fields never wipe stored
+    // values. Foreman/open-mode registration keeps the legacy upsert.
+    const provenSelf =
+      actor?.actorType === 'artisan' &&
+      actor.authenticated === true &&
+      actor.actorId.toLowerCase() === data.handle;
+    if (provenSelf && existing) {
+      const sameCapabilities =
+        rawInput.capabilities === undefined ||
+        (rawInput.capabilities.length === (existing.capabilities ?? []).length &&
+          rawInput.capabilities.every((c) => (existing.capabilities ?? []).includes(c)));
+      const sameCap =
+        rawInput.maxConcurrentTasks === undefined ||
+        rawInput.maxConcurrentTasks === (existing.maxConcurrentTasks ?? 1);
+      if (!sameCapabilities || !sameCap) {
+        throw new ForbiddenException({
+          code: 'FOREMAN_ONLY_FIELD',
+          message:
+            'Artisans cannot change their own capabilities or maxConcurrentTasks; ask the Foreman',
+        });
+      }
+    }
     const update: Record<string, unknown> = {
       name: data.name,
-      capabilities: data.capabilities,
       lastSeenAt: now,
     };
-    if ((raw as { maxConcurrentTasks?: number }).maxConcurrentTasks !== undefined) {
-      update.maxConcurrentTasks = data.maxConcurrentTasks;
+    // Proven self-registration never writes the grant fields at all, so
+    // a concurrent Foreman PATCH cannot be clobbered by a stale upsert.
+    if (!provenSelf || !existing) {
+      if (rawInput.capabilities !== undefined) update.capabilities = data.capabilities;
+      if (rawInput.maxConcurrentTasks !== undefined) {
+        update.maxConcurrentTasks = data.maxConcurrentTasks;
+      }
     }
     if (data.spriteConfig) {
       update.spriteConfig = data.spriteConfig;
     }
 
     const doc = await this.artisanModel.findOneAndUpdate(
-      { handle: { $eq: String(data.handle) } },
+      existing ? { _id: { $eq: existing._id } } : { handle: { $eq: String(data.handle) } },
       {
         $set: update,
         $setOnInsert: {
           handle: data.handle,
           presenceStatus: 'idle',
           currentTaskId: null,
+          ...(update.capabilities === undefined ? { capabilities: data.capabilities ?? [] } : {}),
           ...(update.maxConcurrentTasks === undefined
             ? { maxConcurrentTasks: data.maxConcurrentTasks ?? 1 }
             : {}),
@@ -338,7 +401,7 @@ export class ArtisansService implements OnModuleInit {
       projectId: null,
       payload: { artisan: dto },
     });
-    return dto;
+    return projectArtisanDtoForActor(dto, actor);
   }
 
   async updateArtisan(idOrHandle: string, raw: UpdateArtisanInput): Promise<Artisan> {
@@ -346,29 +409,67 @@ export class ArtisansService implements OnModuleInit {
     if (!parsed.success) {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
-    const doc = await this.findByIdOrHandle(idOrHandle);
-    if (!doc) {
-      throw new NotFoundException(`Artisan "${idOrHandle}" not found`);
+    // Resolve allowlist slugs once, before the conditioned writes.
+    let resolvedAllowlist: string[] | null | undefined;
+    if (parsed.data.allowedProjectIds !== undefined) {
+      if (parsed.data.allowedProjectIds === null) {
+        resolvedAllowlist = null;
+      } else {
+        const resolved: string[] = [];
+        for (const entry of parsed.data.allowedProjectIds) {
+          const projectId = await this.projectsService.resolveProjectId(entry);
+          if (!resolved.includes(projectId)) resolved.push(projectId);
+        }
+        resolvedAllowlist = resolved;
+      }
     }
-    if (parsed.data.name !== undefined) doc.name = parsed.data.name;
-    if (parsed.data.capabilities !== undefined) doc.capabilities = parsed.data.capabilities;
-    if (parsed.data.maxConcurrentTasks !== undefined)
-      doc.maxConcurrentTasks = parsed.data.maxConcurrentTasks;
-    if (parsed.data.spriteConfig !== undefined) doc.spriteConfig = parsed.data.spriteConfig;
-    await doc.save();
-    if (parsed.data.capabilities !== undefined)
-      await this.clearUnroutableFlagsFor(doc.capabilities ?? []);
-
-    const dto = toArtisanDto(doc, this.clock.now());
-    this.eventEmitter.emit('workshop.event', {
-      type: 'artisan.presence',
-      projectId: null,
-      payload: { artisan: dto },
-    });
-    return dto;
+    // M9: $set only the named fields, conditioned on the snapshot's
+    // updatedAt, so a racing self-register/heartbeat/slot write is not
+    // clobbered by a stale read-modify-save. One retry re-reads.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const doc = await this.findByIdOrHandle(idOrHandle);
+      if (!doc) {
+        throw new NotFoundException(`Artisan "${idOrHandle}" not found`);
+      }
+      const setFields: Record<string, unknown> = {};
+      if (parsed.data.name !== undefined) setFields.name = parsed.data.name;
+      if (parsed.data.capabilities !== undefined) setFields.capabilities = parsed.data.capabilities;
+      if (parsed.data.maxConcurrentTasks !== undefined)
+        setFields.maxConcurrentTasks = parsed.data.maxConcurrentTasks;
+      if (parsed.data.spriteConfig !== undefined) setFields.spriteConfig = parsed.data.spriteConfig;
+      if (parsed.data.scopes !== undefined) {
+        // Explicit [] is meaningful (no scopes) and must persist as [].
+        setFields.scopes = [...new Set(parsed.data.scopes)];
+      }
+      if (resolvedAllowlist !== undefined) setFields.allowedProjectIds = resolvedAllowlist;
+      const updated =
+        Object.keys(setFields).length === 0
+          ? doc
+          : await this.artisanModel.findOneAndUpdate(
+              { _id: doc._id, updatedAt: doc.updatedAt },
+              { $set: setFields },
+              { returnDocument: 'after' },
+            );
+      if (!updated) continue;
+      if (parsed.data.capabilities !== undefined)
+        await this.clearUnroutableFlagsFor(updated.capabilities ?? []);
+      const dto = toArtisanDto(updated, this.clock.now());
+      this.eventEmitter.emit('workshop.event', {
+        type: 'artisan.presence',
+        projectId: null,
+        payload: { artisan: dto },
+      });
+      return dto;
+    }
+    throw new ConflictException(
+      `Artisan "${idOrHandle}" changed concurrently; update not applied, retry`,
+    );
   }
 
-  async heartbeat(idOrHandle: string): Promise<HeartbeatArtisanResult & Artisan> {
+  async heartbeat(
+    idOrHandle: string,
+    actor?: KoboActor,
+  ): Promise<HeartbeatArtisanResult & Artisan> {
     const doc = await this.findByIdOrHandle(idOrHandle);
     if (!doc) {
       throw new NotFoundException(`Artisan "${idOrHandle}" not found`);
@@ -378,8 +479,12 @@ export class ArtisansService implements OnModuleInit {
     // seeding a legacy currentTaskId first (H2).
     const activeIds = await this.pruneStaleSlots(doc);
 
+    // M3 wedge mitigation: an Artisan whose tasks:write was revoked can
+    // no longer submit, so heartbeat must not renew its leases forever;
+    // the lease lapses and the scheduler returns the Task to ready.
+    const canSubmit = resolveArtisanScopes(doc.scopes).includes('tasks:write');
     const renewedTaskIds: string[] = [];
-    for (const taskId of activeIds) {
+    for (const taskId of canSubmit ? activeIds : []) {
       const activeTask = await this.taskModel.findById(taskId).catch(() => null);
       if (!activeTask || activeTask.status !== 'in_progress') continue;
       // M5: do not keep renewing an over-budget Task; the scheduler fails it.
@@ -413,7 +518,8 @@ export class ArtisansService implements OnModuleInit {
       payload: { artisan: dto },
     });
     // Spread dto for backward compatibility with clients expecting an Artisan.
-    return { ...dto, artisan: dto, renewedTaskIds };
+    const projected = projectArtisanDtoForActor(dto, actor);
+    return { ...projected, artisan: projected, renewedTaskIds };
   }
 
   async rotateApiKey(idOrHandle: string): Promise<{ apiKey: string; artisan: Artisan }> {
@@ -422,11 +528,14 @@ export class ArtisansService implements OnModuleInit {
       throw new NotFoundException(`Artisan "${idOrHandle}" not found`);
     }
     const rawKey = `kobo_${crypto.randomBytes(24).toString('hex')}`;
-    doc.apiKeyHash = hashApiKey(rawKey);
-    await doc.save();
+    const updated = await this.artisanModel.findOneAndUpdate(
+      { _id: doc._id },
+      { $set: { apiKeyHash: hashApiKey(rawKey) } },
+      { returnDocument: 'after' },
+    );
     return {
       apiKey: rawKey,
-      artisan: toArtisanDto(doc, this.clock.now()),
+      artisan: toArtisanDto(updated ?? doc, this.clock.now()),
     };
   }
 
@@ -435,9 +544,12 @@ export class ArtisansService implements OnModuleInit {
     if (!doc) {
       throw new NotFoundException(`Artisan "${idOrHandle}" not found`);
     }
-    doc.apiKeyHash = null;
-    await doc.save();
-    return toArtisanDto(doc, this.clock.now());
+    const updated = await this.artisanModel.findOneAndUpdate(
+      { _id: doc._id },
+      { $set: { apiKeyHash: null } },
+      { returnDocument: 'after' },
+    );
+    return toArtisanDto(updated ?? doc, this.clock.now());
   }
 
   async tryReserveTaskSlot(

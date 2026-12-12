@@ -8,8 +8,9 @@ import {
   type TaskDetail,
   type TaskPriority,
 } from '@kobo/shared';
-import { Archive } from 'lucide-react';
+import { Archive, ArrowRightLeft } from 'lucide-react';
 import { getWorkshopErrorMessage } from '../api/transport';
+import { DeliverableCard } from '../components/DeliverableCard';
 import { MarkdownDescription } from '../components/MarkdownDescription';
 import { WideModalDialog } from '../components/ModalDialog';
 import {
@@ -49,6 +50,85 @@ function TaskInspectorArchivedBanner() {
         </p>
       </div>
     </div>
+  );
+}
+
+function HandoffList({ title, items }: { title: string; items: string[] }) {
+  if (items.length === 0) return null;
+  return (
+    <div>
+      <h4 className="text-[11px] font-semibold uppercase tracking-wider text-stone-400">{title}</h4>
+      <ul className="mt-0.5 list-disc space-y-0.5 pl-4 text-xs text-stone-200">
+        {items.map((item, index) => (
+          <li key={index}>{item}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * Upstream Handoffs banner above the Task description: structured
+ * notes left by Artisans on blocker Tasks (or addressed to this Task).
+ */
+function TaskInspectorHandoffsPanel() {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage || 'en';
+  const task = useInspectedTask();
+  const handoffs = task.incomingHandoffs ?? [];
+  const total = task.incomingHandoffsTotal ?? handoffs.length;
+  if (handoffs.length === 0) return null;
+
+  return (
+    <details open className="rounded-lg border border-violet-700/60 bg-violet-950/30 px-3.5 py-2.5">
+      <summary className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-violet-100">
+        <ArrowRightLeft className="h-4 w-4 shrink-0 text-violet-300" aria-hidden="true" />
+        {t('handoffs.upstreamTitle', { count: total })}
+      </summary>
+      {task.incomingHandoffsHasMore ? (
+        <p className="mt-2 text-[11px] text-violet-200">
+          {t('handoffs.truncated', { shown: handoffs.length, total })}
+        </p>
+      ) : null}
+      <div className="mt-3 space-y-3">
+        {handoffs.map((handoff) => (
+          <article
+            key={handoff.id}
+            className="space-y-2 rounded-lg border border-violet-800/50 bg-stone-950/60 p-3"
+          >
+            <div className="flex flex-wrap items-center gap-2 text-xs text-stone-400">
+              <span className="font-semibold text-violet-200">
+                {t('handoffs.fromArtisan', { handle: handoff.fromArtisan })}
+              </span>
+              <time dateTime={handoff.createdAt}>
+                {new Date(handoff.createdAt).toLocaleString(locale)}
+              </time>
+            </div>
+            <div>
+              <h4 className="text-[11px] font-semibold uppercase tracking-wider text-stone-400">
+                {t('handoffs.summary')}
+              </h4>
+              <p className="mt-0.5 whitespace-pre-wrap text-xs text-stone-100">{handoff.summary}</p>
+            </div>
+            <HandoffList title={t('handoffs.decisions')} items={handoff.decisions ?? []} />
+            <HandoffList title={t('handoffs.caveats')} items={handoff.caveats ?? []} />
+            <HandoffList title={t('handoffs.nextSteps')} items={handoff.nextSteps ?? []} />
+            {(handoff.artifacts?.length ?? 0) > 0 ? (
+              <div>
+                <h4 className="text-[11px] font-semibold uppercase tracking-wider text-stone-400">
+                  {t('handoffs.artifacts')}
+                </h4>
+                <div className="mt-1.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {handoff.artifacts.map((artifact) => (
+                    <DeliverableCard key={artifact.id} artifact={artifact} />
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </article>
+        ))}
+      </div>
+    </details>
   );
 }
 
@@ -154,6 +234,12 @@ function TaskInspectorStatusBar() {
             {t('taskDetail.assignee')}{' '}
             <strong className="text-stone-200">{task.assigneeId ?? t('common.unassigned')}</strong>
           </span>
+          {task.createdBy ? (
+            <span className="text-stone-400">
+              {t('taskDetail.createdBy')}{' '}
+              <strong className="text-stone-200">{task.createdBy}</strong>
+            </span>
+          ) : null}
           {task.leaseExpiresAt ? (
             <span className="text-stone-400">
               {t('taskDetail.leaseUntil')}{' '}
@@ -581,6 +667,7 @@ export function TaskInspectorModal() {
               <ReviewDeliverablesTab task={selectedTask} />
             ) : (
               <>
+                <TaskInspectorHandoffsPanel />
                 <TaskOutcomeCallouts task={selectedTask} />
                 <TaskInspectorEditForm />
                 <TaskSubtasksSection task={selectedTask} />

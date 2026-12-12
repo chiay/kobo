@@ -16,13 +16,18 @@ services:
       target: unified
     restart: unless-stopped
     ports:
-      - '${PORT:-3000}:3000'
+      # Loopback-only publish by default; widen deliberately.
+      - '127.0.0.1:${PORT:-3000}:3000'
     environment:
       PORT: '3000'
       MONGODB_URI: 'mongodb://mongo:27017'
       MONGODB_DB_NAME: '${MONGODB_DB_NAME:-kobo}'
-      KOBO_REQUIRE_AUTH: '${KOBO_REQUIRE_AUTH:-false}'
-      KOBO_ADMIN_TOKEN: '${KOBO_ADMIN_TOKEN:-kobo-admin-dev}'
+      HOST: '0.0.0.0'
+      # Secure default: auth required; set a real admin token in .env.
+      KOBO_REQUIRE_AUTH: '${KOBO_REQUIRE_AUTH:-true}'
+      KOBO_ADMIN_TOKEN: '${KOBO_ADMIN_TOKEN:?Set KOBO_ADMIN_TOKEN in .env (openssl rand -hex 32)}'
+      # Viewer = full-read GET, no writes/SSE (ADR 0021).
+      KOBO_VIEWER_TOKEN: '${KOBO_VIEWER_TOKEN:-}'
       SERVE_STATIC_DIR: '/app/apps/web/dist'
       ENABLE_UNIFIED_MCP: 'true'
     depends_on:
