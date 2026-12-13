@@ -674,7 +674,7 @@ export const zhCN: TranslationSchema = {
     duplicateVariables: '变量名重复：{{names}}',
     shadowsProject: '遮蔽项目剧本',
     shadowWarning:
-      '同 slug 的全局 Playbook 会在 slug 查找和提示选择中遮蔽项目 Playbook；无法查看此项目的受限工匠将得到全局版本。',
+      '未指定项目时，slug 查找优先返回此全局 Playbook 而非项目版本；但 MCP 提示选择优先项目版本。无法查看此项目的受限工匠将得到全局版本。',
     moveWarning:
       '更改范围会移动此 Playbook：设为全局将向所有拥有 prompts:read 的工匠公开（包括 allowedProjectIds: []）；设为仅项目将立即对其他项目隐藏。',
     tagsHint:

@@ -681,7 +681,7 @@ export const ja: TranslationSchema = {
     duplicateVariables: '変数名が重複しています：{{names}}',
     shadowsProject: 'プロジェクト版を隠します',
     shadowWarning:
-      'このスラッグのグローバルPlaybookは、スラッグ検索とプロンプト選択でプロジェクトPlaybookを隠します。このプロジェクトを見られない制限付き職人はグローバル版を受け取ります。',
+      'プロジェクト指定なしのスラッグ検索ではこのグローバルPlaybookがプロジェクト版より優先されますが、MCPプロンプト選択ではプロジェクト版が優先されます。このプロジェクトを見られない制限付き職人はグローバル版を受け取ります。',
     moveWarning:
       'スコープ変更はPlaybookを移動します。グローバル化すると prompts:read を持つ全職人（allowedProjectIds: [] を含む）に公開され、プロジェクト限定にすると他プロジェクトから即座に隠れます。',
     tagsHint:

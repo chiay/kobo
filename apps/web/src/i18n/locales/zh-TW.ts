@@ -674,7 +674,7 @@ export const zhTW: TranslationSchema = {
     duplicateVariables: '變數名重複：{{names}}',
     shadowsProject: '遮蔽專案劇本',
     shadowWarning:
-      '同 slug 的全域 Playbook 會在 slug 查找和提示選擇中遮蔽專案 Playbook；無法檢視此專案的受限工匠將得到全域版本。',
+      '未指定專案時，slug 查找優先回傳此全域 Playbook 而非專案版本；但 MCP 提示選擇優先專案版本。無法檢視此專案的受限工匠將得到全域版本。',
     moveWarning:
       '變更範圍會移動此 Playbook：設為全域將向所有擁有 prompts:read 的工匠公開（包括 allowedProjectIds: []）；設為僅專案將立即對其他專案隱藏。',
     tagsHint:

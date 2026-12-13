@@ -678,7 +678,7 @@ export const en = {
     duplicateVariables: 'Duplicate variable names: {{names}}',
     shadowsProject: 'shadows project playbook',
     shadowWarning:
-      'A global Playbook with this slug shadows the project Playbook for slug lookup and prompt selection; restricted Artisans who cannot see this project will get the global one.',
+      'Slug lookup without a project prefers this global Playbook over the project one, but MCP prompt selection prefers the project Playbook; restricted Artisans who cannot see this project will get the global one.',
     moveWarning:
       'Changing scope moves this Playbook: making it global exposes it to every Artisan with prompts:read (including allowedProjectIds: []); making it project-only hides it from other projects immediately.',
     tagsHint:
