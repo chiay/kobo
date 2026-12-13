@@ -1,7 +1,9 @@
 # Kobo Feature Extension Spec: Visual DAG View, Task Blueprints & Recurring Cron Tasks
 
 Target repository: `chiay/kobo` (v0.2.0-alpha pnpm monorepo)
-Recommended file path in repo: `docs/plans/dag-blueprints-cron.md`
+
+> **Status: implemented** on `feat/dag-blueprints-cron` (ADR 0022, incl. adversarial-review hardening addendum). Deviations from this spec as written: cycle detection is iterative/stack-safe; DAG is a fourth view mode beside Tree/Kanban/Table (not a List|DAG toggle); instantiate requires `tasks:read` + `tasks:create`; schedules are fully Foreman-only including reads; missed cron runs collapse to one catch-up firing (at-most-once per slot). Where this plan and ADR 0022 disagree, the ADR wins.
+> Recommended file path in repo: `docs/plans/dag-blueprints-cron.md`
 
 ---
 
@@ -24,11 +26,11 @@ Run typecheck and tests after each package and fix any mismatches with current H
 
 ## Implementation Checklist
 
-- [ ] Phase 1: `packages/shared/src/domain.ts` and `packages/shared/src/schemas.ts` updated and `@kobo/shared` builds cleanly
-- [ ] Phase 2: Cycle guard, `GET /api/projects/:id/graph`, `BlueprintsModule`, `SchedulesModule`, and `WorkshopSchedulerService.triggerDueSchedules()` complete
-- [ ] Phase 3: `apps/mcp` client methods, `instantiate_blueprint` tool, `kobo://blueprints`, and `kobo://projects/{projectId}/graph` complete
-- [ ] Phase 4: `apps/web` `TaskDagView.tsx`, `BlueprintsModal.tsx`, `SchedulesModal.tsx`, and i18n keys complete
-- [ ] Phase 5: Vitest system tests pass and `pnpm typecheck` / `pnpm test` are green
+- [x] Phase 1: `packages/shared/src/domain.ts` and `packages/shared/src/schemas.ts` updated and `@kobo/shared` builds cleanly
+- [x] Phase 2: Cycle guard, `GET /api/projects/:id/graph`, `BlueprintsModule`, `SchedulesModule`, and `WorkshopSchedulerService.triggerDueSchedules()` complete
+- [x] Phase 3: `apps/mcp` client methods, `instantiate_blueprint` tool, `kobo://blueprints`, and `kobo://projects/{projectId}/graph` complete
+- [x] Phase 4: `apps/web` `TaskDagView.tsx`, `BlueprintsModal.tsx`, `SchedulesModal.tsx`, and i18n keys complete
+- [x] Phase 5: Vitest system tests pass and `pnpm typecheck` / `pnpm test` are green
 
 ---
 

@@ -46,15 +46,15 @@ cycle neither writer observed alone.
   at 200 entries with `cyclePathTruncated`). The check walks only
   the reachable subgraph from the proposed blockers. A fresh Task
   has no dependents, so create can only self-block; update is where
-  cycles form, and a post-write recheck rolls back (restoring
-  `blockedBy` and pending/ready status) when two concurrent updates
-  form a cycle neither pre-check saw, reporting
-  `CYCLIC_DEPENDENCY_PERSISTED` only if rollback itself loses to a
-  third write.
+  cycles form, and a post-write recheck rolls back when two
+  concurrent updates form a cycle neither pre-check saw (see the
+  hardening addendum: the rollback covers the entire PATCH and
+  reports `CYCLIC_DEPENDENCY_PERSISTED` only if it loses to a
+  third write).
 - **Project graph:** `GET /api/projects/:id/graph` (`tasks:read`,
   Project isolation applies) returns non-archived Tasks capped at
   2000 nodes with `nodesTotal`/`truncated` signals. Depth is
-  iterative memoized DFS; the critical path is the longest chain
+  iterative over the SCC-condensed DAG (hardening addendum); the critical path is the longest chain
   over unfinished Tasks (Kahn DP, deterministic `(createdAt, _id)`
   tie-breaking); `isBlocked` counts out-of-graph blockers (archived,
   missing, truncated) as blocking unless completed, while edges
@@ -229,6 +229,13 @@ cycle neither writer observed alone.
   overlapping ticks are dropped by a reentrancy guard. PATCHing an
   unchanged cron/timezone no longer recomputes `nextRunAt`, and an
   enabled schedule with `nextRunAt: null` is repaired on PATCH/tick.
+- **Dashboard containment (post-review UI fixes):** DAG node
+  title/meta text is width-fitted with ellipsis (full text in the
+  node tooltip) and clipped to the node box, so long meta lines
+  cannot overflow. The shared `ModalDialog` shell keeps every
+  dialog inside the viewport (`max-h-[calc(100dvh-2rem)]`) with a
+  pinned title/close header; only the body scrolls and form action
+  bars stay sticky at the body bottom.
 - **Scopes/oracles (M10):** instantiate requires `tasks:read` in
   addition to `tasks:create` (the response contains the Blueprint
   contents), and parent-Task validation errors are generic for

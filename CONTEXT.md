@@ -87,7 +87,7 @@ One grant in an authenticated Artisan's RBAC scope list (`tasks:read`, `tasks:cl
 _Avoid_: Permission flag, role
 
 **Allowed Projects**:
-An Artisan's Project allowlist (`allowedProjectIds`): `null` means all Projects, an empty list means none. Restricted Artisans only see, claim, and write Tasks in allowlisted Projects; global Playbooks (with `prompts:read`) and presence remain readable with an empty allowlist.
+An Artisan's Project allowlist (`allowedProjectIds`): `null` means all Projects, an empty list means none. Restricted Artisans only see, claim, and write Tasks in allowlisted Projects; global Playbooks (with `prompts:read`), global Task Blueprints (with `tasks:read`), and presence remain readable with an empty allowlist.
 _Avoid_: Tenant scope, visibility list
 
 **Viewer**:
@@ -95,7 +95,7 @@ A full-read credential (`KOBO_VIEWER_TOKEN`) that may `GET` workshop state (not 
 _Avoid_: Guest, observer account
 
 **Playbook**:
-A reusable prompt template with `{{variable}}` placeholders, either global or scoped to one Project, that MCP clients offer as Prompts. Reads require `prompts:read`; only the Foreman writes Playbooks, so in prompt framing a Playbook is Foreman-authored instructions (below system instructions, above the Task work order). Tags select Playbooks for a Task (`always`/`default`/`all` = baseline); a global Playbook shadows a same-slug Project Playbook.
+A reusable prompt template with `{{variable}}` placeholders, either global or scoped to one Project, that MCP clients offer as Prompts. Reads require `prompts:read`; only the Foreman writes Playbooks, so in prompt framing a Playbook is Foreman-authored instructions (below system instructions, above the Task work order). Tags select Playbooks for a Task (`always`/`default`/`all` = baseline); slug lookup without a Project prefers the global Playbook, while MCP prompt selection prefers the Project Playbook over a same-slug global one.
 _Avoid_: Prompt snippet, template file
 
 **Task Handoff**:
@@ -103,7 +103,7 @@ A structured note (summary, decisions, caveats, next steps, artifacts) an Artisa
 _Avoid_: Completion comment, status post
 
 **Task Blueprint**:
-A reusable template of dependency-linked Task nodes with `{{variable}}` placeholders, either global or scoped to one Project; instantiating it creates the whole Task tree in topological order with `blockedBy` wired between the new Tasks. Reads require `tasks:read`, writes are Foreman-only, and instantiation requires `tasks:create` plus access to both the Blueprint's and the target Project.
+A reusable template of dependency-linked Task nodes with `{{variable}}` placeholders, either global or scoped to one Project; instantiating it creates the whole Task tree in topological order with `blockedBy` wired between the new Tasks. Reads require `tasks:read`, writes are Foreman-only, and instantiation requires `tasks:read` + `tasks:create` plus access to both the Blueprint's and the target Project.
 _Avoid_: Workflow template, recipe, Playbook (that is a prompt template)
 
 **Recurring Schedule**:
