@@ -51,6 +51,7 @@ import {
   type DeliverableArtifactInput,
   type ListTasksQuery,
   type PendingReviewItem,
+  type ProjectTaskGraphResponse,
   type PostTaskStatusResponse,
   type ProjectTimelineResponse,
   type TimelineEvent,
@@ -148,6 +149,60 @@ function hasUsageKey(
 
 /** Per-Task outgoing Handoff cap (M5 storage/prompt-flooding bound). */
 const MAX_HANDOFFS_PER_TASK = 100;
+/** Node cap for GET /projects/:id/graph; truncation is signalled, never silent. */
+const MAX_GRAPH_NODES = 2000;
+/** Reachable-set cap for the dependency cycle guard (fail closed beyond it). */
+const MAX_CYCLE_GUARD_NODES = 100_000;
+/** cyclePath entries returned in a CYCLIC_DEPENDENCY error body. */
+const MAX_CYCLE_PATH_ENTRIES = 200;
+/** Ancestor-walk cap for parentTaskId validation (fail closed beyond it). */
+const MAX_PARENT_ANCESTORS = 1000;
+/** Chunk size for `$in` fan-out queries (graph blockers, cycle frontier). */
+const IN_QUERY_CHUNK_SIZE = 1000;
+
+/** Split ids into bounded `$in` chunks so one query cannot blow BSON limits. */
+function chunkIds<T>(ids: T[]): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < ids.length; i += IN_QUERY_CHUNK_SIZE) {
+    chunks.push(ids.slice(i, i + IN_QUERY_CHUNK_SIZE));
+  }
+  return chunks;
+}
+
+/** Deep-clone a Task field value for a rollback snapshot. */
+function cloneFieldValue(value: unknown): unknown {
+  if (value instanceof Date) return new Date(value.getTime());
+  if (Array.isArray(value)) return value.map((item) => cloneFieldValue(item));
+  if (value !== null && typeof value === 'object') {
+    return JSON.parse(JSON.stringify(value)) as unknown;
+  }
+  return value ?? null;
+}
+
+/** Canonical JSON (sorted keys, Dates as epoch ms) for field equality. */
+function canonicalFieldValue(value: unknown): string {
+  if (value instanceof Date) return `date:${value.getTime()}`;
+  if (Array.isArray(value)) return `[${value.map(canonicalFieldValue).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${JSON.stringify(k)}:${canonicalFieldValue(v)}`);
+    return `{${entries.join(',')}}`;
+  }
+  return JSON.stringify(value ?? null) ?? 'null';
+}
+
+function fieldValuesEqual(a: unknown, b: unknown): boolean {
+  return canonicalFieldValue(a) === canonicalFieldValue(b);
+}
+
+/** stateVersion condition tolerating legacy docs with 0/null version. */
+function stateVersionCondition(version: number | null | undefined): unknown {
+  const value = version ?? 0;
+  return value === 0 ? { $in: [0, null] } : value;
+}
+
 /** Default page for listTasks; total/hasMore ride response headers (M7). */
 const DEFAULT_TASK_LIST_LIMIT = 500;
 
@@ -535,7 +590,12 @@ export class TasksService {
   /**
    * M4: blockers must exist in the same Project. One generic error for
    * missing and cross-Project ids alike, so the response is not an
-   * existence/completion oracle for foreign Tasks. Returns deduped ids.
+   * existence/completion oracle for foreign Tasks. Archived
+   * non-completed blockers are rejected with the same generic error
+   * (M11): readiness only counts `completed`, so such a blocker would
+   * pin the Task `pending` forever with the blocker invisible in the
+   * graph. Archived completed blockers stay valid (already satisfied).
+   * Returns deduped ids.
    */
   private async validateBlockedBy(
     blockedBy: string[],
@@ -544,7 +604,11 @@ export class TasksService {
   ): Promise<string[]> {
     const deduped = [...new Set(blockedBy)];
     if (selfId && deduped.includes(selfId)) {
-      throw new BadRequestException('Task cannot depend on itself in blockedBy');
+      throw new BadRequestException({
+        code: 'CYCLIC_DEPENDENCY',
+        message: 'Task cannot depend on itself in blockedBy',
+        cyclePath: [selfId, selfId],
+      });
     }
     if (deduped.length === 0) return deduped;
     const objectIds = deduped.map((id) => toValidObjectId(id));
@@ -556,9 +620,14 @@ export class TasksService {
     if (objectIds.some((id) => id === null)) throw invalid();
     const docs = await this.taskModel
       .find({ _id: { $in: objectIds as Types.ObjectId[] } })
-      .select('projectId')
+      .select('projectId status archivedAt')
       .exec();
-    if (docs.length !== deduped.length || docs.some((d) => d.projectId !== projectId)) {
+    if (
+      docs.length !== deduped.length ||
+      docs.some(
+        (d) => d.projectId !== projectId || (Boolean(d.archivedAt) && d.status !== 'completed'),
+      )
+    ) {
       throw invalid();
     }
     return deduped;
@@ -715,34 +784,324 @@ export class TasksService {
     }
   }
 
-  async assertNoDependencyCycle(taskId: string | null, blockedBy: string[]): Promise<void> {
+  private cyclicDependencyError(cyclePath: string[]): BadRequestException {
+    const truncated = cyclePath.length > MAX_CYCLE_PATH_ENTRIES;
+    return new BadRequestException({
+      code: 'CYCLIC_DEPENDENCY',
+      message: `Circular blockedBy dependency detected: ${cyclePath
+        .slice(0, MAX_CYCLE_PATH_ENTRIES)
+        .join(' -> ')}${truncated ? ' -> ...' : ''}`,
+      cyclePath: truncated ? cyclePath.slice(0, MAX_CYCLE_PATH_ENTRIES) : cyclePath,
+      ...(truncated ? { cyclePathTruncated: true } : {}),
+    });
+  }
+
+  /**
+   * Cycle guard for a proposed `blockedBy` set. A cycle through this
+   * Task exists iff the Task is reachable from one of its proposed
+   * blockers by following stored `blockedBy` links, so the walk is
+   * bounded by the reachable subgraph (batched frontier queries, lean
+   * projection) rather than the whole Project. The returned cyclePath
+   * reads as a dependency chain: [task, blocker, ..., task] where each
+   * entry is blockedBy the next. Legacy cross-Project/missing blocker
+   * ids are not followed (validateBlockedBy already rejects them for
+   * the proposed set). A null taskId is the create path: a fresh Task
+   * has no dependents yet, so no cycle can form and only the
+   * self-block shape is checked.
+   */
+  async assertNoDependencyCycle(
+    taskId: string | null,
+    blockedBy: string[],
+    projectId?: string,
+  ): Promise<void> {
     if (blockedBy.length === 0) return;
     if (taskId && blockedBy.includes(taskId)) {
-      throw new BadRequestException('Task cannot depend on itself in blockedBy');
+      throw this.cyclicDependencyError([taskId, taskId]);
     }
     if (!taskId) return;
 
-    const visited = new Set<string>();
-    const queue = [...blockedBy];
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      if (current === taskId) {
-        throw new BadRequestException('Circular blockedBy dependency detected');
-      }
-      if (visited.has(current)) continue;
-      visited.add(current);
-      const objectId = toValidObjectId(current);
-      if (!objectId) continue;
-      const doc = await this.taskModel
-        .findOne({ _id: { $eq: objectId } })
-        .select('blockedBy')
-        .exec();
-      if (doc?.blockedBy?.length) {
-        for (const dep of doc.blockedBy) {
-          queue.push(dep);
-        }
+    const tooLarge = () =>
+      new ConflictException({
+        code: 'DEPENDENCY_GRAPH_TOO_LARGE',
+        message:
+          'Dependency graph reachable from the proposed blockers is too large to verify acyclicity; update not applied',
+      });
+    const parent = new Map<string, string | null>();
+    let frontier: string[] = [];
+    for (const blocker of new Set(blockedBy)) {
+      if (!parent.has(blocker)) {
+        if (parent.size >= MAX_CYCLE_GUARD_NODES) throw tooLarge();
+        parent.set(blocker, null);
+        frontier.push(blocker);
       }
     }
+    while (frontier.length > 0) {
+      const objectIds = frontier
+        .map((id) => toValidObjectId(id))
+        .filter((id): id is Types.ObjectId => id !== null);
+      if (objectIds.length === 0) break;
+      const nextFrontier: string[] = [];
+      // Chunked `$in` (M11): a wide frontier must not become one
+      // unbounded query, and the node cap is enforced as each new
+      // dep is discovered, not only between levels — one level of
+      // legacy docs with huge blockedBy arrays cannot blow past it.
+      for (const chunk of chunkIds(objectIds)) {
+        const docs = await this.taskModel
+          .find({
+            _id: { $in: chunk },
+            ...(projectId ? { projectId: { $eq: projectId } } : {}),
+          })
+          .select('blockedBy')
+          .lean()
+          .exec();
+        for (const doc of docs) {
+          const docId = doc._id.toString();
+          for (const dep of doc.blockedBy ?? []) {
+            if (dep === taskId) {
+              // Reconstruct blocker -> ... -> docId, then close the loop:
+              // [taskId, blocker, ..., docId, taskId].
+              const chain: string[] = [docId];
+              let cursor = parent.get(docId) ?? null;
+              while (cursor !== null) {
+                chain.unshift(cursor);
+                cursor = parent.get(cursor) ?? null;
+              }
+              throw this.cyclicDependencyError([taskId, ...chain, taskId]);
+            }
+            if (!parent.has(dep)) {
+              if (parent.size >= MAX_CYCLE_GUARD_NODES) throw tooLarge();
+              parent.set(dep, docId);
+              nextFrontier.push(dep);
+            }
+          }
+        }
+      }
+      frontier = nextFrontier;
+    }
+  }
+
+  /**
+   * Parent-hierarchy cycle guard: walk ancestors of the proposed
+   * parent (same Project only) and reject if the Task itself is among
+   * them. The chain is linear, so it cannot be frontier-batched like
+   * blockedBy; instead the walk is capped (MAX_PARENT_ANCESTORS,
+   * fail-closed) so a deep/legacy chain cannot turn one PATCH into
+   * unbounded round trips (M3). A legacy cycle that does not pass
+   * through this Task is tolerated (walk stops) — this write did not
+   * create it. A null selfId is the create path: only the depth cap
+   * applies, since a fresh Task cannot be its own ancestor.
+   */
+  private async assertNoParentCycle(
+    selfId: string | null,
+    parentTaskId: string | null | undefined,
+    projectId: string,
+  ): Promise<void> {
+    const visited = new Set<string>();
+    let cursor: string | null = parentTaskId ?? null;
+    while (cursor) {
+      if (selfId && cursor === selfId) {
+        throw new BadRequestException({
+          code: 'CYCLIC_PARENT',
+          message: 'Circular parentTaskId hierarchy detected',
+        });
+      }
+      if (visited.has(cursor)) return;
+      if (visited.size >= MAX_PARENT_ANCESTORS) {
+        throw new ConflictException({
+          code: 'PARENT_HIERARCHY_TOO_DEEP',
+          message: 'Parent hierarchy is too deep to verify acyclicity; update not applied',
+        });
+      }
+      visited.add(cursor);
+      const objectId = toValidObjectId(cursor);
+      if (!objectId) return;
+      const ancestor = await this.taskModel
+        .findOne({ _id: { $eq: objectId }, projectId: { $eq: projectId } })
+        .select('parentTaskId')
+        .lean()
+        .exec();
+      if (!ancestor) return;
+      cursor = ancestor.parentTaskId ?? null;
+    }
+  }
+
+  /**
+   * Concurrent-update cycle race (M1/M2/M3): two PATCHes (A blockedBy
+   * B, B blockedBy A — or A.parent=B, B.parent=A) can each pass the
+   * pre-write guard and each win their own conditioned update
+   * (different documents), persisting a cycle. So a graph-touching
+   * update rechecks against fresh state after its write lands —
+   * whenever blockedBy is present, even unchanged, so a same-value
+   * retry cannot mask a cycle an earlier failed recheck left behind
+   * (M2) — and whoever observes a cycle (or any recheck error: DB
+   * failure, graph-too-large) rolls back before surfacing it.
+   *
+   * Rollback restores the entire written $set, not just the graph
+   * edge, so a rejected PATCH persists none of its fields (M1). It is
+   * conditioned on the exact stateVersion just written,
+   * `archivedAt: null`, and the written graph values. The restore
+   * target is re-validated first: if restoring the previous
+   * blockedBy/parent would itself close a cycle against the current
+   * graph (a third writer moved meanwhile), the safe empty/null
+   * value is restored instead. If the conditioned rollback loses a
+   * race, the fresh document is re-read and the rollback is retried
+   * only while the fresh graph values still equal the ones this
+   * caller wrote — fields an intervening writer changed are left
+   * alone, and a superseded graph value is reported as a conflict
+   * without touching it. On success the freshest document is
+   * returned so the caller never emits a stale DTO/phantom event.
+   */
+  private async recheckGraphAfterWrite(
+    updated: TaskDocument,
+    guard: {
+      checkBlockedBy: boolean;
+      checkParent: boolean;
+      writtenFields: Record<string, unknown>;
+      prevFields: Record<string, unknown>;
+      prevBlockedBy: string[];
+      prevParentTaskId: string | null;
+      writtenBlockedBy: string[];
+      writtenParentTaskId: string | null;
+    },
+  ): Promise<{ doc: TaskDocument; superseded: boolean }> {
+    const taskId = updated._id.toString();
+    let current: TaskDocument = updated;
+    let failure: unknown = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        if (guard.checkBlockedBy) {
+          await this.assertNoDependencyCycle(
+            taskId,
+            [...(current.blockedBy ?? [])],
+            current.projectId,
+          );
+        }
+        if (guard.checkParent) {
+          await this.assertNoParentCycle(taskId, current.parentTaskId ?? null, current.projectId);
+        }
+        const fresh = await this.taskModel.findById(current._id).exec();
+        const doc = fresh ?? current;
+        return { doc, superseded: (doc.stateVersion ?? 0) !== (updated.stateVersion ?? 0) };
+      } catch (err) {
+        // Every recheck failure is rollback-required (M2), not only
+        // a detected cycle.
+        failure = err;
+      }
+
+      // First attempt rolls back this caller's own write (the
+      // version/graph/archivedAt condition below makes it atomic, so
+      // every written field is restored). On a retry after losing
+      // that race, restore only fields still holding the value this
+      // caller wrote; anything an intervening writer changed stays
+      // theirs.
+      const restoreFields: Record<string, unknown> = {};
+      for (const [field, writtenValue] of Object.entries(guard.writtenFields)) {
+        const currentValue = (current as unknown as Record<string, unknown>)[field];
+        if (attempt === 0 || fieldValuesEqual(currentValue, writtenValue)) {
+          restoreFields[field] = cloneFieldValue(guard.prevFields[field]);
+        }
+      }
+      // Re-validate the restore target against the current graph; a
+      // previous edge that now closes a cycle (or cannot be verified)
+      // falls back to the always-acyclic empty/null value.
+      if (guard.checkBlockedBy && 'blockedBy' in restoreFields) {
+        try {
+          await this.assertNoDependencyCycle(taskId, guard.prevBlockedBy, current.projectId);
+          restoreFields.blockedBy = [...guard.prevBlockedBy];
+        } catch {
+          this.logger.warn(
+            `Rollback target blockedBy for task ${taskId} no longer verifies acyclic; restoring empty blockedBy`,
+          );
+          restoreFields.blockedBy = [];
+        }
+      }
+      if (guard.checkParent && 'parentTaskId' in restoreFields) {
+        try {
+          await this.assertNoParentCycle(taskId, guard.prevParentTaskId, current.projectId);
+          restoreFields.parentTaskId = guard.prevParentTaskId;
+        } catch {
+          this.logger.warn(
+            `Rollback target parentTaskId for task ${taskId} no longer verifies acyclic; restoring null parent`,
+          );
+          restoreFields.parentTaskId = null;
+        }
+      }
+
+      const rolledBack =
+        Object.keys(restoreFields).length > 0
+          ? await this.taskModel.findOneAndUpdate(
+              {
+                _id: current._id,
+                archivedAt: null,
+                stateVersion: stateVersionCondition(current.stateVersion),
+                ...(guard.checkBlockedBy ? { blockedBy: guard.writtenBlockedBy } : {}),
+                ...(guard.checkParent ? { parentTaskId: guard.writtenParentTaskId } : {}),
+              },
+              { $set: restoreFields, $inc: { stateVersion: 1 } },
+              { returnDocument: 'after' },
+            )
+          : null;
+      if (rolledBack) throw failure;
+
+      const fresh = await this.taskModel.findById(current._id).exec();
+      const graphSuperseded =
+        !fresh ||
+        Boolean(fresh.archivedAt) ||
+        (guard.checkBlockedBy &&
+          !fieldValuesEqual([...(fresh.blockedBy ?? [])], guard.writtenBlockedBy)) ||
+        (guard.checkParent && (fresh.parentTaskId ?? null) !== guard.writtenParentTaskId);
+      if (graphSuperseded) break;
+      current = fresh;
+    }
+    this.logger.error(
+      `Graph update on task ${taskId} could not be rolled back after a failed recheck; manual repair may be required`,
+    );
+    const failureBody =
+      failure instanceof BadRequestException && typeof failure.getResponse() === 'object'
+        ? (failure.getResponse() as Record<string, unknown>)
+        : {};
+    const persistedCode =
+      failureBody.code === 'CYCLIC_DEPENDENCY'
+        ? 'CYCLIC_DEPENDENCY_PERSISTED'
+        : failureBody.code === 'CYCLIC_PARENT'
+          ? 'CYCLIC_PARENT_PERSISTED'
+          : 'TASK_GRAPH_UPDATE_CONFLICT';
+    throw new ConflictException({
+      code: persistedCode,
+      message:
+        'Concurrent graph updates could not be reconciled and automatic rollback could not be applied; verify blockedBy/parentTaskId manually',
+      ...(failureBody.cyclePath ? { cyclePath: failureBody.cyclePath } : {}),
+    });
+  }
+
+  /**
+   * Artisans may not create Tasks carrying a Project auto-approve tag
+   * (that would route their own work around Foreman review). Exposed
+   * so Blueprint instantiation can validate every node up front,
+   * before creating any Task.
+   */
+  async assertNoAutoApproveTags(
+    projectId: string,
+    tags: string[],
+    actor: TaskActor,
+  ): Promise<void> {
+    if (actor.actorType !== 'artisan' || tags.length === 0) return;
+    const policy = await this.getReviewPolicy(projectId);
+    const autoTags = new Set((policy.autoApproveTags ?? []).map((t) => t.toLowerCase()));
+    if (tags.some((t) => autoTags.has(t.toLowerCase()))) {
+      throw new ForbiddenException({
+        code: 'FOREMAN_ONLY_FIELD',
+        message: 'Artisans cannot create Tasks with an auto-approve tag; ask the Foreman',
+      });
+    }
+  }
+
+  /** Up-front parent validation for multi-Task creation (Blueprints). */
+  async assertParentTaskValid(
+    parentTaskId: string | null | undefined,
+    projectId: string,
+  ): Promise<void> {
+    await this.validateParentTask(parentTaskId, projectId);
   }
 
   async createTask(
@@ -759,18 +1118,10 @@ export class TasksService {
     const data = parsed.data;
     const projectId = await this.projectsService.resolveProjectId(data.projectId);
     assertProjectAccess(actor, projectId);
-    if (actor.actorType === 'artisan' && data.tags.length) {
-      const policy = await this.getReviewPolicy(projectId);
-      const autoTags = new Set((policy.autoApproveTags ?? []).map((t) => t.toLowerCase()));
-      if (data.tags.some((t) => autoTags.has(t.toLowerCase()))) {
-        throw new ForbiddenException({
-          code: 'FOREMAN_ONLY_FIELD',
-          message: 'Artisans cannot create Tasks with an auto-approve tag; ask the Foreman',
-        });
-      }
-    }
+    await this.assertNoAutoApproveTags(projectId, data.tags, actor);
     await this.validateParentTask(data.parentTaskId, projectId);
     const blockedBy = await this.validateBlockedBy(data.blockedBy, projectId);
+    await this.assertNoDependencyCycle(null, blockedBy, projectId);
     const resolvedActor = await this.resolveAttribution(data.actorId, actor);
     const scheduledAt = data.scheduledAt ? new Date(data.scheduledAt) : null;
     const isScheduledFuture =
@@ -1069,24 +1420,9 @@ export class TasksService {
         `Parent task "${parentTaskId}" is archived and cannot accept subtasks`,
       );
     }
-    if (selfId) {
-      const visited = new Set<string>([parentTaskId]);
-      let cursor = parentDoc.parentTaskId;
-      while (cursor) {
-        if (cursor === selfId) {
-          throw new BadRequestException('Circular parentTaskId hierarchy detected');
-        }
-        if (visited.has(cursor)) break;
-        visited.add(cursor);
-        const cursorObjId = toValidObjectId(cursor);
-        if (!cursorObjId) break;
-        const ancestor = await this.taskModel
-          .findOne({ _id: { $eq: cursorObjId } })
-          .select('parentTaskId')
-          .exec();
-        cursor = ancestor?.parentTaskId ?? null;
-      }
-    }
+    // Capped ancestor walk (M3): cycle check on update, depth cap on
+    // create as well so a new subtask cannot extend an over-deep chain.
+    await this.assertNoParentCycle(selfId ?? null, parentTaskId, projectId);
   }
   async updateTask(
     taskId: string,
@@ -1129,7 +1465,8 @@ export class TasksService {
     );
 
     const prevStatus = doc.status;
-    const prevBlockedBy = [...doc.blockedBy];
+    const prevBlockedBy = [...(doc.blockedBy ?? [])];
+    const prevParentTaskId = doc.parentTaskId ?? null;
     // M9: build a $set of named fields only; nothing else on the
     // snapshot is written back over a concurrent claim/transition.
     const setFields: Record<string, unknown> = {};
@@ -1157,7 +1494,7 @@ export class TasksService {
         doc.projectId,
         doc._id.toString(),
       );
-      await this.assertNoDependencyCycle(doc._id.toString(), nextBlockedBy);
+      await this.assertNoDependencyCycle(doc._id.toString(), nextBlockedBy, doc.projectId);
       setFields.blockedBy = nextBlockedBy;
     }
     if (data.parentTaskId !== undefined) {
@@ -1193,13 +1530,19 @@ export class TasksService {
     }
 
     if (Object.keys(setFields).length === 0) return toTaskDto(doc);
-    const stateVersion = doc.stateVersion ?? 0;
+    // Snapshot every field about to be written so a failed post-write
+    // graph recheck can roll the whole PATCH back (M1), not just the
+    // graph edge.
+    const prevFields: Record<string, unknown> = {};
+    for (const field of Object.keys(setFields)) {
+      prevFields[field] = cloneFieldValue((doc as unknown as Record<string, unknown>)[field]);
+    }
     const updated = await this.taskModel.findOneAndUpdate(
       {
         _id: doc._id,
         status: prevStatus,
         archivedAt: null,
-        stateVersion: stateVersion === 0 ? { $in: [0, null] } : stateVersion,
+        stateVersion: stateVersionCondition(doc.stateVersion),
       },
       { $set: setFields, $inc: { stateVersion: 1 } },
       { returnDocument: 'after' },
@@ -1210,30 +1553,326 @@ export class TasksService {
       );
     }
 
-    if (prevStatus !== updated.status) {
-      const blockedByChanged =
-        data.blockedBy !== undefined &&
-        JSON.stringify(prevBlockedBy) !== JSON.stringify(nextBlockedBy);
+    const blockedByChanged =
+      data.blockedBy !== undefined &&
+      JSON.stringify(prevBlockedBy) !== JSON.stringify(nextBlockedBy);
+    const parentChanged = data.parentTaskId !== undefined && data.parentTaskId !== prevParentTaskId;
+    // Recheck whenever blockedBy is present (even unchanged, M2) or
+    // the parent actually moves (M3); a same-value parent was already
+    // cycle-checked pre-write and writes no new edge. Before
+    // activity/event emission: a rolled-back update must not leave
+    // phantom transition records behind.
+    let resultDoc: TaskDocument = updated;
+    let superseded = false;
+    if (data.blockedBy !== undefined || parentChanged) {
+      const rechecked = await this.recheckGraphAfterWrite(updated, {
+        checkBlockedBy: data.blockedBy !== undefined,
+        checkParent: parentChanged,
+        writtenFields: setFields,
+        prevFields,
+        prevBlockedBy,
+        prevParentTaskId,
+        writtenBlockedBy: nextBlockedBy,
+        writtenParentTaskId: data.parentTaskId ?? prevParentTaskId,
+      });
+      resultDoc = rechecked.doc;
+      superseded = rechecked.superseded;
+    }
+
+    // A superseding concurrent write owns its own transition record;
+    // only record the status change when it is still this update's.
+    if (!superseded && prevStatus !== resultDoc.status) {
       await this.activityModel.create({
         taskId: doc._id.toString(),
         actorType: resolvedActor.actorType,
         actorId: resolvedActor.actorId,
         kind: 'state_change',
         message: blockedByChanged
-          ? `Task status transitioned ${prevStatus} → ${updated.status} after dependency update`
-          : `Task status transitioned ${prevStatus} → ${updated.status} after task update`,
+          ? `Task status transitioned ${prevStatus} → ${resultDoc.status} after dependency update`
+          : `Task status transitioned ${prevStatus} → ${resultDoc.status} after task update`,
         fromStatus: prevStatus,
-        toStatus: updated.status,
+        toStatus: resultDoc.status,
       });
     }
 
-    const dto = toTaskDto(updated);
+    const dto = toTaskDto(resultDoc);
     this.eventEmitter.emit('workshop.event', {
       type: 'task.updated',
       projectId: dto.projectId,
       payload: { task: dto },
     });
     return dto;
+  }
+
+  /**
+   * Project DAG projection (docs/plans/dag-blueprints-cron.md).
+   * Non-archived Tasks only, capped at MAX_GRAPH_NODES with an explicit
+   * truncation signal. Edges exist only between in-graph Tasks;
+   * blockers that are archived, missing, cross-Project (legacy), or
+   * truncated out still count toward `isBlocked` (anything not
+   * completed blocks; cross-Project status is never revealed) but
+   * never appear as nodes/edges. Depth and the critical path are
+   * computed iteratively; legacy cyclic data cannot hang the
+   * projection — cycle members share their SCC component's depth,
+   * and Tasks trapped in a cycle are excluded from the critical path.
+   * `blockedChainCount` counts unfinished Tasks that are currently
+   * blocked.
+   */
+  async getProjectGraph(
+    projectIdOrSlug: string,
+    actor?: TaskActor,
+  ): Promise<ProjectTaskGraphResponse> {
+    const projectId = await this.projectsService.resolveProjectId(projectIdOrSlug);
+    assertProjectAccess(actor, projectId);
+    const filter = { projectId: { $eq: projectId }, archivedAt: null };
+    const [docs, nodesTotal] = await Promise.all([
+      this.taskModel
+        .find(filter)
+        .select('title status priority assigneeId parentTaskId blockedBy createdAt')
+        .sort({ createdAt: 1, _id: 1 })
+        .limit(MAX_GRAPH_NODES)
+        .lean()
+        .exec(),
+      this.taskModel.countDocuments(filter).exec(),
+    ]);
+    const truncated = nodesTotal > docs.length;
+    const byId = new Map(docs.map((doc) => [doc._id.toString(), doc]));
+    const storedBlockers = new Map(
+      docs.map((doc) => [doc._id.toString(), [...new Set(doc.blockedBy ?? [])]]),
+    );
+    const inGraphBlockers = new Map(
+      docs.map((doc) => {
+        const id = doc._id.toString();
+        return [id, (storedBlockers.get(id) ?? []).filter((b) => byId.has(b))];
+      }),
+    );
+
+    // Blocker statuses for isBlocked, including out-of-graph blockers.
+    const statusById = new Map<string, TaskStatus>();
+    for (const doc of docs) statusById.set(doc._id.toString(), doc.status);
+    const externalBlockerIds = [
+      ...new Set(
+        docs.flatMap((doc) =>
+          (storedBlockers.get(doc._id.toString()) ?? []).filter((b) => !byId.has(b)),
+        ),
+      ),
+    ];
+    const externalObjectIds = externalBlockerIds
+      .map((id) => toValidObjectId(id))
+      .filter((id): id is Types.ObjectId => id !== null);
+    // Chunked `$in` (M11) and scoped to this Project: a legacy
+    // cross-Project blocker id must not reveal its completed/not
+    // status to this Project's readers, so foreign/missing blockers
+    // simply count as not completed (blocked), indistinguishable
+    // from each other.
+    for (const chunk of chunkIds(externalObjectIds)) {
+      const externalDocs = await this.taskModel
+        .find({ _id: { $in: chunk }, projectId: { $eq: projectId } })
+        .select('status')
+        .lean()
+        .exec();
+      for (const doc of externalDocs) statusById.set(doc._id.toString(), doc.status);
+    }
+    const isBlockedById = new Map(
+      docs.map((doc) => {
+        const id = doc._id.toString();
+        return [id, (storedBlockers.get(id) ?? []).some((b) => statusById.get(b) !== 'completed')];
+      }),
+    );
+
+    // Depth: longest blockedBy chain, computed over the SCC-condensed
+    // DAG (iterative Kosaraju) so legacy cycles get a deterministic
+    // depth — every member of a cyclic component shares the depth of
+    // its component (1 + deepest external blocker component, else 0)
+    // instead of depending on traversal order (L8).
+    const depthById = new Map<string, number>();
+    {
+      const ids = docs.map((doc) => doc._id.toString());
+      // Pass 1: finishing order over task -> blockers edges.
+      const visited = new Set<string>();
+      const finishOrder: string[] = [];
+      for (const rootId of ids) {
+        if (visited.has(rootId)) continue;
+        const stack: Array<{ id: string; next: number }> = [{ id: rootId, next: 0 }];
+        visited.add(rootId);
+        while (stack.length > 0) {
+          const frame = stack[stack.length - 1];
+          const blockers = inGraphBlockers.get(frame.id) ?? [];
+          if (frame.next >= blockers.length) {
+            stack.pop();
+            finishOrder.push(frame.id);
+            continue;
+          }
+          const blocker = blockers[frame.next++];
+          if (!visited.has(blocker)) {
+            visited.add(blocker);
+            stack.push({ id: blocker, next: 0 });
+          }
+        }
+      }
+      // Reverse edges: blocker -> dependents.
+      const dependentsOf = new Map<string, string[]>();
+      for (const id of ids) {
+        for (const blocker of inGraphBlockers.get(id) ?? []) {
+          const list = dependentsOf.get(blocker) ?? [];
+          list.push(id);
+          dependentsOf.set(blocker, list);
+        }
+      }
+      // Pass 2: components in reverse finishing order.
+      const componentOf = new Map<string, number>();
+      const componentMembers: string[][] = [];
+      for (let i = finishOrder.length - 1; i >= 0; i--) {
+        const rootId = finishOrder[i];
+        if (componentOf.has(rootId)) continue;
+        const componentId = componentMembers.length;
+        const members: string[] = [];
+        const stack = [rootId];
+        componentOf.set(rootId, componentId);
+        while (stack.length > 0) {
+          const id = stack.pop()!;
+          members.push(id);
+          for (const dependent of dependentsOf.get(id) ?? []) {
+            if (!componentOf.has(dependent)) {
+              componentOf.set(dependent, componentId);
+              stack.push(dependent);
+            }
+          }
+        }
+        componentMembers.push(members);
+      }
+      // Depth DP over the condensed DAG (acyclic by construction):
+      // iterative memoized DFS, external blocker components only.
+      const componentDepth = new Array<number>(componentMembers.length).fill(-1);
+      const externalBlockerComponents = componentMembers.map((members, componentId) => {
+        const external = new Set<number>();
+        for (const member of members) {
+          for (const blocker of inGraphBlockers.get(member) ?? []) {
+            const blockerComponent = componentOf.get(blocker);
+            if (blockerComponent !== undefined && blockerComponent !== componentId) {
+              external.add(blockerComponent);
+            }
+          }
+        }
+        return [...external];
+      });
+      for (let root = 0; root < componentMembers.length; root++) {
+        if (componentDepth[root] >= 0) continue;
+        const stack: Array<{ id: number; next: number; best: number }> = [
+          { id: root, next: 0, best: -1 },
+        ];
+        while (stack.length > 0) {
+          const frame = stack[stack.length - 1];
+          const blockers = externalBlockerComponents[frame.id];
+          if (frame.next >= blockers.length) {
+            stack.pop();
+            componentDepth[frame.id] = frame.best + 1;
+            const parentFrame = stack[stack.length - 1];
+            if (parentFrame) {
+              parentFrame.best = Math.max(parentFrame.best, componentDepth[frame.id]);
+            }
+            continue;
+          }
+          const blocker = blockers[frame.next++];
+          if (componentDepth[blocker] >= 0) {
+            frame.best = Math.max(frame.best, componentDepth[blocker]);
+          } else {
+            stack.push({ id: blocker, next: 0, best: -1 });
+          }
+        }
+      }
+      for (const [id, componentId] of componentOf) {
+        depthById.set(id, componentDepth[componentId]);
+      }
+    }
+
+    // Critical path: longest chain over unfinished Tasks (Kahn DP).
+    // Deterministic: Tasks are processed in (createdAt, _id) order and
+    // only strictly longer paths replace the incumbent.
+    const unfinished = new Set(
+      docs
+        .filter((doc) => doc.status !== 'completed' && doc.status !== 'cancelled')
+        .map((doc) => doc._id.toString()),
+    );
+    const dependents = new Map<string, string[]>();
+    const indegree = new Map<string, number>();
+    for (const id of unfinished) {
+      const blockers = (inGraphBlockers.get(id) ?? []).filter((b) => unfinished.has(b));
+      indegree.set(id, blockers.length);
+      for (const blocker of blockers) {
+        const list = dependents.get(blocker) ?? [];
+        list.push(id);
+        dependents.set(blocker, list);
+      }
+    }
+    const longest = new Map<string, number>();
+    const predecessor = new Map<string, string | null>();
+    const queue = docs
+      .map((doc) => doc._id.toString())
+      .filter((id) => unfinished.has(id) && (indegree.get(id) ?? 0) === 0);
+    for (const id of queue) {
+      longest.set(id, 1);
+      predecessor.set(id, null);
+    }
+    let criticalEnd: string | null = null;
+    for (let head = 0; head < queue.length; head++) {
+      const id = queue[head];
+      const length = longest.get(id) ?? 1;
+      if (criticalEnd === null || length > (longest.get(criticalEnd) ?? 0)) {
+        criticalEnd = id;
+      }
+      for (const dependent of dependents.get(id) ?? []) {
+        if (length + 1 > (longest.get(dependent) ?? 0)) {
+          longest.set(dependent, length + 1);
+          predecessor.set(dependent, id);
+        }
+        const remaining = (indegree.get(dependent) ?? 1) - 1;
+        indegree.set(dependent, remaining);
+        if (remaining === 0) queue.push(dependent);
+      }
+    }
+    const criticalPathTaskIds: string[] = [];
+    for (let cursor = criticalEnd; cursor !== null; cursor = predecessor.get(cursor) ?? null) {
+      criticalPathTaskIds.unshift(cursor);
+    }
+    const criticalSet = new Set(criticalPathTaskIds);
+    const criticalEdges = new Set<string>();
+    for (let i = 1; i < criticalPathTaskIds.length; i++) {
+      criticalEdges.add(`${criticalPathTaskIds[i - 1]}->${criticalPathTaskIds[i]}`);
+    }
+
+    const nodes = docs.map((doc) => {
+      const id = doc._id.toString();
+      return {
+        id,
+        title: doc.title,
+        status: doc.status,
+        priority: doc.priority ?? 1,
+        assigneeId: doc.assigneeId ?? null,
+        parentTaskId: doc.parentTaskId ?? null,
+        blockedBy: inGraphBlockers.get(id) ?? [],
+        depth: depthById.get(id) ?? 0,
+        isCriticalPath: criticalSet.has(id),
+        isBlocked: isBlockedById.get(id) ?? false,
+      };
+    });
+    const edges = docs.flatMap((doc) => {
+      const toTaskId = doc._id.toString();
+      return (inGraphBlockers.get(toTaskId) ?? []).map((fromTaskId) => ({
+        fromTaskId,
+        toTaskId,
+        isCriticalPath: criticalEdges.has(`${fromTaskId}->${toTaskId}`),
+      }));
+    });
+    return {
+      projectId,
+      nodes,
+      edges,
+      criticalPathTaskIds,
+      blockedChainCount: nodes.filter((node) => node.isBlocked && unfinished.has(node.id)).length,
+      nodesTotal,
+      truncated,
+    };
   }
 
   private async atomicClaimById(
@@ -3337,7 +3976,18 @@ export class TasksService {
     return dto;
   }
 
-  async cancelTask(taskId: string): Promise<Task> {
+  /**
+   * Foreman cancel (route is @ForemanOnly). The optional actor exists
+   * for internal compensation (Blueprint instantiation rollback),
+   * where attributing the cancel to the Foreman would be false.
+   */
+  async cancelTask(
+    taskId: string,
+    actor: { actorType: 'foreman' | 'system'; actorId: string; message?: string } = {
+      actorType: 'foreman',
+      actorId: 'foreman',
+    },
+  ): Promise<Task> {
     const doc = await this.findTaskOrThrow(taskId);
     this.assertTaskMutable(doc, 'cancel');
     if (!canTransitionTask(doc.status, 'cancelled')) {
@@ -3359,10 +4009,10 @@ export class TasksService {
 
     await this.activityModel.create({
       taskId,
-      actorType: 'foreman',
-      actorId: 'foreman',
+      actorType: actor.actorType,
+      actorId: actor.actorId,
       kind: 'state_change',
-      message: 'Task cancelled by Foreman',
+      message: actor.message ?? 'Task cancelled by Foreman',
       fromStatus: prevStatus,
       toStatus: 'cancelled',
     });

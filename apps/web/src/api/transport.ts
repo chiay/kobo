@@ -4,22 +4,32 @@ import type {
   ArchiveTaskResult,
   Artisan,
   ArtisanActivityFeedResponse,
+  CreateBlueprintInput,
   CreatePlaybookInput,
   CreateProjectInput,
+  CreateRecurringScheduleInput,
   CreateTaskInput,
+  InstantiateBlueprintInput,
+  InstantiateBlueprintResult,
   ListTasksQuery,
   PendingReviewItem,
   Project,
   ProjectPlaybook,
+  ProjectTaskGraphResponse,
   ProjectTelemetrySummary,
   ProjectTimelineResponse,
+  RecurringTaskSchedule,
   RegisterArtisanInput,
   ResolveReviewInput,
+  ScheduleTriggerResult,
   Task,
+  TaskBlueprint,
   TaskDetail,
   UnarchiveTaskResult,
   UpdateArtisanInput,
+  UpdateBlueprintInput,
   UpdatePlaybookInput,
+  UpdateRecurringScheduleInput,
   UpdateProjectInput,
   UpdateTaskInput,
   WebhookSubscription,
@@ -101,6 +111,23 @@ export interface WorkshopTransport {
   updateProject?(projectId: string, input: UpdateProjectInput): Promise<Project>;
   listPendingReviews?(projectId: string): Promise<PendingReviewItem[]>;
   listPlaybooks?(projectId?: string): Promise<ProjectPlaybook[]>;
+  getProjectGraph?(projectId: string): Promise<ProjectTaskGraphResponse>;
+  listBlueprints?(projectId?: string): Promise<TaskBlueprint[]>;
+  createBlueprint?(input: CreateBlueprintInput): Promise<TaskBlueprint>;
+  updateBlueprint?(id: string, input: UpdateBlueprintInput): Promise<TaskBlueprint>;
+  deleteBlueprint?(id: string): Promise<void>;
+  instantiateBlueprint?(
+    idOrSlug: string,
+    input: InstantiateBlueprintInput,
+  ): Promise<InstantiateBlueprintResult>;
+  listSchedules?(projectId: string): Promise<RecurringTaskSchedule[]>;
+  createSchedule?(
+    projectId: string,
+    input: CreateRecurringScheduleInput,
+  ): Promise<RecurringTaskSchedule>;
+  updateSchedule?(id: string, input: UpdateRecurringScheduleInput): Promise<RecurringTaskSchedule>;
+  deleteSchedule?(id: string): Promise<void>;
+  triggerSchedule?(id: string): Promise<ScheduleTriggerResult>;
   createPlaybook?(input: CreatePlaybookInput): Promise<ProjectPlaybook>;
   updatePlaybook?(id: string, input: UpdatePlaybookInput): Promise<ProjectPlaybook>;
   deletePlaybook?(id: string): Promise<void>;
@@ -259,6 +286,107 @@ export class AxiosSseWorkshopTransport implements WorkshopTransport {
 
   async deletePlaybook(id: string): Promise<void> {
     await this.http.delete(`/playbooks/${encodeURIComponent(id)}`);
+  }
+
+  async getProjectGraph(projectId: string): Promise<ProjectTaskGraphResponse> {
+    const { data } = await this.http.get<ProjectTaskGraphResponse>(
+      `/projects/${encodeURIComponent(projectId)}/graph`,
+    );
+    return data;
+  }
+
+  async listBlueprints(projectId?: string): Promise<TaskBlueprint[]> {
+    // Page past the API default (100) via X-Has-More, like listTasks,
+    // so the manager never silently hides Blueprints.
+    const pageSize = 500;
+    const all: TaskBlueprint[] = [];
+    let offset = 0;
+    for (;;) {
+      const response = await this.http.get<TaskBlueprint[]>('/blueprints', {
+        params: { ...(projectId ? { projectId } : {}), limit: pageSize, offset },
+      });
+      all.push(...response.data);
+      const hasMore = String(response.headers['x-has-more'] ?? '') === 'true';
+      if (!hasMore || response.data.length === 0 || offset >= 10_000) return all;
+      offset += response.data.length;
+    }
+  }
+
+  async createBlueprint(input: CreateBlueprintInput): Promise<TaskBlueprint> {
+    const { data } = await this.http.post<TaskBlueprint>('/blueprints', input);
+    return data;
+  }
+
+  async updateBlueprint(id: string, input: UpdateBlueprintInput): Promise<TaskBlueprint> {
+    const { data } = await this.http.patch<TaskBlueprint>(
+      `/blueprints/${encodeURIComponent(id)}`,
+      input,
+    );
+    return data;
+  }
+
+  async deleteBlueprint(id: string): Promise<void> {
+    await this.http.delete(`/blueprints/${encodeURIComponent(id)}`);
+  }
+
+  async instantiateBlueprint(
+    idOrSlug: string,
+    input: InstantiateBlueprintInput,
+  ): Promise<InstantiateBlueprintResult> {
+    const { data } = await this.http.post<InstantiateBlueprintResult>(
+      `/blueprints/${encodeURIComponent(idOrSlug)}/instantiate`,
+      input,
+    );
+    return data;
+  }
+
+  async listSchedules(projectId: string): Promise<RecurringTaskSchedule[]> {
+    const pageSize = 500;
+    const all: RecurringTaskSchedule[] = [];
+    let offset = 0;
+    for (;;) {
+      const response = await this.http.get<RecurringTaskSchedule[]>(
+        `/projects/${encodeURIComponent(projectId)}/schedules`,
+        { params: { limit: pageSize, offset } },
+      );
+      all.push(...response.data);
+      const hasMore = String(response.headers['x-has-more'] ?? '') === 'true';
+      if (!hasMore || response.data.length === 0 || offset >= 10_000) return all;
+      offset += response.data.length;
+    }
+  }
+
+  async createSchedule(
+    projectId: string,
+    input: CreateRecurringScheduleInput,
+  ): Promise<RecurringTaskSchedule> {
+    const { data } = await this.http.post<RecurringTaskSchedule>(
+      `/projects/${encodeURIComponent(projectId)}/schedules`,
+      input,
+    );
+    return data;
+  }
+
+  async updateSchedule(
+    id: string,
+    input: UpdateRecurringScheduleInput,
+  ): Promise<RecurringTaskSchedule> {
+    const { data } = await this.http.patch<RecurringTaskSchedule>(
+      `/schedules/${encodeURIComponent(id)}`,
+      input,
+    );
+    return data;
+  }
+
+  async deleteSchedule(id: string): Promise<void> {
+    await this.http.delete(`/schedules/${encodeURIComponent(id)}`);
+  }
+
+  async triggerSchedule(id: string): Promise<ScheduleTriggerResult> {
+    const { data } = await this.http.post<ScheduleTriggerResult>(
+      `/schedules/${encodeURIComponent(id)}/trigger`,
+    );
+    return data;
   }
 
   async listTasks(query: ListTasksQuery = {}): Promise<Task[]> {

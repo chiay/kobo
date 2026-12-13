@@ -230,7 +230,7 @@ export function ProjectSettingsModal() {
   const { t } = useTranslation();
   const {
     state: { activeModal, activeProject },
-    actions: { closeModal },
+    actions: { closeModal, openModal },
   } = useWorkshop();
 
   return (
@@ -245,6 +245,24 @@ export function ProjectSettingsModal() {
     >
       <div className="space-y-4">
         <ProjectSettingsForm />
+        {activeProject ? (
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => openModal('blueprints')}
+              className="rounded-lg border border-amber-700/60 bg-amber-950/40 px-3 py-2 text-sm text-amber-200 hover:bg-amber-900/50"
+            >
+              {t('blueprints.manage')}
+            </button>
+            <button
+              type="button"
+              onClick={() => openModal('schedules')}
+              className="rounded-lg border border-amber-700/60 bg-amber-950/40 px-3 py-2 text-sm text-amber-200 hover:bg-amber-900/50"
+            >
+              {t('schedules.title')}
+            </button>
+          </div>
+        ) : null}
         {activeProject ? <PlaybooksManager projectId={activeProject.id} /> : null}
       </div>
     </WideModalDialog>

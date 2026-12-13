@@ -7,11 +7,14 @@ import {
   DELIVERABLE_KINDS,
   HAIR_STYLES,
   ROUTING_MODES,
+  SCHEDULE_TARGET_KINDS,
   SKIN_TONES,
   SPRITE_ARCHETYPES,
   TASK_ARCHIVE_FILTERS,
   TASK_STATUSES,
   WORKSHOP_EVENT_TYPES,
+  extractTemplateVariables,
+  validateBlueprintDefinition,
 } from './domain.js';
 
 export const TaskStatusSchema = z.enum(TASK_STATUSES);
@@ -47,7 +50,7 @@ export const BlockedByListSchema = z.array(z.string().min(1).max(128)).max(50);
  * unique) so prompts never render an undeclared hole.
  */
 export function extractPlaybookTemplateVariables(template: string): string[] {
-  return [...new Set([...template.matchAll(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g)].map((m) => m[1]))];
+  return extractTemplateVariables(template);
 }
 export function validatePlaybookVariables(
   template: string,
@@ -159,9 +162,16 @@ export const CreateProjectSchema = z.object({
     .min(1)
     .max(64)
     .regex(/^[a-z0-9-]+$/)
-    .refine((slug) => !(RESERVED_SLUGS as readonly string[]).includes(slug), {
-      message: 'slug is reserved',
-    }),
+    .refine(
+      (slug) =>
+        !(RESERVED_SLUGS as readonly string[]).includes(slug) &&
+        // A 24-hex slug is indistinguishable from an ObjectId in
+        // id-or-slug resolution and would shadow another Project's id.
+        !OBJECT_ID_HEX_PATTERN.test(slug),
+      {
+        message: 'slug is reserved',
+      },
+    ),
   name: z.string().min(1).max(120),
   description: z.string().max(1000).default(''),
   reviewPolicy: ProjectReviewPolicySchema.optional(),
@@ -227,20 +237,29 @@ export const PlaybookVariableSchema = z.object({
   defaultValue: z.string().max(500).optional(),
 });
 
-const PlaybookSlugSchema = z
+/**
+ * Playbook/Blueprint slug. A 24-hex slug is forbidden: id-or-slug
+ * resolution tries the ObjectId first, so such a slug would be
+ * shadowed by (and could shadow) another document's id (L1).
+ */
+const SlugSchema = z
   .string()
   .min(1)
   .max(64)
   .regex(/^[a-z0-9_-]+$/)
-  .refine((slug) => !(RESERVED_SLUGS as readonly string[]).includes(slug), {
-    message: 'slug is reserved',
-  });
+  .refine(
+    (slug) =>
+      !(RESERVED_SLUGS as readonly string[]).includes(slug) && !OBJECT_ID_HEX_PATTERN.test(slug),
+    {
+      message: 'slug is reserved',
+    },
+  );
 
 export const CreatePlaybookSchema = z
   .object({
     /** Project id or slug; `null`/omitted creates a global Playbook. */
     projectId: z.string().min(1).max(128).nullable().optional(),
-    slug: PlaybookSlugSchema,
+    slug: SlugSchema,
     title: z.string().min(1).max(160),
     description: z.string().max(500).default(''),
     template: z.string().min(1).max(20000),
@@ -260,7 +279,7 @@ export const CreatePlaybookSchema = z
 export const UpdatePlaybookSchema = z
   .object({
     projectId: z.string().min(1).max(128).nullable().optional(),
-    slug: PlaybookSlugSchema.optional(),
+    slug: SlugSchema.optional(),
     title: z.string().min(1).max(160).optional(),
     description: z.string().max(500).optional(),
     template: z.string().min(1).max(20000).optional(),
@@ -290,7 +309,7 @@ export const ListPlaybooksQuerySchema = z.object({
   projectId: z.string().min(1).max(128).optional(),
   /** Narrow selection (e.g. MCP prompt assembly) instead of dumping all. */
   tag: z.string().min(1).max(64).optional(),
-  slug: PlaybookSlugSchema.optional(),
+  slug: SlugSchema.optional(),
   limit: z.coerce.number().int().min(1).max(500).default(100),
   offset: z.coerce.number().int().min(0).max(10000).default(0),
 });
@@ -352,6 +371,225 @@ export const UpdateTaskSchema = z.object({
   budgetUsd: z.number().positive().nullable().optional(),
   reviewChecklist: z.array(ReviewChecklistItemInputSchema).max(100).optional(),
   actorId: z.string().min(1).optional(),
+});
+
+/**
+ * Bounded `{{variable}}` value record: at most 50 entries, identifier
+ * keys, values capped so interpolation cannot flood Task titles or
+ * descriptions (interpolated lengths are re-validated at instantiate).
+ */
+export const VariableValuesSchema = z
+  .record(z.string().regex(/^[a-zA-Z0-9_]{1,64}$/), z.string().max(2000))
+  .refine((values) => Object.keys(values).length <= 50, {
+    message: 'At most 50 variable values may be provided',
+  });
+
+export const BlueprintTaskNodeSchema = z.object({
+  key: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[a-z0-9_-]+$/i),
+  title: z.string().min(1).max(200),
+  description: z.string().max(10000).default(''),
+  priority: TaskPrioritySchema.default(1),
+  tags: TagListSchema.default([]),
+  requiredCapabilities: CapabilityListSchema.default([]),
+  preferredCapabilities: CapabilityListSchema.default([]),
+  routingMode: RoutingModeSchema.default('strict'),
+  requireReview: z.boolean().default(false),
+  budgetUsd: z.number().finite().positive().max(1_000_000).nullable().default(null),
+  dependsOnKeys: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .max(64)
+        .regex(/^[a-z0-9_-]+$/i),
+    )
+    .max(50)
+    .default([]),
+  reviewChecklist: z
+    .array(z.object({ label: z.string().min(1).max(300), required: z.boolean().default(true) }))
+    .max(100)
+    .default([]),
+});
+
+export const CreateBlueprintSchema = z
+  .object({
+    /** Project id or slug; `null`/omitted creates a global Blueprint. */
+    projectId: z.string().min(1).max(128).nullable().optional(),
+    slug: SlugSchema,
+    name: z.string().min(1).max(160),
+    description: z.string().max(1000).default(''),
+    variables: z.array(PlaybookVariableSchema).max(50).default([]),
+    nodes: z.array(BlueprintTaskNodeSchema).min(1).max(50),
+    createParentWrapper: z.boolean().default(false),
+  })
+  .superRefine((data, ctx) => {
+    const problem = validateBlueprintDefinition(data.nodes, data.variables);
+    if (problem) ctx.addIssue({ code: 'custom', message: problem, path: ['nodes'] });
+  });
+
+/**
+ * Blueprint patch with no Zod defaults (a `.partial()` of the create
+ * schema would risk defaults resetting fields on a one-field PATCH,
+ * cf. UpdatePlaybookSchema). The merged document is validated in the
+ * service; here catch what is decidable from the patch alone.
+ */
+export const UpdateBlueprintSchema = z
+  .object({
+    projectId: z.string().min(1).max(128).nullable().optional(),
+    slug: SlugSchema.optional(),
+    name: z.string().min(1).max(160).optional(),
+    description: z.string().max(1000).optional(),
+    variables: z.array(PlaybookVariableSchema).max(50).optional(),
+    nodes: z.array(BlueprintTaskNodeSchema).max(50).optional(),
+    createParentWrapper: z.boolean().optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.nodes !== undefined && data.nodes.length === 0) {
+      ctx.addIssue({ code: 'custom', message: 'nodes must not be empty', path: ['nodes'] });
+      return;
+    }
+    if (data.nodes && data.variables) {
+      const problem = validateBlueprintDefinition(data.nodes, data.variables);
+      if (problem) ctx.addIssue({ code: 'custom', message: problem, path: ['nodes'] });
+    } else if (data.nodes) {
+      // Node-internal structure (keys/refs/cycle) is decidable without
+      // the stored variables; undeclared-variable checks need the merge.
+      const problem = validateBlueprintDefinition(
+        data.nodes,
+        [
+          ...new Set(
+            data.nodes.flatMap((n) => [
+              ...extractTemplateVariables(n.title),
+              ...extractTemplateVariables(n.description),
+            ]),
+          ),
+        ].map((name) => ({ name })),
+      );
+      if (problem) ctx.addIssue({ code: 'custom', message: problem, path: ['nodes'] });
+    } else if (data.variables) {
+      const names = data.variables.map((v) => v.name);
+      if (new Set(names).size !== names.length) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Blueprint variable names must be unique',
+          path: ['variables'],
+        });
+      }
+    }
+  });
+
+export const ListBlueprintsQuerySchema = z.object({
+  projectId: z.string().min(1).max(128).optional(),
+  limit: z.coerce.number().int().min(1).max(500).default(100),
+  offset: z.coerce.number().int().min(0).max(10000).default(0),
+});
+
+export const InstantiateBlueprintSchema = z.object({
+  /** Target Project id or slug. */
+  projectId: z.string().min(1).max(128),
+  variables: VariableValuesSchema.default({}),
+  parentTaskId: z.string().min(1).max(128).nullable().optional(),
+  titlePrefix: z.string().max(80).optional(),
+});
+
+/**
+ * Single-Task template for a Recurring Schedule: an allowlist derived
+ * from CreateTaskSchema with every identity/structure field removed
+ * (projectId comes from the Schedule; actorId, parentTaskId, blockedBy,
+ * and scheduledAt can never be smuggled into a firing) and strict mode
+ * so unknown keys (assigneeId, status, ...) are rejected, not stored.
+ * Checklist items are re-normalized server-side (ids dropped, always
+ * unchecked) before storage and again at firing time.
+ */
+export const ScheduleTaskTemplateSchema = CreateTaskSchema.omit({
+  projectId: true,
+  parentTaskId: true,
+  blockedBy: true,
+  scheduledAt: true,
+  actorId: true,
+}).strict();
+
+const CRON_5_FIELD_REGEX = /^(\S+\s+){4}\S+$/;
+const CronExpressionSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(100)
+  .regex(CRON_5_FIELD_REGEX, 'Expected 5-field cron expression');
+
+export const ScheduleTargetKindSchema = z.enum(SCHEDULE_TARGET_KINDS);
+
+export const CreateRecurringScheduleSchema = z
+  .object({
+    name: z.string().min(1).max(160),
+    cronExpression: CronExpressionSchema,
+    timezone: z.string().min(1).max(64).default('UTC'),
+    enabled: z.boolean().default(true),
+    targetKind: ScheduleTargetKindSchema,
+    taskTemplate: ScheduleTaskTemplateSchema.nullable().optional(),
+    blueprintId: z.string().min(1).max(128).nullable().optional(),
+    blueprintVariables: VariableValuesSchema.default({}),
+    skipIfPreviousActive: z.boolean().default(true),
+  })
+  .superRefine((data, ctx) => {
+    if (data.targetKind === 'task') {
+      if (!data.taskTemplate) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Provide taskTemplate when targetKind="task"',
+          path: ['taskTemplate'],
+        });
+      }
+      if (data.blueprintId) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'blueprintId must be omitted when targetKind="task"',
+          path: ['blueprintId'],
+        });
+      }
+    } else {
+      if (!data.blueprintId) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Provide blueprintId when targetKind="blueprint"',
+          path: ['blueprintId'],
+        });
+      }
+      if (data.taskTemplate) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'taskTemplate must be omitted when targetKind="blueprint"',
+          path: ['taskTemplate'],
+        });
+      }
+    }
+  });
+
+/**
+ * Schedule patch with no Zod defaults. `targetKind` may change only
+ * together with the matching target payload (or when a payload for the
+ * new kind is already stored); the merged document is validated in the
+ * service, which also clears the now-irrelevant target field.
+ */
+export const UpdateRecurringScheduleSchema = z.object({
+  name: z.string().min(1).max(160).optional(),
+  cronExpression: CronExpressionSchema.optional(),
+  timezone: z.string().min(1).max(64).optional(),
+  enabled: z.boolean().optional(),
+  targetKind: ScheduleTargetKindSchema.optional(),
+  taskTemplate: ScheduleTaskTemplateSchema.nullable().optional(),
+  blueprintId: z.string().min(1).max(128).nullable().optional(),
+  blueprintVariables: VariableValuesSchema.optional(),
+  skipIfPreviousActive: z.boolean().optional(),
+});
+
+export const ListSchedulesQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(500).default(100),
+  offset: z.coerce.number().int().min(0).max(10000).default(0),
 });
 
 export const ListTasksQuerySchema = z.object({
@@ -494,6 +732,14 @@ export type UpdatePlaybookInput = z.input<typeof UpdatePlaybookSchema>;
 export type ListPlaybooksQuery = z.input<typeof ListPlaybooksQuerySchema>;
 export type CreateTaskHandoffInput = z.input<typeof CreateTaskHandoffSchema>;
 export type PlaybookVariableInput = z.input<typeof PlaybookVariableSchema>;
+export type CreateBlueprintInput = z.input<typeof CreateBlueprintSchema>;
+export type UpdateBlueprintInput = z.input<typeof UpdateBlueprintSchema>;
+export type ListBlueprintsQuery = z.input<typeof ListBlueprintsQuerySchema>;
+export type InstantiateBlueprintInput = z.input<typeof InstantiateBlueprintSchema>;
+export type ScheduleTaskTemplateInput = z.input<typeof ScheduleTaskTemplateSchema>;
+export type CreateRecurringScheduleInput = z.input<typeof CreateRecurringScheduleSchema>;
+export type UpdateRecurringScheduleInput = z.input<typeof UpdateRecurringScheduleSchema>;
+export type ListSchedulesQuery = z.input<typeof ListSchedulesQuerySchema>;
 
 function computeSchemaFingerprint(): string {
   const schemas = {
@@ -532,6 +778,17 @@ function computeSchemaFingerprint(): string {
     updatePlaybook: UpdatePlaybookSchema,
     listPlaybooksQuery: ListPlaybooksQuerySchema,
     createTaskHandoff: CreateTaskHandoffSchema,
+    variableValues: VariableValuesSchema,
+    blueprintTaskNode: BlueprintTaskNodeSchema,
+    createBlueprint: CreateBlueprintSchema,
+    updateBlueprint: UpdateBlueprintSchema,
+    listBlueprintsQuery: ListBlueprintsQuerySchema,
+    instantiateBlueprint: InstantiateBlueprintSchema,
+    scheduleTaskTemplate: ScheduleTaskTemplateSchema,
+    scheduleTargetKind: ScheduleTargetKindSchema,
+    createRecurringSchedule: CreateRecurringScheduleSchema,
+    updateRecurringSchedule: UpdateRecurringScheduleSchema,
+    listSchedulesQuery: ListSchedulesQuerySchema,
   };
 
   const jsonSchemas = Object.fromEntries(
@@ -555,6 +812,7 @@ function computeSchemaFingerprint(): string {
     deliverableKinds: DELIVERABLE_KINDS,
     artisanScopes: ARTISAN_SCOPES,
     defaultArtisanScopes: DEFAULT_ARTISAN_SCOPES,
+    scheduleTargetKinds: SCHEDULE_TARGET_KINDS,
   });
 
   let hash = 0x811c9dc5;

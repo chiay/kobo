@@ -11,11 +11,14 @@ import type {
   ReviewFeedbackSummary,
   CreateTaskInput,
   CreateTaskHandoffInput,
+  InstantiateBlueprintInput,
+  InstantiateBlueprintResult,
   GetTaskQuery,
   ListTasksQuery,
   PostTaskStatusResponse,
   Project,
   ProjectPlaybook,
+  ProjectTaskGraphResponse,
   RegisterArtisanInput,
   ResolveReviewInput,
   Task,
@@ -24,6 +27,7 @@ import type {
   TaskHandoff,
   TaskHandoffsResponse,
   TaskResult,
+  TaskBlueprint,
   TaskSummary,
   UpdateTaskInput,
 } from '@kobo/shared';
@@ -344,6 +348,51 @@ export class KoboApiClient {
       `/tasks/${encodeURIComponent(taskId)}/handoffs`,
       input,
       this.actorHeaders(input.actorId),
+    );
+    return data;
+  }
+
+  /**
+   * L9: surface truncation explicitly — the resource caps at the
+   * requested limit, so callers get total/hasMore/truncated instead
+   * of a silently partial list.
+   */
+  async listBlueprints(
+    projectId?: string,
+    query?: { limit?: number; offset?: number },
+  ): Promise<{
+    blueprints: TaskBlueprint[];
+    total: number;
+    hasMore: boolean;
+    truncated: boolean;
+  }> {
+    const params = {
+      ...(projectId ? { projectId } : {}),
+      ...(query?.limit !== undefined ? { limit: query.limit } : {}),
+      ...(query?.offset !== undefined ? { offset: query.offset } : {}),
+    };
+    const { data, headers } = await this.http.get<TaskBlueprint[]>('/blueprints', {
+      params: Object.keys(params).length > 0 ? params : undefined,
+    });
+    const total = Number(headers['x-total-count'] ?? data.length);
+    const hasMore = String(headers['x-has-more'] ?? 'false') === 'true';
+    return { blueprints: data, total, hasMore, truncated: hasMore };
+  }
+
+  async instantiateBlueprint(
+    idOrSlug: string,
+    input: InstantiateBlueprintInput,
+  ): Promise<InstantiateBlueprintResult> {
+    const { data } = await this.http.post<InstantiateBlueprintResult>(
+      `/blueprints/${encodeURIComponent(idOrSlug)}/instantiate`,
+      input,
+    );
+    return data;
+  }
+
+  async getProjectGraph(projectId: string): Promise<ProjectTaskGraphResponse> {
+    const { data } = await this.http.get<ProjectTaskGraphResponse>(
+      `/projects/${encodeURIComponent(projectId)}/graph`,
     );
     return data;
   }

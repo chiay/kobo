@@ -101,6 +101,7 @@ export const WORKSHOP_EVENT_TYPES = [
   'task.changes_requested',
   'task.auto_approved',
   'task.handoff_created',
+  'schedule.triggered',
   'artisan.presence',
 ] as const;
 export type WorkshopEventType = (typeof WORKSHOP_EVENT_TYPES)[number];
@@ -702,6 +703,258 @@ export interface ArtisanActivityFeedResponse {
   activities: TaskActivity[];
   activitiesTotal?: number;
   activitiesHasMore?: boolean;
+}
+
+/**
+ * Visual DAG / Blueprints / Recurring Cron contracts
+ * (docs/plans/dag-blueprints-cron.md).
+ */
+export interface TaskGraphNode {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  assigneeId: string | null;
+  parentTaskId: string | null;
+  /** In-graph blockers only: archived/missing/cross-Project ids are omitted. */
+  blockedBy: string[];
+  depth: number;
+  isCriticalPath: boolean;
+  /**
+   * True when any stored blocker is not completed — including archived,
+   * missing, or truncated-out blockers, which never appear as edges.
+   */
+  isBlocked: boolean;
+}
+
+export interface TaskGraphEdge {
+  fromTaskId: string;
+  toTaskId: string;
+  isCriticalPath: boolean;
+}
+
+export interface ProjectTaskGraphResponse {
+  projectId: string;
+  nodes: TaskGraphNode[];
+  edges: TaskGraphEdge[];
+  criticalPathTaskIds: string[];
+  blockedChainCount: number;
+  /** Non-archived Tasks in the Project, before the node cap. */
+  nodesTotal: number;
+  /** True when `nodes` was capped and the graph is a partial view. */
+  truncated: boolean;
+}
+
+export interface BlueprintTaskNode {
+  key: string;
+  title: string;
+  description: string;
+  priority: TaskPriority;
+  tags: string[];
+  requiredCapabilities: string[];
+  preferredCapabilities: string[];
+  routingMode: RoutingMode;
+  requireReview: boolean;
+  budgetUsd: number | null;
+  dependsOnKeys: string[];
+  reviewChecklist: Array<{ label: string; required: boolean }>;
+}
+
+/** Task Blueprint; `projectId: null` is a global Blueprint. */
+export interface TaskBlueprint {
+  id: string;
+  projectId: string | null;
+  slug: string;
+  name: string;
+  description: string;
+  variables: PlaybookVariable[];
+  nodes: BlueprintTaskNode[];
+  createParentWrapper: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InstantiateBlueprintResult {
+  parentTask: Task | null;
+  /** Created Tasks in topological (dependency-first) order. */
+  tasks: Task[];
+}
+
+export const SCHEDULE_TARGET_KINDS = ['task', 'blueprint'] as const;
+export type ScheduleTargetKind = (typeof SCHEDULE_TARGET_KINDS)[number];
+
+/**
+ * Sanitized single-Task template stored on a Recurring Schedule. It is
+ * an allowlist: no actorId/assignee/status/parentTaskId/blockedBy/
+ * scheduledAt can be smuggled through a schedule firing.
+ */
+export interface ScheduleTaskTemplate {
+  title: string;
+  description: string;
+  priority: TaskPriority;
+  tags: string[];
+  requiredCapabilities: string[];
+  preferredCapabilities: string[];
+  routingMode: RoutingMode;
+  requireReview: boolean;
+  leaseDurationSeconds: number;
+  maxRetries: number;
+  budgetUsd: number | null;
+  reviewChecklist: Array<{ label: string; required: boolean; note?: string }>;
+}
+
+export interface RecurringTaskSchedule {
+  id: string;
+  projectId: string;
+  name: string;
+  cronExpression: string;
+  timezone: string;
+  enabled: boolean;
+  targetKind: ScheduleTargetKind;
+  taskTemplate: ScheduleTaskTemplate | null;
+  blueprintId: string | null;
+  blueprintVariables: Record<string, string>;
+  skipIfPreviousActive: boolean;
+  /** Last firing that actually created Tasks (skips do not move this). */
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  /**
+   * Parent wrapper Task of the last firing when one exists, otherwise
+   * the first Task it created; null before the first successful firing.
+   */
+  lastCreatedTaskId: string | null;
+  /** Every Task the last successful firing created (wrapper first). */
+  lastCreatedTaskIds: string[];
+  /** Last firing skipped by skipIfPreviousActive; runCount is untouched. */
+  lastSkippedAt: string | null;
+  /** Message of the last failed firing, cleared on the next success. */
+  lastError: string | null;
+  runCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScheduleTriggerResult {
+  schedule: RecurringTaskSchedule;
+  /** True when this call created Tasks. */
+  triggered: boolean;
+  /** True when skipIfPreviousActive suppressed creation. */
+  skipped: boolean;
+  reason?: 'previous_active';
+  createdTaskIds: string[];
+  parentTaskId: string | null;
+}
+
+/** `{{name}}` placeholders in a Playbook/Blueprint template string. */
+export function extractTemplateVariables(template: string): string[] {
+  return [...new Set([...template.matchAll(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g)].map((m) => m[1]))];
+}
+
+/**
+ * Returns the cycle node path (e.g. ['a', 'b', 'a']) if the directed
+ * graph contains a cycle, or null when acyclic. Iterative DFS with an
+ * explicit stack: the recursive form stack-overflows on large graphs
+ * (long dependency chains), so depth here is heap-bound, not call-bound.
+ * Duplicate edges and self-loops are handled; a self-loop yields
+ * ['a', 'a'].
+ */
+export function detectDependencyCycle(edges: Array<{ from: string; to: string }>): string[] | null {
+  const adj = new Map<string, string[]>();
+  const nodes: string[] = [];
+  const seenNodes = new Set<string>();
+  for (const { from, to } of edges) {
+    for (const node of [from, to]) {
+      if (!seenNodes.has(node)) {
+        seenNodes.add(node);
+        nodes.push(node);
+      }
+    }
+    const list = adj.get(from) ?? [];
+    list.push(to);
+    adj.set(from, list);
+  }
+
+  // 0=unvisited, 1=on the current DFS path, 2=done.
+  const state = new Map<string, 0 | 1 | 2>();
+  for (const root of nodes) {
+    if ((state.get(root) ?? 0) !== 0) continue;
+    // Frames carry the next neighbor index so the walk resumes exactly
+    // where a recursive call would, keeping `path` the live DFS stack.
+    const path: string[] = [root];
+    const frames: Array<{ node: string; next: number }> = [{ node: root, next: 0 }];
+    state.set(root, 1);
+    while (frames.length > 0) {
+      const frame = frames[frames.length - 1];
+      const neighbors = adj.get(frame.node) ?? [];
+      if (frame.next >= neighbors.length) {
+        frames.pop();
+        path.pop();
+        state.set(frame.node, 2);
+        continue;
+      }
+      const neighbor = neighbors[frame.next++];
+      const neighborState = state.get(neighbor) ?? 0;
+      if (neighborState === 1) {
+        return [...path.slice(path.indexOf(neighbor)), neighbor];
+      }
+      if (neighborState === 0) {
+        state.set(neighbor, 1);
+        path.push(neighbor);
+        frames.push({ node: neighbor, next: 0 });
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Structural Blueprint validation shared by create/update (merged
+ * document) and instantiation (legacy documents): unique node keys
+ * (case-insensitive), dependsOnKeys referencing declared keys, no
+ * dependency cycle, unique variable names, and every `{{var}}` used in
+ * a node title/description declared in `variables`. Returns a problem
+ * message, or null when valid.
+ */
+export function validateBlueprintDefinition(
+  nodes: Array<Pick<BlueprintTaskNode, 'key' | 'title' | 'description' | 'dependsOnKeys'>>,
+  variables: Array<{ name: string }>,
+): string | null {
+  const variableNames = variables.map((v) => v.name);
+  if (new Set(variableNames).size !== variableNames.length) {
+    return 'Blueprint variable names must be unique';
+  }
+  const keys = new Set<string>();
+  for (const node of nodes) {
+    const folded = node.key.toLowerCase();
+    if (keys.has(folded)) return `Blueprint node keys must be unique: "${node.key}"`;
+    keys.add(folded);
+  }
+  const exactKeys = new Set(nodes.map((n) => n.key));
+  for (const node of nodes) {
+    for (const dep of node.dependsOnKeys) {
+      if (!exactKeys.has(dep)) {
+        return `Blueprint node "${node.key}" depends on unknown key "${dep}"`;
+      }
+    }
+  }
+  const cycle = detectDependencyCycle(
+    nodes.flatMap((node) => node.dependsOnKeys.map((dep) => ({ from: dep, to: node.key }))),
+  );
+  if (cycle) return `Blueprint nodes contain a dependency cycle: ${cycle.join(' -> ')}`;
+  const declared = new Set(variableNames);
+  const undeclared = new Set<string>();
+  for (const node of nodes) {
+    for (const name of [
+      ...extractTemplateVariables(node.title),
+      ...extractTemplateVariables(node.description),
+    ]) {
+      if (!declared.has(name)) undeclared.add(name);
+    }
+  }
+  if (undeclared.size) {
+    return `Blueprint nodes use undeclared variables: ${[...undeclared].join(', ')}`;
+  }
+  return null;
 }
 
 export interface WorkshopEventEnvelope<T = Record<string, unknown>> {

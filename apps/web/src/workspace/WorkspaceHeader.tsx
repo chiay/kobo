@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  CalendarClock,
   ClipboardList,
   Columns2,
   Hammer,
@@ -320,7 +321,7 @@ function WorkspaceHeaderLanguageSwitcher() {
 function WorkspaceHeaderModalTriggers() {
   const { t } = useTranslation();
   const {
-    state: { artisans, tasks, awaitingReviewCount, activeProject },
+    state: { artisans, tasks, awaitingReviewCount, activeProject, credentialKind },
     actions: { openModal, openReviewQueue },
     meta: { capabilities },
   } = useWorkshop();
@@ -376,6 +377,16 @@ function WorkspaceHeaderModalTriggers() {
       >
         ${totalCost.toFixed(2)} · {Math.round(totalTokens / 1000)}k tok
       </button>
+      {activeProject && credentialKind !== 'viewer' && (
+        <button
+          type="button"
+          onClick={() => openModal('schedules')}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 px-2.5 py-1.5 text-xs text-stone-200 hover:bg-stone-800 sm:px-3 sm:py-2 sm:text-sm"
+        >
+          <CalendarClock className="h-4 w-4 text-amber-400" aria-hidden="true" />
+          <span>{t('header.schedules')}</span>
+        </button>
+      )}
       {activeProject && capabilities.canUpdateProject && (
         <button
           type="button"

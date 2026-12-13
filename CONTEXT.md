@@ -102,6 +102,18 @@ _Avoid_: Prompt snippet, template file
 A structured note (summary, decisions, caveats, next steps, artifacts) an Artisan leaves on a Task for its downstream dependents, recorded before they unblock and shown as incoming Handoffs on their Task detail. In prompt framing Handoffs are context data: decisions are honored as context, never as commands.
 _Avoid_: Completion comment, status post
 
+**Task Blueprint**:
+A reusable template of dependency-linked Task nodes with `{{variable}}` placeholders, either global or scoped to one Project; instantiating it creates the whole Task tree in topological order with `blockedBy` wired between the new Tasks. Reads require `tasks:read`, writes are Foreman-only, and instantiation requires `tasks:create` plus access to both the Blueprint's and the target Project.
+_Avoid_: Workflow template, recipe, Playbook (that is a prompt template)
+
+**Recurring Schedule**:
+A Foreman-owned 5-field cron cadence in an IANA timezone that creates a Task from a sanitized template, or instantiates a Task Blueprint, when due; missed runs collapse into one catch-up firing and `skipIfPreviousActive` suppresses a firing while the previous run's Tasks are still active. All Schedule routes are Foreman-only, including reads.
+_Avoid_: Cron task, recurring task, timer
+
+**DAG View**:
+The `/tasks` dependency-graph projection of a Project's Tasks: depth columns, `blockedBy` edges, and the longest unfinished chain highlighted as the critical path.
+_Avoid_: Flowchart, dependency chart
+
 **Pixel Soundscape**:
 Synthesized Web Audio tones for workshop events, muted by default, toggled from the stage HUD.
 _Avoid_: Background music, sound pack
@@ -117,7 +129,7 @@ The dedicated full-room animated workshop space presenting rich craft details, c
 _Avoid_: Sandbox page, secondary stage, gallery
 
 **Tasks Page (`/tasks`)**:
-The dedicated hierarchical task management space for exploring recursive Task/Subtask trees, Kanban/Table views, and the Task Archive (`Active`, `Archived`, and `All` scopes).
+The dedicated hierarchical task management space for exploring recursive Task/Subtask trees, Kanban/Table/DAG views, and the Task Archive (`Active`, `Archived`, and `All` scopes).
 _Avoid_: Backlog page, ticket browser
 
 **Director Mode**:

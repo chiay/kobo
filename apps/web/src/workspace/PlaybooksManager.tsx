@@ -181,6 +181,9 @@ export function PlaybooksManager({ projectId }: { projectId: string }) {
   const slugReserved = draft
     ? (RESERVED_SLUGS as readonly string[]).includes(draft.slug.trim().toLowerCase())
     : false;
+  // Mirror the API SlugSchema: a 24-hex slug would shadow/be shadowed
+  // by an ObjectId in id-or-slug resolution.
+  const slugHex = draft ? /^[0-9a-f]{24}$/.test(draft.slug.trim().toLowerCase()) : false;
   // A global Playbook with the same slug as a project one shadows it
   // for slug lookup/prompt selection (and is all a restricted Artisan
   // who cannot see the project ever gets).
@@ -196,7 +199,8 @@ export function PlaybooksManager({ projectId }: { projectId: string }) {
   const scopeMoved = draft
     ? draft.originalScope !== null && draft.originalScope !== draft.scope
     : false;
-  const draftInvalid = slugReserved || undeclared.length > 0 || duplicateVariables.length > 0;
+  const draftInvalid =
+    slugReserved || slugHex || undeclared.length > 0 || duplicateVariables.length > 0;
 
   const inputClass =
     'w-full rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100';
@@ -338,6 +342,11 @@ export function PlaybooksManager({ projectId }: { projectId: string }) {
               {slugReserved ? (
                 <span role="alert" className="text-[11px] text-rose-300">
                   {t('playbooks.slugReserved')}
+                </span>
+              ) : null}
+              {slugHex ? (
+                <span role="alert" className="text-[11px] text-rose-300">
+                  {t('playbooks.slugHex')}
                 </span>
               ) : null}
               {shadowsProjectPlaybook ? (
