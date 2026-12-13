@@ -27,6 +27,7 @@ import { configureUnifiedHosting } from '../../apps/api/src/unified-hosting';
 import { WorkshopSchedulerService } from '../../apps/api/src/tasks/workshop-scheduler.service';
 import { ArtisansService } from '../../apps/api/src/artisans/artisans.service';
 import { TasksService } from '../../apps/api/src/tasks/tasks.service';
+import { BlueprintsService } from '../../apps/api/src/blueprints/blueprints.service';
 import {
   authBootWarnings,
   resolveAuthConfig,
@@ -1382,11 +1383,11 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
   });
 
   describe('Slice 04: Full MCP Parity, Unblocked Tasks, Annotations & Origin Hardening', () => {
-    it('exposes all 20 tools with annotations, 3 prompts, kobo://meta version, and slug-scoped project resources', async () => {
+    it('exposes all 21 tools with annotations, 3 prompts, kobo://meta version, and slug-scoped project resources', async () => {
       const toolsResult = await mcpClient.listTools();
       const toolMap = new Map(toolsResult.tools.map((t) => [t.name, t]));
 
-      expect(toolsResult.tools).toHaveLength(20);
+      expect(toolsResult.tools).toHaveLength(21);
       expect([...toolMap.keys()].sort()).toEqual([
         'assign_task',
         'cancel_task',
@@ -1400,6 +1401,7 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
         'get_review_feedback',
         'get_task',
         'heartbeat_artisan',
+        'instantiate_blueprint',
         'list_tasks',
         'post_task_status',
         'release_task',
@@ -1502,6 +1504,13 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       expect(resourceUris).toContain('kobo://projects/slug-resource-proj/tasks');
       expect(resourceUris).toContain('kobo://projects/slug-resource-proj/reviews/pending');
       expect(resourceUris).toContain('kobo://playbooks');
+      expect(resourceUris).toContain('kobo://blueprints');
+      expect(resourceUris).toContain('kobo://projects/slug-resource-proj/graph');
+      expect(toolMap.get('instantiate_blueprint')?.annotations).toMatchObject({
+        openWorldHint: false,
+      });
+      expect(toolMap.get('instantiate_blueprint')?.annotations?.readOnlyHint).toBeFalsy();
+      expect(toolMap.get('instantiate_blueprint')?.annotations?.idempotentHint).toBeFalsy();
 
       const playbooksRes = await mcpClient.readResource({ uri: 'kobo://playbooks' });
       expect(Array.isArray(JSON.parse(playbooksRes.contents[0]?.text ?? 'null'))).toBe(true);
@@ -1884,7 +1893,7 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       await loopbackClient.connect(loopbackTransport);
       try {
         const listed = await loopbackClient.listTools();
-        expect(listed.tools).toHaveLength(20);
+        expect(listed.tools).toHaveLength(21);
       } finally {
         await loopbackClient.close();
       }
@@ -1895,7 +1904,7 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       await noOriginClient.connect(noOriginTransport);
       try {
         const listed = await noOriginClient.listTools();
-        expect(listed.tools).toHaveLength(20);
+        expect(listed.tools).toHaveLength(21);
       } finally {
         await noOriginClient.close();
       }
@@ -6119,6 +6128,1349 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       expect(
         (await axios.get(`${apiUrl}/tasks/${ready.id}/review-feedback`, bearer(key))).status,
       ).toBe(200);
+    });
+  });
+  describe('Visual DAG, Task Blueprints & Recurring Schedules (ADR 0022)', () => {
+    async function makeProject(slug: string) {
+      const res = await axios.post(`${apiUrl}/projects`, { slug, name: slug });
+      return res.data as { id: string; slug: string };
+    }
+    async function makeTask(projectId: string, title: string, blockedBy: string[] = []) {
+      const res = await axios.post(`${apiUrl}/tasks`, { projectId, title, blockedBy });
+      return res.data as { id: string; status: string; title: string; blockedBy: string[] };
+    }
+    async function expectHttpError(
+      promise: Promise<unknown>,
+      status: number,
+      code?: string,
+    ): Promise<{ code?: string; cyclePath?: string[]; message?: unknown }> {
+      try {
+        await promise;
+        throw new Error(`expected HTTP ${status}`);
+      } catch (err) {
+        const e = err as {
+          response?: { status: number; data: { code?: string; cyclePath?: string[] } };
+        };
+        expect(e.response?.status).toBe(status);
+        if (code) expect(JSON.stringify(e.response?.data)).toContain(code);
+        return e.response?.data ?? {};
+      }
+    }
+    const bearer = (key: string) => ({ headers: { Authorization: `Bearer ${key}` } });
+    async function makeArtisanKey(
+      handle: string,
+      scopes: string[],
+      allowedProjectIds: string[] | null,
+    ): Promise<string> {
+      const artisan = (
+        await axios.post(`${apiUrl}/artisans/register`, {
+          handle,
+          name: handle,
+          capabilities: ['ts'],
+          maxConcurrentTasks: 5,
+        })
+      ).data;
+      await axios.patch(`${apiUrl}/artisans/${artisan.id}`, { scopes, allowedProjectIds });
+      const res = await axios.post(`${apiUrl}/artisans/${artisan.id}/api-key`);
+      return res.data.apiKey as string;
+    }
+
+    it('rejects blockedBy cycles on update (direct, self, and transitive) with cyclePath', async () => {
+      const project = await makeProject('dag-cycle-proj');
+      const a = await makeTask(project.id, 'Cycle A');
+      // Creating B blockedBy A is acyclic; closing the loop via update is not.
+      const b = await makeTask(project.id, 'Cycle B', [a.id]);
+      const c = await makeTask(project.id, 'Cycle C', [b.id]);
+
+      const direct = await expectHttpError(
+        axios.patch(`${apiUrl}/tasks/${a.id}`, { blockedBy: [b.id] }),
+        400,
+        'CYCLIC_DEPENDENCY',
+      );
+      expect(direct.code).toBe('CYCLIC_DEPENDENCY');
+      expect(direct.cyclePath).toEqual([a.id, b.id, a.id]);
+
+      const transitive = await expectHttpError(
+        axios.patch(`${apiUrl}/tasks/${a.id}`, { blockedBy: [c.id] }),
+        400,
+        'CYCLIC_DEPENDENCY',
+      );
+      expect(transitive.cyclePath).toEqual([a.id, c.id, b.id, a.id]);
+
+      const self = await expectHttpError(
+        axios.patch(`${apiUrl}/tasks/${a.id}`, { blockedBy: [a.id] }),
+        400,
+        'CYCLIC_DEPENDENCY',
+      );
+      expect(self.cyclePath).toEqual([a.id, a.id]);
+
+      // Rejected updates leave the stored dependency set untouched.
+      const after = (await axios.get(`${apiUrl}/tasks/${a.id}`)).data;
+      expect(after.blockedBy).toEqual([]);
+      expect(after.status).toBe('ready');
+    });
+
+    it('M1/M3: concurrent blockedBy/parent PATCH pairs never persist a cycle or rejected fields', async () => {
+      const project = await makeProject('dag-concurrent-proj');
+
+      // blockedBy pair: A->B races B->A, each also renaming its Task.
+      const a = await makeTask(project.id, 'Race A');
+      const b = await makeTask(project.id, 'Race B');
+      const blockedResults = await Promise.allSettled([
+        axios.patch(`${apiUrl}/tasks/${a.id}`, { title: 'Race A renamed', blockedBy: [b.id] }),
+        axios.patch(`${apiUrl}/tasks/${b.id}`, { title: 'Race B renamed', blockedBy: [a.id] }),
+      ]);
+      const [afterA, afterB] = await Promise.all([
+        axios.get(`${apiUrl}/tasks/${a.id}`).then((r) => r.data),
+        axios.get(`${apiUrl}/tasks/${b.id}`).then((r) => r.data),
+      ]);
+      // At least one side is rejected with the cycle error, and the
+      // stored graph is acyclic whichever interleaving won.
+      const rejected = blockedResults.filter((r) => r.status === 'rejected');
+      expect(rejected.length).toBeGreaterThanOrEqual(1);
+      for (const r of rejected) {
+        const err = r as PromiseRejectedResult;
+        expect(err.reason.response.status).toBe(400);
+        expect(err.reason.response.data.code).toBe('CYCLIC_DEPENDENCY');
+      }
+      expect(afterA.blockedBy.includes(b.id) && afterB.blockedBy.includes(a.id)).toBe(false);
+      // A rejected PATCH persists none of its fields (title included);
+      // a fulfilled one persists all of them.
+      const pairs = [
+        {
+          result: blockedResults[0],
+          after: afterA,
+          title: 'Race A',
+          renamed: 'Race A renamed',
+          blocker: b.id,
+        },
+        {
+          result: blockedResults[1],
+          after: afterB,
+          title: 'Race B',
+          renamed: 'Race B renamed',
+          blocker: a.id,
+        },
+      ];
+      for (const { result, after, title, renamed, blocker } of pairs) {
+        if (result.status === 'rejected') {
+          expect(after.title).toBe(title);
+          expect(after.blockedBy).toEqual([]);
+          expect(after.status).toBe('ready');
+        } else {
+          expect(after.title).toBe(renamed);
+          expect(after.blockedBy).toEqual([blocker]);
+          expect(after.status).toBe('pending');
+        }
+      }
+
+      // parentTaskId pair: A.parent=B races B.parent=A.
+      const pa = await makeTask(project.id, 'Parent Race A');
+      const pb = await makeTask(project.id, 'Parent Race B');
+      const parentResults = await Promise.allSettled([
+        axios.patch(`${apiUrl}/tasks/${pa.id}`, {
+          title: 'Parent Race A renamed',
+          parentTaskId: pb.id,
+        }),
+        axios.patch(`${apiUrl}/tasks/${pb.id}`, {
+          title: 'Parent Race B renamed',
+          parentTaskId: pa.id,
+        }),
+      ]);
+      const [afterPa, afterPb] = await Promise.all([
+        axios.get(`${apiUrl}/tasks/${pa.id}`).then((r) => r.data),
+        axios.get(`${apiUrl}/tasks/${pb.id}`).then((r) => r.data),
+      ]);
+      expect(parentResults.some((r) => r.status === 'rejected')).toBe(true);
+      expect(afterPa.parentTaskId === pb.id && afterPb.parentTaskId === pa.id).toBe(false);
+      const parentPairs = [
+        {
+          result: parentResults[0],
+          after: afterPa,
+          title: 'Parent Race A',
+          renamed: 'Parent Race A renamed',
+          parent: pb.id,
+        },
+        {
+          result: parentResults[1],
+          after: afterPb,
+          title: 'Parent Race B',
+          renamed: 'Parent Race B renamed',
+          parent: pa.id,
+        },
+      ];
+      for (const { result, after, title, renamed, parent } of parentPairs) {
+        if (result.status === 'rejected') {
+          expect((result as PromiseRejectedResult).reason.response.status).toBe(400);
+          expect(after.title).toBe(title);
+          expect(after.parentTaskId).toBeNull();
+        } else {
+          expect(after.title).toBe(renamed);
+          expect(after.parentTaskId).toBe(parent);
+        }
+      }
+    });
+
+    it('M1/M2: rejected PATCH fields unchanged; same-value blockedBy cannot mask a stored cycle', async () => {
+      const project = await makeProject('dag-rejected-fields-proj');
+      const a = await makeTask(project.id, 'Fields A');
+      const b = await makeTask(project.id, 'Fields B', [a.id]);
+
+      // Pre-write cycle rejection: no field of the PATCH persists.
+      await expectHttpError(
+        axios.patch(`${apiUrl}/tasks/${a.id}`, {
+          title: 'Fields A renamed',
+          priority: 3,
+          tags: ['should-not-stick'],
+          blockedBy: [b.id],
+        }),
+        400,
+        'CYCLIC_DEPENDENCY',
+      );
+      const afterReject = (await axios.get(`${apiUrl}/tasks/${a.id}`)).data;
+      expect(afterReject.title).toBe('Fields A');
+      expect(afterReject.priority).toBe(1);
+      expect(afterReject.tags).toEqual([]);
+      expect(afterReject.blockedBy).toEqual([]);
+
+      // Legacy stored cycle (direct DB write, as an earlier failed
+      // recheck could have left): retrying the same blockedBy value
+      // must still be rejected, not succeed and mask the cycle.
+      const conn = app.get<Connection>(getConnectionToken());
+      await conn
+        .db!.collection('tasks')
+        .updateOne(
+          { _id: new Types.ObjectId(a.id) },
+          { $set: { blockedBy: [b.id], status: 'pending' } },
+        );
+      await expectHttpError(
+        axios.patch(`${apiUrl}/tasks/${a.id}`, { title: 'Mask attempt', blockedBy: [b.id] }),
+        400,
+        'CYCLIC_DEPENDENCY',
+      );
+      const afterMask = (await axios.get(`${apiUrl}/tasks/${a.id}`)).data;
+      expect(afterMask.title).toBe('Fields A');
+      // Clearing the edge repairs the cycle and succeeds.
+      const repaired = (await axios.patch(`${apiUrl}/tasks/${a.id}`, { blockedBy: [] })).data;
+      expect(repaired.blockedBy).toEqual([]);
+      expect(repaired.status).toBe('ready');
+    });
+
+    it('M11: archived non-completed blockers are rejected at write; foreign graph blockers reveal no status', async () => {
+      const project = await makeProject('dag-archived-blocker-proj');
+      const blocker = await makeTask(project.id, 'Soon cancelled');
+      await axios.post(`${apiUrl}/tasks/${blocker.id}/cancel`);
+      await axios.post(`${apiUrl}/tasks/${blocker.id}/archive`);
+
+      await expectHttpError(
+        axios.post(`${apiUrl}/tasks`, {
+          projectId: project.id,
+          title: 'Blocked by archived cancelled',
+          blockedBy: [blocker.id],
+        }),
+        400,
+        'BLOCKED_BY_INVALID',
+      );
+      const victim = await makeTask(project.id, 'Archived blocker victim');
+      await expectHttpError(
+        axios.patch(`${apiUrl}/tasks/${victim.id}`, {
+          title: 'Should not stick',
+          blockedBy: [blocker.id],
+        }),
+        400,
+        'BLOCKED_BY_INVALID',
+      );
+      const afterVictim = (await axios.get(`${apiUrl}/tasks/${victim.id}`)).data;
+      expect(afterVictim.title).toBe('Archived blocker victim');
+      expect(afterVictim.blockedBy).toEqual([]);
+
+      // Legacy cross-Project blocker: even a completed foreign Task
+      // counts as blocked in this Project's graph (no status oracle),
+      // indistinguishable from a missing blocker id.
+      const other = await makeProject('dag-foreign-blocker-proj');
+      const foreign = await makeTask(other.id, 'Foreign completed');
+      const conn = app.get<Connection>(getConnectionToken());
+      await conn
+        .db!.collection('tasks')
+        .updateOne({ _id: new Types.ObjectId(foreign.id) }, { $set: { status: 'completed' } });
+      const legacyForeign = await makeTask(project.id, 'Legacy foreign blocked');
+      const legacyMissing = await makeTask(project.id, 'Legacy missing blocked');
+      await conn
+        .db!.collection('tasks')
+        .updateOne(
+          { _id: new Types.ObjectId(legacyForeign.id) },
+          { $set: { blockedBy: [foreign.id], status: 'pending' } },
+        );
+      await conn
+        .db!.collection('tasks')
+        .updateOne(
+          { _id: new Types.ObjectId(legacyMissing.id) },
+          { $set: { blockedBy: ['64b64c2f4f1a2b3c4d5e6f70'], status: 'pending' } },
+        );
+      const graph = (await axios.get(`${apiUrl}/projects/${project.id}/graph`)).data;
+      const byId = new Map(graph.nodes.map((n: { id: string }) => [n.id, n]));
+      expect(byId.get(legacyForeign.id)).toMatchObject({ isBlocked: true, blockedBy: [] });
+      expect(byId.get(legacyMissing.id)).toMatchObject({ isBlocked: true, blockedBy: [] });
+    });
+
+    it('L8/M11: legacy cycle depths are deterministic; large blocker fan-out is chunked', async () => {
+      const project = await makeProject('dag-legacy-cycle-proj');
+      const x = await makeTask(project.id, 'Legacy X');
+      const y = await makeTask(project.id, 'Legacy Y');
+      const v = await makeTask(project.id, 'Legacy dependent', [x.id]);
+      const conn = app.get<Connection>(getConnectionToken());
+      await conn
+        .db!.collection('tasks')
+        .updateOne(
+          { _id: new Types.ObjectId(x.id) },
+          { $set: { blockedBy: [y.id], status: 'pending' } },
+        );
+      await conn
+        .db!.collection('tasks')
+        .updateOne(
+          { _id: new Types.ObjectId(y.id) },
+          { $set: { blockedBy: [x.id], status: 'pending' } },
+        );
+      const graph = (await axios.get(`${apiUrl}/projects/${project.id}/graph`)).data;
+      const byId = new Map(graph.nodes.map((n: { id: string }) => [n.id, n]));
+      // Cycle members share one depth; their dependent is one deeper.
+      expect(byId.get(x.id).depth).toBe(byId.get(y.id).depth);
+      expect(byId.get(x.id).depth).toBe(0);
+      expect(byId.get(v.id).depth).toBe(1);
+
+      // >1000 external blocker ids: graph lookup and cycle-guard
+      // frontier are chunked, so neither 500s on one huge $in.
+      const fakeIds = Array.from({ length: 1500 }, (_, i) => i.toString(16).padStart(24, '0'));
+      const wide = await makeTask(project.id, 'Wide legacy blockers');
+      await conn
+        .db!.collection('tasks')
+        .updateOne(
+          { _id: new Types.ObjectId(wide.id) },
+          { $set: { blockedBy: fakeIds, status: 'pending' } },
+        );
+      const wideGraph = (await axios.get(`${apiUrl}/projects/${project.id}/graph`)).data;
+      const wideNode = wideGraph.nodes.find((n: { id: string }) => n.id === wide.id);
+      expect(wideNode.isBlocked).toBe(true);
+
+      const frontierProject = await makeProject('dag-wide-frontier-proj');
+      const fa = await makeTask(frontierProject.id, 'Frontier A');
+      const fb = await makeTask(frontierProject.id, 'Frontier B');
+      await conn
+        .db!.collection('tasks')
+        .updateOne(
+          { _id: new Types.ObjectId(fb.id) },
+          { $set: { blockedBy: fakeIds, status: 'pending' } },
+        );
+      const patched = (await axios.patch(`${apiUrl}/tasks/${fa.id}`, { blockedBy: [fb.id] })).data;
+      expect(patched.blockedBy).toEqual([fb.id]);
+      expect(patched.status).toBe('pending');
+    });
+
+    it('M3: parent ancestor walk is capped (over-deep hierarchy fails closed)', async () => {
+      const project = await makeProject('dag-deep-parent-proj');
+      const conn = app.get<Connection>(getConnectionToken());
+      const now = clock.now();
+      const ids = Array.from({ length: 1002 }, () => new Types.ObjectId());
+      await conn.db!.collection('tasks').insertMany(
+        ids.map((id, i) => ({
+          _id: id,
+          projectId: project.id,
+          parentTaskId: i === 0 ? null : ids[i - 1].toString(),
+          title: `deep ${i}`,
+          description: '',
+          status: 'ready',
+          priority: 1,
+          tags: [],
+          requiredCapabilities: [],
+          preferredCapabilities: [],
+          routingMode: 'strict',
+          blockedBy: [],
+          scheduledAt: null,
+          requireReview: false,
+          assigneeId: null,
+          leaseDurationSeconds: 900,
+          leaseExpiresAt: null,
+          retryCount: 0,
+          maxRetries: 3,
+          budgetUsd: null,
+          usageTotals: { totalCostUsd: 0 },
+          reviewChecklist: [],
+          reviewRounds: [],
+          revisionCount: 0,
+          preferredAssigneeId: null,
+          failureReason: null,
+          archivedAt: null,
+          stateVersion: 0,
+          createdAt: now,
+          updatedAt: now,
+        })),
+      );
+      // Reparenting the root under the deepest node would need a
+      // >1000-ancestor walk: rejected fail-closed, root unchanged.
+      await expectHttpError(
+        axios.patch(`${apiUrl}/tasks/${ids[0].toString()}`, {
+          title: 'deep root renamed',
+          parentTaskId: ids[1001].toString(),
+        }),
+        409,
+        'PARENT_HIERARCHY_TOO_DEEP',
+      );
+      const root = (await axios.get(`${apiUrl}/tasks/${ids[0].toString()}`)).data;
+      expect(root.title).toBe('deep 0');
+      expect(root.parentTaskId).toBeNull();
+    });
+
+    it('L1: 24-hex slugs are rejected for Blueprints, Playbooks, and Projects', async () => {
+      const hexSlug = '0123456789abcdef01234567';
+      const project = await makeProject('dag-hex-slug-proj');
+      await expectHttpError(
+        axios.post(`${apiUrl}/blueprints`, {
+          projectId: project.id,
+          slug: hexSlug,
+          name: 'Hex blueprint',
+          nodes: [{ key: 'only', title: 'Only node' }],
+        }),
+        400,
+      );
+      await expectHttpError(
+        axios.post(`${apiUrl}/playbooks`, {
+          projectId: project.id,
+          slug: hexSlug,
+          title: 'Hex playbook',
+          template: 'Do the thing',
+        }),
+        400,
+      );
+      await expectHttpError(
+        axios.post(`${apiUrl}/projects`, { slug: hexSlug, name: 'Hex project' }),
+        400,
+      );
+    });
+
+    it('returns depth, critical path, and blocked counts from GET /projects/:id/graph', async () => {
+      const project = await makeProject('dag-graph-proj');
+      const a = await makeTask(project.id, 'Graph A');
+      const b = await makeTask(project.id, 'Graph B', [a.id]);
+      const c = await makeTask(project.id, 'Graph C', [b.id]);
+      const d = await makeTask(project.id, 'Graph D independent');
+
+      const graph = (await axios.get(`${apiUrl}/projects/${project.slug}/graph`)).data;
+      expect(graph.projectId).toBe(project.id);
+      expect(graph.nodesTotal).toBe(4);
+      expect(graph.truncated).toBe(false);
+      const byId = new Map(graph.nodes.map((n: { id: string }) => [n.id, n]));
+      expect(byId.get(a.id)).toMatchObject({ depth: 0, isCriticalPath: true, isBlocked: false });
+      expect(byId.get(b.id)).toMatchObject({
+        depth: 1,
+        isCriticalPath: true,
+        isBlocked: true,
+        blockedBy: [a.id],
+      });
+      expect(byId.get(c.id)).toMatchObject({
+        depth: 2,
+        isCriticalPath: true,
+        isBlocked: true,
+        blockedBy: [b.id],
+      });
+      expect(byId.get(d.id)).toMatchObject({ depth: 0, isCriticalPath: false, isBlocked: false });
+      expect(graph.criticalPathTaskIds).toEqual([a.id, b.id, c.id]);
+      expect(graph.blockedChainCount).toBe(2);
+      expect(graph.edges).toEqual(
+        expect.arrayContaining([
+          { fromTaskId: a.id, toTaskId: b.id, isCriticalPath: true },
+          { fromTaskId: b.id, toTaskId: c.id, isCriticalPath: true },
+        ]),
+      );
+      expect(graph.edges).toHaveLength(2);
+
+      // The same projection is readable over MCP.
+      const resource = await mcpClient.readResource({
+        uri: `kobo://projects/${project.slug}/graph`,
+      });
+      const mcpGraph = JSON.parse(resource.contents[0]?.text ?? '{}') as {
+        criticalPathTaskIds: string[];
+      };
+      expect(mcpGraph.criticalPathTaskIds).toEqual([a.id, b.id, c.id]);
+    });
+
+    it('instantiates a Blueprint topologically with interpolated titles and resolved blockedBy ids', async () => {
+      const project = await makeProject('dag-blueprint-proj');
+      const blueprint = (
+        await axios.post(`${apiUrl}/blueprints`, {
+          projectId: project.id,
+          slug: 'dag-feature-flow',
+          name: 'Feature Flow',
+          variables: [{ name: 'feature', required: true }],
+          nodes: [
+            { key: 'design', title: 'Design {{feature}}' },
+            { key: 'impl', title: 'Implement {{feature}}', dependsOnKeys: ['design'] },
+            { key: 'qa', title: 'QA {{feature}}', dependsOnKeys: ['impl'] },
+          ],
+        })
+      ).data;
+      expect(blueprint.slug).toBe('dag-feature-flow');
+
+      const result = (
+        await axios.post(`${apiUrl}/blueprints/dag-feature-flow/instantiate`, {
+          projectId: project.id,
+          variables: { feature: 'Payments' },
+        })
+      ).data;
+      expect(result.parentTask).toBeNull();
+      expect(result.tasks.map((t: { title: string }) => t.title)).toEqual([
+        'Design Payments',
+        'Implement Payments',
+        'QA Payments',
+      ]);
+      const [design, impl, qa] = result.tasks;
+      expect(design.status).toBe('ready');
+      expect(design.blockedBy).toEqual([]);
+      expect(impl.status).toBe('pending');
+      expect(impl.blockedBy).toEqual([design.id]);
+      expect(qa.status).toBe('pending');
+      expect(qa.blockedBy).toEqual([impl.id]);
+
+      // Missing required variables are rejected before any Task is created.
+      await expectHttpError(
+        axios.post(`${apiUrl}/blueprints/dag-feature-flow/instantiate`, {
+          projectId: project.id,
+          variables: {},
+        }),
+        400,
+        'MISSING_BLUEPRINT_VARIABLES',
+      );
+
+      // MCP tool + resource expose the same Blueprint.
+      const mcpResult = parseToolJson<{ tasks: Array<{ title: string; status: string }> }>(
+        (await mcpClient.callTool({
+          name: 'instantiate_blueprint',
+          arguments: {
+            blueprintIdOrSlug: 'dag-feature-flow',
+            projectId: project.id,
+            variables: { feature: 'Search' },
+          },
+        })) as never,
+      );
+      expect(mcpResult.tasks.map((t) => t.title)).toEqual([
+        'Design Search',
+        'Implement Search',
+        'QA Search',
+      ]);
+      expect(mcpResult.tasks[0].status).toBe('ready');
+      const blueprintsResource = await mcpClient.readResource({ uri: 'kobo://blueprints' });
+      expect(blueprintsResource.contents[0]?.text).toContain('dag-feature-flow');
+    });
+
+    it('fires due Recurring Schedules on tick, skips while previous is active, then fires again', async () => {
+      const project = await makeProject('dag-cron-proj');
+      const schedule = (
+        await axios.post(`${apiUrl}/projects/${project.id}/schedules`, {
+          name: 'Every minute heartbeat',
+          cronExpression: '* * * * *',
+          timezone: 'UTC',
+          targetKind: 'task',
+          taskTemplate: { title: 'Cron heartbeat task' },
+          skipIfPreviousActive: true,
+        })
+      ).data;
+      expect(schedule.runCount).toBe(0);
+      expect(schedule.lastRunAt).toBeNull();
+      expect(Date.parse(schedule.nextRunAt)).toBeGreaterThan(clock.now().getTime());
+
+      const scheduler = app.get(WorkshopSchedulerService);
+      const advancePast = (iso: string) =>
+        clock.advanceMs(Date.parse(iso) - clock.now().getTime() + 1000);
+      const listSchedule = async () =>
+        (await axios.get(`${apiUrl}/projects/${project.id}/schedules`)).data[0];
+      const cronTasks = async () =>
+        (
+          await axios.get(`${apiUrl}/tasks`, {
+            params: { projectId: project.id, search: 'Cron heartbeat task' },
+          })
+        ).data as Array<{ id: string; status: string }>;
+
+      // First due firing creates exactly one ready Task and advances nextRunAt.
+      advancePast(schedule.nextRunAt);
+      const firstTick = await scheduler.tick();
+      expect(firstTick.schedulesTriggered).toBe(1);
+      expect(firstTick.schedulesSkipped).toBe(0);
+      expect(firstTick.schedulesFailed).toBe(0);
+      let current = await listSchedule();
+      expect(current.runCount).toBe(1);
+      expect(current.lastRunAt).not.toBeNull();
+      expect(Date.parse(current.nextRunAt)).toBeGreaterThan(Date.parse(schedule.nextRunAt));
+      expect(current.lastCreatedTaskId).not.toBeNull();
+      let tasks = await cronTasks();
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0].id).toBe(current.lastCreatedTaskId);
+      expect(tasks[0].status).toBe('ready');
+      const firstTaskId = tasks[0].id;
+
+      // Next firing while the previous Task is still ready is skipped.
+      advancePast(current.nextRunAt);
+      const skipTick = await scheduler.tick();
+      expect(skipTick.schedulesTriggered).toBe(0);
+      expect(skipTick.schedulesSkipped).toBe(1);
+      current = await listSchedule();
+      expect(current.runCount).toBe(1);
+      expect(current.lastSkippedAt).not.toBeNull();
+      expect(await cronTasks()).toHaveLength(1);
+
+      // Completing the previous Task lets the following firing create again.
+      await axios.post(`${apiUrl}/tasks/${firstTaskId}/claim`, { artisanId: 'artisan-alpha' });
+      await axios.post(`${apiUrl}/tasks/${firstTaskId}/complete`, {
+        result: { summary: 'heartbeat done' },
+      });
+      advancePast(current.nextRunAt);
+      const secondTick = await scheduler.tick();
+      expect(secondTick.schedulesTriggered).toBe(1);
+      expect(secondTick.schedulesSkipped).toBe(0);
+      current = await listSchedule();
+      expect(current.runCount).toBe(2);
+      expect(current.lastCreatedTaskId).not.toBe(firstTaskId);
+      tasks = await cronTasks();
+      expect(tasks).toHaveLength(2);
+
+      await axios.delete(`${apiUrl}/schedules/${schedule.id}`);
+    });
+
+    it('enforces RBAC and validation for graph, Blueprints, and Schedules', async () => {
+      const projectA = await makeProject('dag-rbac-a');
+      const projectB = await makeProject('dag-rbac-b');
+      const foreign = (
+        await axios.post(`${apiUrl}/blueprints`, {
+          projectId: projectB.id,
+          slug: 'dag-foreign-flow',
+          name: 'Foreign Flow',
+          nodes: [{ key: 'only', title: 'Foreign only' }],
+        })
+      ).data;
+      await axios.post(`${apiUrl}/blueprints`, {
+        slug: 'dag-global-flow',
+        name: 'Global Flow',
+        nodes: [{ key: 'only', title: 'Global only' }],
+      });
+
+      // Artisan without tasks:create cannot instantiate, even a global Blueprint.
+      const readOnlyKey = await makeArtisanKey('dag-readonly-smith', ['tasks:read'], [projectA.id]);
+      await expectHttpError(
+        axios.post(
+          `${apiUrl}/blueprints/dag-global-flow/instantiate`,
+          { projectId: projectA.id },
+          bearer(readOnlyKey),
+        ),
+        403,
+        'INSUFFICIENT_SCOPE',
+      );
+      // Foreign Project graph is denied; own Project graph is readable.
+      await expectHttpError(
+        axios.get(`${apiUrl}/projects/${projectB.id}/graph`, bearer(readOnlyKey)),
+        403,
+        'PROJECT_ACCESS_DENIED',
+      );
+      expect(
+        (await axios.get(`${apiUrl}/projects/${projectA.id}/graph`, bearer(readOnlyKey))).status,
+      ).toBe(200);
+      // Foreign Blueprint is a 404 oracle-free miss by id and by slug, and
+      // never appears in the restricted list.
+      await expectHttpError(
+        axios.get(`${apiUrl}/blueprints/${foreign.id}`, bearer(readOnlyKey)),
+        404,
+      );
+      await expectHttpError(
+        axios.get(`${apiUrl}/blueprints/dag-foreign-flow`, bearer(readOnlyKey)),
+        404,
+      );
+      const listed = (await axios.get(`${apiUrl}/blueprints`, bearer(readOnlyKey))).data as Array<{
+        slug: string;
+      }>;
+      expect(listed.map((b) => b.slug)).toContain('dag-global-flow');
+      expect(listed.map((b) => b.slug)).not.toContain('dag-foreign-flow');
+
+      // With tasks:create, both-Projects access still binds instantiation.
+      const creatorKey = await makeArtisanKey(
+        'dag-creator-smith',
+        ['tasks:read', 'tasks:create'],
+        [projectA.id],
+      );
+      await expectHttpError(
+        axios.post(
+          `${apiUrl}/blueprints/dag-foreign-flow/instantiate`,
+          { projectId: projectA.id },
+          bearer(creatorKey),
+        ),
+        404,
+      );
+      await expectHttpError(
+        axios.post(
+          `${apiUrl}/blueprints/dag-global-flow/instantiate`,
+          { projectId: projectB.id },
+          bearer(creatorKey),
+        ),
+        403,
+        'PROJECT_ACCESS_DENIED',
+      );
+
+      // Viewer: graph reads pass, every Schedule/Blueprint write (and the
+      // ForemanOnly schedule list) is denied.
+      const prev = {
+        require: process.env.KOBO_REQUIRE_AUTH,
+        admin: process.env.KOBO_ADMIN_TOKEN,
+        viewer: process.env.KOBO_VIEWER_TOKEN,
+      };
+      process.env.KOBO_REQUIRE_AUTH = 'true';
+      process.env.KOBO_ADMIN_TOKEN = 'dag-admin-secret';
+      process.env.KOBO_VIEWER_TOKEN = 'dag-viewer-secret';
+      try {
+        const viewer = bearer('dag-viewer-secret');
+        expect((await axios.get(`${apiUrl}/projects/${projectA.id}/graph`, viewer)).status).toBe(
+          200,
+        );
+        await expectHttpError(
+          axios.get(`${apiUrl}/projects/${projectA.id}/schedules`, viewer),
+          403,
+          'VIEWER_READ_ONLY',
+        );
+        await expectHttpError(
+          axios.post(
+            `${apiUrl}/projects/${projectA.id}/schedules`,
+            {
+              name: 'viewer schedule',
+              cronExpression: '0 * * * *',
+              targetKind: 'task',
+              taskTemplate: { title: 'nope' },
+            },
+            viewer,
+          ),
+          403,
+          'VIEWER_READ_ONLY',
+        );
+        await expectHttpError(
+          axios.post(
+            `${apiUrl}/blueprints`,
+            { slug: 'dag-viewer-flow', name: 'x', nodes: [{ key: 'only', title: 'x' }] },
+            viewer,
+          ),
+          403,
+          'VIEWER_READ_ONLY',
+        );
+        await expectHttpError(
+          axios.post(
+            `${apiUrl}/blueprints/dag-global-flow/instantiate`,
+            { projectId: projectA.id },
+            viewer,
+          ),
+          403,
+          'VIEWER_READ_ONLY',
+        );
+      } finally {
+        if (prev.require === undefined) delete process.env.KOBO_REQUIRE_AUTH;
+        else process.env.KOBO_REQUIRE_AUTH = prev.require;
+        if (prev.admin === undefined) delete process.env.KOBO_ADMIN_TOKEN;
+        else process.env.KOBO_ADMIN_TOKEN = prev.admin;
+        if (prev.viewer === undefined) delete process.env.KOBO_VIEWER_TOKEN;
+        else process.env.KOBO_VIEWER_TOKEN = prev.viewer;
+      }
+
+      // Invalid cron expression / timezone are 400s at create time.
+      await expectHttpError(
+        axios.post(`${apiUrl}/projects/${projectA.id}/schedules`, {
+          name: 'bad cron',
+          cronExpression: '61 * * * *',
+          targetKind: 'task',
+          taskTemplate: { title: 'nope' },
+        }),
+        400,
+        'INVALID_CRON_EXPRESSION',
+      );
+      await expectHttpError(
+        axios.post(`${apiUrl}/projects/${projectA.id}/schedules`, {
+          name: 'bad tz',
+          cronExpression: '0 * * * *',
+          timezone: 'Mars/Olympus',
+          targetKind: 'task',
+          taskTemplate: { title: 'nope' },
+        }),
+        400,
+        'INVALID_TIMEZONE',
+      );
+
+      // Blueprint definitions with a cycle or unknown dependency are 400s.
+      await expectHttpError(
+        axios.post(`${apiUrl}/blueprints`, {
+          slug: 'dag-cyclic-flow',
+          name: 'Cyclic',
+          nodes: [
+            { key: 'a', title: 'A', dependsOnKeys: ['b'] },
+            { key: 'b', title: 'B', dependsOnKeys: ['a'] },
+          ],
+        }),
+        400,
+        'dependency cycle',
+      );
+      await expectHttpError(
+        axios.post(`${apiUrl}/blueprints`, {
+          slug: 'dag-unknown-dep-flow',
+          name: 'Unknown dep',
+          nodes: [{ key: 'a', title: 'A', dependsOnKeys: ['ghost'] }],
+        }),
+        400,
+        'unknown key',
+      );
+    });
+
+    it('M4: schedule Blueprint must be global or same-Project at create/update/firing; delete/move/variable edits disable referencing schedules', async () => {
+      const projectA = await makeProject('m4-sched-a');
+      const projectB = await makeProject('m4-sched-b');
+      const foreign = (
+        await axios.post(`${apiUrl}/blueprints`, {
+          projectId: projectB.id,
+          slug: 'm4-foreign-flow',
+          name: 'Foreign flow',
+          nodes: [{ key: 'only', title: 'Foreign secret node' }],
+        })
+      ).data;
+      // Create by id and by slug both reject the cross-Project target.
+      await expectHttpError(
+        axios.post(`${apiUrl}/projects/${projectA.id}/schedules`, {
+          name: 'cross by id',
+          cronExpression: '0 * * * *',
+          targetKind: 'blueprint',
+          blueprintId: foreign.id,
+        }),
+        400,
+        'BLUEPRINT_PROJECT_MISMATCH',
+      );
+      await expectHttpError(
+        axios.post(`${apiUrl}/projects/${projectA.id}/schedules`, {
+          name: 'cross by slug',
+          cronExpression: '0 * * * *',
+          targetKind: 'blueprint',
+          blueprintId: 'm4-foreign-flow',
+        }),
+        400,
+        'BLUEPRINT_PROJECT_MISMATCH',
+      );
+      // Update switching to the foreign Blueprint is likewise rejected.
+      const taskSchedule = (
+        await axios.post(`${apiUrl}/projects/${projectA.id}/schedules`, {
+          name: 'm4 switcher',
+          cronExpression: '0 * * * *',
+          targetKind: 'task',
+          taskTemplate: { title: 'm4 switcher task' },
+        })
+      ).data;
+      await expectHttpError(
+        axios.patch(`${apiUrl}/schedules/${taskSchedule.id}`, {
+          targetKind: 'blueprint',
+          blueprintId: foreign.id,
+        }),
+        400,
+        'BLUEPRINT_PROJECT_MISMATCH',
+      );
+      await axios.delete(`${apiUrl}/schedules/${taskSchedule.id}`);
+
+      // Global Blueprint schedule, then the Blueprint moves to B:
+      // the schedule is disabled + surfaced, and firing re-checks.
+      const global = (
+        await axios.post(`${apiUrl}/blueprints`, {
+          slug: 'm4-global-flow',
+          name: 'Global flow',
+          nodes: [{ key: 'only', title: 'Global node' }],
+        })
+      ).data;
+      const schedule = (
+        await axios.post(`${apiUrl}/projects/${projectA.id}/schedules`, {
+          name: 'm4 global schedule',
+          cronExpression: '0 * * * *',
+          targetKind: 'blueprint',
+          blueprintId: global.id,
+        })
+      ).data;
+      // Moving it while the schedule is firing is a 409 (M5 guard).
+      const conn = app.get<Connection>(getConnectionToken());
+      const schedulesCol = conn.db!.collection('recurring_schedules');
+      await schedulesCol.updateOne(
+        { _id: new Types.ObjectId(schedule.id) },
+        { $set: { firingInProgressAt: clock.now(), firingToken: 'm4-lock' } },
+      );
+      await expectHttpError(
+        axios.patch(`${apiUrl}/blueprints/${global.id}`, { projectId: projectB.id }),
+        409,
+        'BLUEPRINT_SCHEDULE_FIRING',
+      );
+      await schedulesCol.updateOne(
+        { _id: new Types.ObjectId(schedule.id) },
+        { $set: { firingInProgressAt: null, firingToken: null } },
+      );
+      await axios.patch(`${apiUrl}/blueprints/${global.id}`, { projectId: projectB.id });
+      let current = (await axios.get(`${apiUrl}/projects/${projectA.id}/schedules`)).data.find(
+        (x: { id: string }) => x.id === schedule.id,
+      );
+      expect(current.enabled).toBe(false);
+      expect(current.nextRunAt).toBeNull();
+      expect(current.lastError).toContain('moved to another Project');
+      // Disabling/renaming a schedule with a broken target stays allowed.
+      const renamedBroken = (
+        await axios.patch(`${apiUrl}/schedules/${schedule.id}`, {
+          name: 'm4 broken renamed',
+          enabled: false,
+        })
+      ).data;
+      expect(renamedBroken.name).toBe('m4 broken renamed');
+      await expectHttpError(
+        axios.post(`${apiUrl}/schedules/${schedule.id}/trigger`),
+        400,
+        'BLUEPRINT_PROJECT_MISMATCH',
+      );
+      const leaked = (
+        await axios.get(`${apiUrl}/tasks`, {
+          params: { projectId: projectA.id, search: 'Global node' },
+        })
+      ).data;
+      expect(leaked).toHaveLength(0);
+      await axios.delete(`${apiUrl}/schedules/${schedule.id}`);
+
+      // Deleting a referenced Blueprint disables its schedule.
+      const local = (
+        await axios.post(`${apiUrl}/blueprints`, {
+          projectId: projectA.id,
+          slug: 'm4-local-flow',
+          name: 'Local flow',
+          nodes: [{ key: 'only', title: 'Local node' }],
+        })
+      ).data;
+      const localSchedule = (
+        await axios.post(`${apiUrl}/projects/${projectA.id}/schedules`, {
+          name: 'm4 local schedule',
+          cronExpression: '0 * * * *',
+          targetKind: 'blueprint',
+          blueprintId: local.id,
+        })
+      ).data;
+      await axios.delete(`${apiUrl}/blueprints/${local.id}`);
+      current = (await axios.get(`${apiUrl}/projects/${projectA.id}/schedules`)).data.find(
+        (x: { id: string }) => x.id === localSchedule.id,
+      );
+      expect(current.enabled).toBe(false);
+      expect(current.lastError).toContain('was deleted');
+      await axios.delete(`${apiUrl}/schedules/${localSchedule.id}`);
+
+      // A variable edit that invalidates the schedule's variables
+      // disables it instead of failing every cadence.
+      const varBlueprint = (
+        await axios.post(`${apiUrl}/blueprints`, {
+          slug: 'm4-var-flow',
+          name: 'Var flow',
+          variables: [{ name: 'req', required: true }],
+          nodes: [{ key: 'only', title: 'Var {{req}}' }],
+        })
+      ).data;
+      const varSchedule = (
+        await axios.post(`${apiUrl}/projects/${projectA.id}/schedules`, {
+          name: 'm4 var schedule',
+          cronExpression: '0 * * * *',
+          targetKind: 'blueprint',
+          blueprintId: varBlueprint.id,
+          blueprintVariables: { req: 'x' },
+        })
+      ).data;
+      await axios.patch(`${apiUrl}/blueprints/${varBlueprint.id}`, {
+        variables: [
+          { name: 'req', required: true },
+          { name: 'req2', required: true },
+        ],
+      });
+      current = (await axios.get(`${apiUrl}/projects/${projectA.id}/schedules`)).data.find(
+        (x: { id: string }) => x.id === varSchedule.id,
+      );
+      expect(current.enabled).toBe(false);
+      expect(current.lastError).toContain('no longer validate');
+      await axios.delete(`${apiUrl}/schedules/${varSchedule.id}`);
+    });
+
+    it('M5/M9/L2/L4/L14: firing lock blocks delete/edit, same-value cron PATCH keeps nextRunAt, stranded schedule repairs, manual trigger attributes to Foreman', async () => {
+      const project = await makeProject('m5-sched-proj');
+      const conn = app.get<Connection>(getConnectionToken());
+      const schedulesCol = conn.db!.collection('recurring_schedules');
+      // L14: template budget cap matches Blueprint nodes.
+      await expectHttpError(
+        axios.post(`${apiUrl}/projects/${project.id}/schedules`, {
+          name: 'over budget',
+          cronExpression: '0 2 * * *',
+          targetKind: 'task',
+          taskTemplate: { title: 'Too rich', budgetUsd: 2_000_000 },
+        }),
+        400,
+        'budgetUsd',
+      );
+      const schedule = (
+        await axios.post(`${apiUrl}/projects/${project.id}/schedules`, {
+          name: 'm5 daily',
+          cronExpression: '0 2 * * *',
+          timezone: 'UTC',
+          targetKind: 'task',
+          taskTemplate: { title: 'M5 manual task', tags: ['a', 'a'] },
+          skipIfPreviousActive: false,
+        })
+      ).data;
+      // M9: same cron/timezone PATCH (edit-form shape) keeps nextRunAt.
+      const renamed = (
+        await axios.patch(`${apiUrl}/schedules/${schedule.id}`, {
+          name: 'm5 daily renamed',
+          cronExpression: '0 2 * * *',
+          timezone: 'UTC',
+          enabled: true,
+        })
+      ).data;
+      expect(renamed.name).toBe('m5 daily renamed');
+      expect(renamed.nextRunAt).toBe(schedule.nextRunAt);
+      // L14: stored template renormalized on unrelated PATCH.
+      await schedulesCol.updateOne(
+        { _id: new Types.ObjectId(schedule.id) },
+        {
+          $set: {
+            taskTemplate: {
+              title: 'M5 manual task',
+              description: '',
+              priority: 1,
+              tags: ['a', 'a', 'b'],
+              requiredCapabilities: [],
+              preferredCapabilities: [],
+              routingMode: 'strict',
+              requireReview: false,
+              leaseDurationSeconds: 900,
+              maxRetries: 3,
+              budgetUsd: null,
+              reviewChecklist: [],
+              smuggledField: 'x',
+            },
+          },
+        },
+      );
+      await axios.patch(`${apiUrl}/schedules/${schedule.id}`, { name: 'm5 daily again' });
+      const raw = await schedulesCol.findOne({ _id: new Types.ObjectId(schedule.id) });
+      expect(raw?.taskTemplate.tags).toEqual(['a', 'b']);
+      expect(raw?.taskTemplate.smuggledField).toBeUndefined();
+      // M5: fresh firing lock blocks delete and edit/disable.
+      await schedulesCol.updateOne(
+        { _id: new Types.ObjectId(schedule.id) },
+        { $set: { firingInProgressAt: clock.now(), firingToken: 'test-lock' } },
+      );
+      await expectHttpError(
+        axios.delete(`${apiUrl}/schedules/${schedule.id}`),
+        409,
+        'SCHEDULE_FIRING_IN_PROGRESS',
+      );
+      await expectHttpError(
+        axios.patch(`${apiUrl}/schedules/${schedule.id}`, { enabled: false }),
+        409,
+        'SCHEDULE_FIRING_IN_PROGRESS',
+      );
+      await expectHttpError(
+        axios.patch(`${apiUrl}/schedules/${schedule.id}`, { name: 'mid-fire rename' }),
+        409,
+        'SCHEDULE_FIRING_IN_PROGRESS',
+      );
+      let current = (await axios.get(`${apiUrl}/projects/${project.id}/schedules`)).data[0];
+      expect(current.enabled).toBe(true);
+      expect(current.name).toBe('m5 daily again');
+      // A stale lock (crashed firer) does not block.
+      await schedulesCol.updateOne(
+        { _id: new Types.ObjectId(schedule.id) },
+        {
+          $set: {
+            firingInProgressAt: new Date(clock.now().getTime() - 11 * 60_000),
+            firingToken: 'stale-lock',
+          },
+        },
+      );
+      const disabled = (await axios.patch(`${apiUrl}/schedules/${schedule.id}`, { enabled: false }))
+        .data;
+      expect(disabled.enabled).toBe(false);
+      expect(disabled.nextRunAt).toBeNull();
+      // L2: enabled + nextRunAt null repairs on PATCH and on tick.
+      await schedulesCol.updateOne(
+        { _id: new Types.ObjectId(schedule.id) },
+        { $set: { enabled: true, nextRunAt: null, firingInProgressAt: null, firingToken: null } },
+      );
+      const repaired = (
+        await axios.patch(`${apiUrl}/schedules/${schedule.id}`, { name: 'm5 repaired' })
+      ).data;
+      expect(repaired.nextRunAt).not.toBeNull();
+      await schedulesCol.updateOne(
+        { _id: new Types.ObjectId(schedule.id) },
+        { $set: { nextRunAt: null } },
+      );
+      await app.get(WorkshopSchedulerService).tick();
+      current = (await axios.get(`${apiUrl}/projects/${project.id}/schedules`)).data[0];
+      expect(current.enabled).toBe(true);
+      expect(current.nextRunAt).not.toBeNull();
+      // L4: manual Run Now attributes the created Task to the Foreman.
+      const triggered = (await axios.post(`${apiUrl}/schedules/${schedule.id}/trigger`)).data;
+      expect(triggered.triggered).toBe(true);
+      const created = (await axios.get(`${apiUrl}/tasks/${triggered.createdTaskIds[0]}`)).data;
+      expect(created.createdBy).toBe('foreman');
+      await axios.delete(`${apiUrl}/schedules/${schedule.id}`);
+    });
+
+    it('M6: crashed firing intent reconciles into lastCreated and drives the skip check', async () => {
+      const project = await makeProject('m6-sched-proj');
+      const conn = app.get<Connection>(getConnectionToken());
+      const schedulesCol = conn.db!.collection('recurring_schedules');
+      const schedule = (
+        await axios.post(`${apiUrl}/projects/${project.id}/schedules`, {
+          name: 'm6 schedule',
+          cronExpression: '* * * * *',
+          targetKind: 'task',
+          taskTemplate: { title: 'M6 crashed task' },
+          skipIfPreviousActive: true,
+        })
+      ).data;
+      // Simulate a firer that created a Task then crashed before
+      // bookkeeping: stale lock + intent with the created id.
+      const orphan = await makeTask(project.id, 'M6 crashed task');
+      const staleAt = new Date(clock.now().getTime() - 11 * 60_000);
+      await schedulesCol.updateOne(
+        { _id: new Types.ObjectId(schedule.id) },
+        {
+          $set: {
+            firingInProgressAt: staleAt,
+            firingToken: 'crashed-token',
+            firingIntentToken: 'crashed-token',
+            firingIntentAt: staleAt,
+            firingIntentManual: false,
+            firingCreatedTaskIds: [orphan.id],
+            nextRunAt: new Date(clock.now().getTime() - 1000),
+          },
+        },
+      );
+      const tick = await app.get(WorkshopSchedulerService).tick();
+      expect(tick.schedulesSkipped).toBeGreaterThanOrEqual(1);
+      const current = (await axios.get(`${apiUrl}/projects/${project.id}/schedules`)).data[0];
+      // Reconciled, then skipped because the crashed firing's Task is
+      // still active — no duplicate was created.
+      expect(current.runCount).toBe(1);
+      expect(current.lastCreatedTaskIds).toEqual([orphan.id]);
+      expect(current.lastSkippedAt).not.toBeNull();
+      const tasks = (
+        await axios.get(`${apiUrl}/tasks`, {
+          params: { projectId: project.id, search: 'M6 crashed task' },
+        })
+      ).data;
+      expect(tasks).toHaveLength(1);
+      await axios.delete(`${apiUrl}/schedules/${schedule.id}`);
+    });
+
+    it('M7/M10/L10/L9: wrapper gated on leaves, instantiate needs tasks:read+create, description variables validated, MCP truncation signalled', async () => {
+      const project = await makeProject('m7-blueprint-proj');
+      const other = await makeProject('m7-other-proj');
+      // L10: undeclared variable in the wrapper description.
+      await expectHttpError(
+        axios.post(`${apiUrl}/blueprints`, {
+          projectId: project.id,
+          slug: 'm7-bad-desc',
+          name: 'Bad desc',
+          description: 'Wrap {{nope}}',
+          nodes: [{ key: 'only', title: 'Only' }],
+        }),
+        400,
+        'undeclared variables',
+      );
+      await axios.post(`${apiUrl}/blueprints`, {
+        projectId: project.id,
+        slug: 'm7-wrapper-flow',
+        name: 'Wrapper Flow',
+        description: 'Wrap {{feature}}',
+        variables: [{ name: 'feature', required: true }],
+        createParentWrapper: true,
+        nodes: [
+          { key: 'design', title: 'Design {{feature}}' },
+          { key: 'impl', title: 'Implement {{feature}}', dependsOnKeys: ['design'] },
+        ],
+      });
+      const result = (
+        await axios.post(`${apiUrl}/blueprints/m7-wrapper-flow/instantiate`, {
+          projectId: project.id,
+          variables: { feature: 'Billing' },
+        })
+      ).data;
+      const [design, impl] = result.tasks;
+      expect(design.status).toBe('ready');
+      expect(design.scheduledAt).toBeNull();
+      expect(impl.status).toBe('pending');
+      // Wrapper is pending, blockedBy the leaf, hold cleared.
+      expect(result.parentTask.status).toBe('pending');
+      expect(result.parentTask.blockedBy).toEqual([impl.id]);
+      expect(result.parentTask.scheduledAt).toBeNull();
+      // Wrapper cannot be claimed before its children finish.
+      await expectHttpError(
+        axios.post(`${apiUrl}/tasks/${result.parentTask.id}/claim`, {
+          artisanId: 'artisan-alpha',
+        }),
+        409,
+      );
+      await axios.post(`${apiUrl}/tasks/${design.id}/claim`, { artisanId: 'artisan-alpha' });
+      await axios.post(`${apiUrl}/tasks/${design.id}/complete`, {
+        result: { summary: 'design done' },
+      });
+      await axios.post(`${apiUrl}/tasks/${impl.id}/claim`, { artisanId: 'artisan-alpha' });
+      await axios.post(`${apiUrl}/tasks/${impl.id}/complete`, {
+        result: { summary: 'impl done' },
+      });
+      const wrapper = (await axios.get(`${apiUrl}/tasks/${result.parentTask.id}`)).data;
+      expect(wrapper.status).toBe('ready');
+      await axios.post(`${apiUrl}/tasks/${result.parentTask.id}/claim`, {
+        artisanId: 'artisan-alpha',
+      });
+      await axios.post(`${apiUrl}/tasks/${result.parentTask.id}/complete`, {
+        result: { summary: 'wrapper done' },
+      });
+
+      // M7 mid-flight: every Task is pending/unclaimable while the
+      // tree is still being created (observed via the internal
+      // onTaskCreated hook, which fires before activation).
+      const midFlight: Array<{ status: string; claimStatus: number }> = [];
+      await app.get(BlueprintsService).instantiateBlueprint(
+        'm7-wrapper-flow',
+        { projectId: project.id, variables: { feature: 'Midflight' } },
+        { actorType: 'foreman', actorId: 'foreman' },
+        {
+          onTaskCreated: async (task) => {
+            let claimStatus = 0;
+            try {
+              await axios.post(`${apiUrl}/tasks/${task.id}/claim`, {
+                artisanId: 'artisan-alpha',
+              });
+              claimStatus = 200;
+            } catch (err) {
+              claimStatus = (err as { response?: { status: number } }).response?.status ?? 0;
+            }
+            midFlight.push({ status: task.status, claimStatus });
+          },
+        },
+      );
+      expect(midFlight).toHaveLength(3);
+      expect(midFlight.every((x) => x.status === 'pending' && x.claimStatus === 409)).toBe(true);
+
+      // M10: write-only Artisan cannot instantiate (would read the
+      // Blueprint contents from the returned Task DTOs).
+      const writeOnlyKey = await makeArtisanKey(
+        'm7-writeonly-smith',
+        ['tasks:create'],
+        [project.id],
+      );
+      await expectHttpError(
+        axios.post(
+          `${apiUrl}/blueprints/m7-wrapper-flow/instantiate`,
+          { projectId: project.id, variables: { feature: 'X' } },
+          bearer(writeOnlyKey),
+        ),
+        403,
+        'INSUFFICIENT_SCOPE',
+      );
+      // Parent errors are generic for Artisans (no existence oracle):
+      // cross-Project parent and missing parent look identical.
+      const creatorKey = await makeArtisanKey(
+        'm7-creator-smith',
+        ['tasks:read', 'tasks:create'],
+        [project.id],
+      );
+      const foreignParent = await makeTask(other.id, 'Foreign parent');
+      const crossErr = await expectHttpError(
+        axios.post(
+          `${apiUrl}/blueprints/m7-wrapper-flow/instantiate`,
+          { projectId: project.id, variables: { feature: 'X' }, parentTaskId: foreignParent.id },
+          bearer(creatorKey),
+        ),
+        400,
+        'PARENT_TASK_UNAVAILABLE',
+      );
+      const missingErr = await expectHttpError(
+        axios.post(
+          `${apiUrl}/blueprints/m7-wrapper-flow/instantiate`,
+          {
+            projectId: project.id,
+            variables: { feature: 'X' },
+            parentTaskId: '0123456789abcdef01234567',
+          },
+          bearer(creatorKey),
+        ),
+        400,
+        'PARENT_TASK_UNAVAILABLE',
+      );
+      expect(crossErr.code).toBe(missingErr.code);
+
+      // L9: MCP blueprints resource signals truncation explicitly.
+      const resource = await mcpClient.readResource({ uri: 'kobo://blueprints' });
+      const payload = JSON.parse(resource.contents[0]?.text ?? '{}') as {
+        blueprints: Array<{ slug: string }>;
+        total: number;
+        truncated: boolean;
+      };
+      expect(Array.isArray(payload.blueprints)).toBe(true);
+      expect(payload.total).toBeGreaterThanOrEqual(payload.blueprints.length);
+      expect(payload.truncated).toBe(false);
+    });
+
+    it('M8: one poisoned schedule does not abort the tick; overlapping ticks do not double-fire', async () => {
+      const project = await makeProject('m8-sched-proj');
+      const conn = app.get<Connection>(getConnectionToken());
+      const schedulesCol = conn.db!.collection('recurring_schedules');
+      const bad = (
+        await axios.post(`${apiUrl}/projects/${project.id}/schedules`, {
+          name: 'm8 bad cron',
+          cronExpression: '* * * * *',
+          targetKind: 'task',
+          taskTemplate: { title: 'M8 bad task' },
+          skipIfPreviousActive: false,
+        })
+      ).data;
+      const good = (
+        await axios.post(`${apiUrl}/projects/${project.id}/schedules`, {
+          name: 'm8 good',
+          cronExpression: '* * * * *',
+          targetKind: 'task',
+          taskTemplate: { title: 'M8 good task' },
+          skipIfPreviousActive: false,
+        })
+      ).data;
+      const past = new Date(clock.now().getTime() - 60_000);
+      await schedulesCol.updateOne(
+        { _id: new Types.ObjectId(bad.id) },
+        { $set: { cronExpression: '99 * * * *', nextRunAt: past } },
+      );
+      await schedulesCol.updateOne(
+        { _id: new Types.ObjectId(good.id) },
+        { $set: { nextRunAt: new Date(past.getTime() + 1000) } },
+      );
+      const scheduler = app.get(WorkshopSchedulerService);
+      const tick = await scheduler.tick();
+      expect(tick.schedulesFailed).toBeGreaterThanOrEqual(1);
+      expect(tick.schedulesTriggered).toBeGreaterThanOrEqual(1);
+      const listed = (await axios.get(`${apiUrl}/projects/${project.id}/schedules`)).data as Array<{
+        id: string;
+        enabled: boolean;
+        runCount: number;
+        lastError: string | null;
+      }>;
+      const badNow = listed.find((x) => x.id === bad.id)!;
+      const goodNow = listed.find((x) => x.id === good.id)!;
+      expect(badNow.enabled).toBe(false);
+      expect(badNow.lastError).not.toBeNull();
+      expect(goodNow.runCount).toBe(1);
+      // Reentrancy: two concurrent ticks fire the due slot once.
+      await schedulesCol.updateOne(
+        { _id: new Types.ObjectId(good.id) },
+        { $set: { nextRunAt: new Date(clock.now().getTime() - 1000) } },
+      );
+      await Promise.all([scheduler.tick(), scheduler.tick()]);
+      const after = (await axios.get(`${apiUrl}/projects/${project.id}/schedules`)).data.find(
+        (x: { id: string }) => x.id === good.id,
+      );
+      expect(after.runCount).toBe(2);
+      await axios.delete(`${apiUrl}/schedules/${bad.id}`);
+      await axios.delete(`${apiUrl}/schedules/${good.id}`);
     });
   });
 });

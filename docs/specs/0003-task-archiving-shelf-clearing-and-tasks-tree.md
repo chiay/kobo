@@ -5,7 +5,7 @@ status: implemented
 labels:
   - implemented
 created: 2026-12-02
-updated: 2026-12-02
+updated: 2026-12-13
 ---
 
 # Task Archiving, Completed Shelf Clearing & Dedicated Tasks Tree
@@ -21,7 +21,7 @@ Introduce an orthogonal `Task Archive` lifecycle, reactive `Completed Shelf` cle
 1. **Orthogonal `archivedAt` Timestamp:** Add a nullable `archivedAt` timestamp on `Task` (plus `TaskSummary`, `SubtaskSummary`, and `TaskDetail`), preserving Kobo's 7-state lifecycle, `blockedBy` dependency satisfaction, and `subtaskRollup` counts without introducing an 8th `TaskStatus`.
 2. **Reactive `Completed Shelf` (`完成棚`) & `Clear Shelf`:** Project only non-archived `completed` `Tasks` onto the `Completed Shelf` station across `Workshop Stage` and `Atelier`, and provide a one-click `Clear Shelf` action directly on `Workshop Stage` that archives eligible completed work and clears the pixel-art cabinet live via the `Workshop Event Stream`.
 3. **Workshop-First Home (`/`):** Streamline `/` to focus on the live `Workshop Stage` (`Split` / `Stage` toggle) paired with active/unarchived work (including unarchived `completed` `Tasks` still sitting on the `Completed Shelf` so clicking the shelf station inspects them prior to clearing), while adding top navigation between **Workshop (`/`)**, **Tasks (`/tasks`)**, and **Atelier (`/atelier`)**.
-4. **Dedicated `Tasks Page` (`/tasks`):** Provide a dedicated task management space owning `Tree` (default), `Kanban`, and `Table` views alongside `Active`, `Archived`, and `All` archive scope tabs, featuring an arbitrary-depth recursive `Task` / `Subtask` tree, expand/collapse controls, `Subtask` rollup progress bars, muted ancestor context under search/status filters, inline `+ Subtask` creation, and subtree-safe Archive & Unarchive controls.
+4. **Dedicated `Tasks Page` (`/tasks`):** Provide a dedicated task management space owning `Tree` (default), `Kanban`, `Table`, and dependency `DAG` views (ADR 0022) alongside `Active`, `Archived`, and `All` archive scope tabs, featuring an arbitrary-depth recursive `Task` / `Subtask` tree, expand/collapse controls, `Subtask` rollup progress bars, muted ancestor context under search/status filters, inline `+ Subtask` creation, and subtree-safe Archive & Unarchive controls.
 
 ## User Stories
 
@@ -48,7 +48,7 @@ Introduce an orthogonal `Task Archive` lifecycle, reactive `Completed Shelf` cle
 21. As a Foreman filtering `/tasks` in `Tree` view by search text or `TaskStatus`, I want matching `Subtasks` to remain in-place beneath muted, auto-expanded ancestor rows (and any task whose parent lies outside the loaded scope to promote cleanly as a visible root), so that filter matches never lose structural context or vanish.
 22. As a Foreman decomposing work inside the `/tasks` `Tree` view, I want an inline `+ Subtask` action on any non-archived row, so that I can create child `Subtasks` rapidly in context without opening a separate modal flow.
 23. As a Foreman managing lifecycle retirement from `/tasks`, I want row-level `Archive` (for archivable subtrees) and `Unarchive` (for archived items) actions with inline error feedback if blocked, so that I can tidy lists directly from the tree or table.
-24. As a Foreman switching views or scopes on `/tasks`, I want to toggle between `Tree`, `Kanban`, and `Table` layouts across `Active`, `Archived`, and `All` tabs, and see clear empty-state messages when a scope has no matching `Tasks`, so that every view mode remains informative.
+24. As a Foreman switching views or scopes on `/tasks`, I want to toggle between `Tree`, `Kanban`, `Table`, and `DAG` layouts across `Active`, `Archived`, and `All` tabs, and see clear empty-state messages when a scope has no matching `Tasks`, so that every view mode remains informative.
 25. As a Foreman opening the `Atelier` (`/atelier`) in live mode, I want the full-room pixel-art `Completed Shelf` and other stations to ignore archived `Tasks` just like `Workshop Stage`, while `Director Mode` rehearsal continues to operate independently without altering real `Tasks`, so that visual state stays consistent across both rooms.
 26. As a Foreman with multiple Dashboard tabs open, I want `task.archived` and `task.unarchived` events on the `Workshop Event Stream` (SSE) to immediately clear the `Completed Shelf`, update active/archived lists, and refresh open `Task Inspector` modals, so that every open view stays synchronized without manual reloads.
 27. As an Artisan querying `list_tasks` or reading `kobo://projects/{projectId}/tasks` via MCP, I want archived `Tasks` excluded by default (`archived = 'active'`) while retaining optional `archived = 'archived' | 'all'` filtering, and I want archive/unarchive/`Clear Shelf` actions excluded from Artisan MCP tools, so that Artisan context stays lean and archive governance remains strictly with Foremen.
@@ -102,7 +102,7 @@ Introduce an orthogonal `Task Archive` lifecycle, reactive `Completed Shelf` cle
 - **Workshop-First Home (`/`):** Simplify Home (`/`) to a `Split` / `Stage` toggle pairing `Workshop Stage` with the active/unarchived task list (loading `archived: 'active'` so unarchived `completed` `Tasks` remain inspectable from the `Completed Shelf` station until cleared). Clicking `Tasks` in the header navigates to `/tasks`.
 - **Dedicated `Tasks Page` (`/tasks`):**
   - **Archive Scope Tabs:** `Active` (default, `archived: 'active'`), `Archived` (`archived: 'archived'`), and `All` (`archived: 'all'`). Switching tabs or switching the active `Project` refreshes the task list for that scope through `Workshop Context & Provider`.
-  - **View Mode Switcher:** `Tree` (default), `Kanban`, and `Table`, sharing the search and `TaskStatus` filter bar.
+  - **View Mode Switcher:** `Tree` (default), `Kanban`, `Table`, and `DAG` (ADR 0022; archive/search filters do not apply in DAG mode), sharing the search and `TaskStatus` filter bar otherwise.
   - **Recursive `Task Tree`:** Builds an arbitrary-depth forest via `parentTaskId` (promoting items whose parent is outside the loaded scope to visible roots). Displays per-node expand/collapse (`aria-expanded`), `Expand All` / `Collapse All` toolbar actions, depth indentation, status/priority/assignee badges, recursive descendant rollup progress (`completed / total`), inline `+ Subtask` creation on non-archived rows, and row-level `Archive` / `Unarchive` actions.
   - **Muted Ancestor Filter Context:** When search text or a status filter is active in `Tree` view, auto-expands ancestor paths to matching descendants and renders non-matching ancestors in a muted visual treatment so hierarchy context remains clear.
 - **Task Inspector, Live SSE & 4-Locale i18n:**
@@ -135,7 +135,7 @@ Introduce an orthogonal `Task Archive` lifecycle, reactive `Completed Shelf` cle
      - Clicking `Clear Shelf` on `Workshop Stage`, clearing the shelf projection, and displaying skipped-subtask feedback when `skippedActiveParentCount > 0`.
      - Navigation across `/`, `/tasks`, and `/atelier` preserving active `Project` and live SSE state, with `/` showing active/unarchived work (`Split` / `Stage`).
      - `/tasks` defaulting to `Tree` view + `Active` tab, rendering recursive multi-level `Subtask` nesting with rollup progress badges, `Expand All` / `Collapse All`, muted ancestor context under search/status filtering, and inline `+ Subtask` creation.
-     - Switching between `Active | Archived | All` tabs and `Tree | Kanban | Table` views, Project switching on `/tasks`, row-level and `Task Inspector` Archive/Unarchive flows, read-only enforcement on archived `Tasks`, live `task.archived` / `task.unarchived` SSE reactivity, and 4-locale localization (`en`, `ja`, `zh-CN`, `zh-TW`).
+     - Switching between `Active | Archived | All` tabs and `Tree | Kanban | Table | DAG` views, Project switching on `/tasks`, row-level and `Task Inspector` Archive/Unarchive flows, read-only enforcement on archived `Tasks`, live `task.archived` / `task.unarchived` SSE reactivity, and 4-locale localization (`en`, `ja`, `zh-CN`, `zh-TW`).
 
 ### Prior Art
 

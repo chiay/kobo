@@ -1,4 +1,5 @@
-import { Inject, Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -8,11 +9,19 @@ import { ArtisansService } from '../artisans/artisans.service';
 import { TaskModel, type TaskDocument } from './task.schema';
 import { TaskActivityModel, type TaskActivityDocument } from './task-activity.schema';
 import { toTaskDto } from './task.mapper';
+import {
+  SCHEDULE_TRIGGER,
+  type ScheduleTrigger,
+  type ScheduleTriggerCounts,
+} from '../schedules/schedule-trigger';
 
 @Injectable()
 export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(WorkshopSchedulerService.name);
   private timer: NodeJS.Timeout | null = null;
   private tickCount = 0;
+  /** M8: a slow tick must not stack overlapping ticks behind it. */
+  private tickInProgress = false;
 
   constructor(
     @InjectModel(TaskModel.name)
@@ -25,6 +34,8 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
     private readonly clock: Clock,
     @Inject(EventEmitter2)
     private readonly eventEmitter: EventEmitter2,
+    @Inject(ModuleRef)
+    private readonly moduleRef: ModuleRef,
   ) {}
 
   onModuleInit(): void {
@@ -299,11 +310,59 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
     return failed;
   }
 
+  /**
+   * Fire due Recurring Schedules (docs/plans/dag-blueprints-cron.md).
+   * Delegates to SchedulesService through the SCHEDULE_TRIGGER token,
+   * resolved lazily via ModuleRef: a constructor dependency would
+   * cycle Scheduler -> Schedules -> Tasks -> Scheduler. Absent the
+   * schedules feature this is a no-op returning zero counts.
+   */
+  async triggerDueSchedules(): Promise<ScheduleTriggerCounts> {
+    let trigger: ScheduleTrigger;
+    try {
+      trigger = this.moduleRef.get<ScheduleTrigger>(SCHEDULE_TRIGGER, { strict: false });
+    } catch {
+      return { triggered: 0, skipped: 0, failed: 0 };
+    }
+    return trigger.triggerDueSchedules(this.clock.now());
+  }
+
   async tick(): Promise<{
     promoted: number;
     expired: number;
     unroutable: number;
     budgetFailed: number;
+    schedulesTriggered: number;
+    schedulesSkipped: number;
+    schedulesFailed: number;
+  }> {
+    if (this.tickInProgress) {
+      return {
+        promoted: 0,
+        expired: 0,
+        unroutable: 0,
+        budgetFailed: 0,
+        schedulesTriggered: 0,
+        schedulesSkipped: 0,
+        schedulesFailed: 0,
+      };
+    }
+    this.tickInProgress = true;
+    try {
+      return await this.tickOnce();
+    } finally {
+      this.tickInProgress = false;
+    }
+  }
+
+  private async tickOnce(): Promise<{
+    promoted: number;
+    expired: number;
+    unroutable: number;
+    budgetFailed: number;
+    schedulesTriggered: number;
+    schedulesSkipped: number;
+    schedulesFailed: number;
   }> {
     this.tickCount++;
     const budgetFailed = await this.enforceOverBudgetTasks();
@@ -311,7 +370,23 @@ export class WorkshopSchedulerService implements OnModuleInit, OnModuleDestroy {
       this.promoteReadyTasks(),
       this.sweepExpiredLeases(),
     ]);
+    let scheduleCounts: ScheduleTriggerCounts = { triggered: 0, skipped: 0, failed: 0 };
+    try {
+      scheduleCounts = await this.triggerDueSchedules();
+    } catch (err) {
+      // Schedule firing must never stall lease/readiness scheduling.
+      this.logger.error(`triggerDueSchedules failed: ${String(err)}`);
+      scheduleCounts = { triggered: 0, skipped: 0, failed: 1 };
+    }
     const unroutable = this.tickCount % 6 === 0 ? await this.detectUnroutableTasks() : 0;
-    return { promoted, expired, unroutable, budgetFailed };
+    return {
+      promoted,
+      expired,
+      unroutable,
+      budgetFailed,
+      schedulesTriggered: scheduleCounts.triggered,
+      schedulesSkipped: scheduleCounts.skipped,
+      schedulesFailed: scheduleCounts.failed,
+    };
   }
 }

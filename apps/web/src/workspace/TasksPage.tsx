@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { TASK_ARCHIVE_FILTERS, type TaskArchiveFilter } from '@kobo/shared';
-import { LayoutGrid, ListTree, Table2, type LucideIcon } from 'lucide-react';
+import { Layers, LayoutGrid, ListTree, Network, Table2, type LucideIcon } from 'lucide-react';
 import { KanbanBoard } from '../components/KanbanBoard';
 import { TaskTable } from '../components/TaskTable';
+import { TaskDagView } from '../components/TaskDagView';
 import { TaskTree } from '../components/TaskTree';
 import type { KoboRoute } from './usePathnameRoute';
 import { useWorkshop, type TasksPageView } from './WorkshopContext';
@@ -14,6 +15,9 @@ const TASKS_VIEW_OPTIONS: { id: TasksPageView; icon: LucideIcon; labelKey: strin
   { id: 'tree', icon: ListTree, labelKey: 'tasksPage.views.tree' },
   { id: 'kanban', icon: LayoutGrid, labelKey: 'tasksPage.views.kanban' },
   { id: 'table', icon: Table2, labelKey: 'tasksPage.views.table' },
+  // DAG is a fourth view mode alongside Tree/Kanban/Table (the spec's
+  // List | DAG toggle maps onto the existing view switcher).
+  { id: 'dag', icon: Network, labelKey: 'dag.toggleDag' },
 ];
 
 interface TasksPageProps {
@@ -24,7 +28,9 @@ export function TasksPage({ onNavigate }: TasksPageProps) {
   const { t } = useTranslation();
   const {
     state: {
+      activeProjectId,
       archiveScope,
+      credentialKind,
       tasksPageTasks,
       filteredTasksPageTasks,
       tasksPageView,
@@ -47,6 +53,7 @@ export function TasksPage({ onNavigate }: TasksPageProps) {
     ? tasksPageTasks.filter((task) => task.status === 'ready' && task.unroutableNotifiedAt)
     : tasksPageTasks;
 
+  const isDag = tasksPageView === 'dag';
   const emptyMessage =
     tasksPageTasks.length === 0
       ? t(`tasksPage.empty.${archiveScope}`)
@@ -79,39 +86,53 @@ export function TasksPage({ onNavigate }: TasksPageProps) {
               <h2 className="text-base font-bold text-amber-100 sm:text-lg">
                 {t('tasksPage.heading')}
               </h2>
-              <span className="rounded-full border border-stone-700 bg-stone-950 px-2 py-0.5 font-mono text-xs text-stone-300">
-                {t('tasksPage.count', { count: filteredTasksPageTasks.length })}
-              </span>
+              {!isDag ? (
+                <span className="rounded-full border border-stone-700 bg-stone-950 px-2 py-0.5 font-mono text-xs text-stone-300">
+                  {t('tasksPage.count', { count: filteredTasksPageTasks.length })}
+                </span>
+              ) : null}
             </div>
             <p className="text-xs text-stone-400">{t('tasksPage.subtitle')}</p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-            <div
-              role="tablist"
-              aria-label={t('tasksPage.archiveScopeAria')}
-              className="inline-flex rounded-lg border border-stone-700 bg-stone-950 p-0.5 text-xs"
-            >
-              {TASK_ARCHIVE_FILTERS.map((scope: TaskArchiveFilter) => {
-                const selected = archiveScope === scope;
-                return (
-                  <button
-                    key={scope}
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    onClick={() => actions.setArchiveScope(scope)}
-                    className={`rounded-md px-2.5 py-1 transition focus-visible:outline-2 focus-visible:outline-amber-400 ${
-                      selected
-                        ? 'bg-amber-600 font-semibold text-stone-950'
-                        : 'text-stone-300 hover:text-white'
-                    }`}
-                  >
-                    {t(`tasksPage.scopes.${scope}`)}
-                  </button>
-                );
-              })}
-            </div>
+            {credentialKind !== 'viewer' ? (
+              <button
+                type="button"
+                onClick={() => actions.openModal('blueprints')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-600/70 bg-amber-950/60 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-900/60 focus-visible:outline-2 focus-visible:outline-amber-400"
+              >
+                <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                {t('blueprints.newFromBlueprint')}
+              </button>
+            ) : null}
+            {!isDag ? (
+              <div
+                role="tablist"
+                aria-label={t('tasksPage.archiveScopeAria')}
+                className="inline-flex rounded-lg border border-stone-700 bg-stone-950 p-0.5 text-xs"
+              >
+                {TASK_ARCHIVE_FILTERS.map((scope: TaskArchiveFilter) => {
+                  const selected = archiveScope === scope;
+                  return (
+                    <button
+                      key={scope}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      onClick={() => actions.setArchiveScope(scope)}
+                      className={`rounded-md px-2.5 py-1 transition focus-visible:outline-2 focus-visible:outline-amber-400 ${
+                        selected
+                          ? 'bg-amber-600 font-semibold text-stone-950'
+                          : 'text-stone-300 hover:text-white'
+                      }`}
+                    >
+                      {t(`tasksPage.scopes.${scope}`)}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
 
             <div
               role="group"
@@ -141,23 +162,25 @@ export function TasksPage({ onNavigate }: TasksPageProps) {
           </div>
         </section>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <TaskFilterBar />
-          <button
-            type="button"
-            aria-pressed={unroutableOnly}
-            onClick={() => setUnroutableOnly((v) => !v)}
-            className={`rounded-full border px-3 py-1.5 text-xs font-medium ${
-              unroutableOnly
-                ? 'border-amber-500 bg-amber-600 text-stone-950'
-                : 'border-amber-700/60 bg-amber-950/40 text-amber-200'
-            }`}
-          >
-            {t('task.routing.unroutableFilter')}
-          </button>
-        </div>
+        {!isDag ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <TaskFilterBar />
+            <button
+              type="button"
+              aria-pressed={unroutableOnly}
+              onClick={() => setUnroutableOnly((v) => !v)}
+              className={`rounded-full border px-3 py-1.5 text-xs font-medium ${
+                unroutableOnly
+                  ? 'border-amber-500 bg-amber-600 text-stone-950'
+                  : 'border-amber-700/60 bg-amber-950/40 text-amber-200'
+              }`}
+            >
+              {t('task.routing.unroutableFilter')}
+            </button>
+          </div>
+        ) : null}
 
-        {visibleTasks.length === 0 && (
+        {!isDag && visibleTasks.length === 0 && (
           <div
             role="status"
             className="rounded-xl border border-stone-800 bg-stone-900/50 px-4 py-3 text-sm text-stone-300"
@@ -166,7 +189,9 @@ export function TasksPage({ onNavigate }: TasksPageProps) {
           </div>
         )}
 
-        {tasksPageView === 'tree' ? (
+        {isDag ? (
+          <TaskDagView projectId={activeProjectId} />
+        ) : tasksPageView === 'tree' ? (
           <TaskTree
             tasks={visibleTreeTasks}
             searchText={searchText}

@@ -4,17 +4,27 @@ import type {
   ArchiveTaskResult,
   Artisan,
   ArtisanActivityFeedResponse,
+  CreateBlueprintInput,
   CreatePlaybookInput,
+  CreateRecurringScheduleInput,
   CreateProjectInput,
   CreateTaskInput,
+  InstantiateBlueprintInput,
+  InstantiateBlueprintResult,
   PendingReviewItem,
   Project,
   ProjectPlaybook,
+  ProjectTaskGraphResponse,
   ProjectTelemetrySummary,
+  RecurringTaskSchedule,
   RegisterArtisanInput,
   ResolveReviewInput,
+  ScheduleTriggerResult,
+  TaskBlueprint,
   UpdateArtisanInput,
+  UpdateBlueprintInput,
   UpdatePlaybookInput,
+  UpdateRecurringScheduleInput,
   UpdateProjectInput,
   Task,
   TaskArchiveFilter,
@@ -31,9 +41,16 @@ import type { WorkshopSceneProjection } from '../workshop/sceneProjection';
 import type { WorkshopReplay } from '../workshop/useWorkshopReplay';
 
 export type WorkspaceView = 'split' | 'stage';
-export type TasksPageView = 'tree' | 'kanban' | 'table';
+export type TasksPageView = 'tree' | 'kanban' | 'table' | 'dag';
 export type WorkshopModalId =
-  'createTask' | 'createProject' | 'artisans' | 'webhooks' | 'telemetry' | 'projectSettings';
+  | 'createTask'
+  | 'createProject'
+  | 'artisans'
+  | 'webhooks'
+  | 'telemetry'
+  | 'projectSettings'
+  | 'blueprints'
+  | 'schedules';
 export type InspectorTab = 'details' | 'review';
 export type DescriptionRenderMode = 'markdown' | 'plain';
 
@@ -105,6 +122,26 @@ export interface WorkshopActions {
   createPlaybook: (input: CreatePlaybookInput) => Promise<ProjectPlaybook>;
   updatePlaybook: (id: string, input: UpdatePlaybookInput) => Promise<ProjectPlaybook>;
   deletePlaybook: (id: string) => Promise<void>;
+  fetchProjectGraph: (projectId: string) => Promise<ProjectTaskGraphResponse | null>;
+  fetchBlueprints: (projectId: string) => Promise<TaskBlueprint[] | null>;
+  createBlueprint: (input: CreateBlueprintInput) => Promise<TaskBlueprint>;
+  updateBlueprint: (id: string, input: UpdateBlueprintInput) => Promise<TaskBlueprint>;
+  deleteBlueprint: (id: string) => Promise<void>;
+  instantiateBlueprint: (
+    idOrSlug: string,
+    input: InstantiateBlueprintInput,
+  ) => Promise<InstantiateBlueprintResult>;
+  fetchSchedules: (projectId: string) => Promise<RecurringTaskSchedule[] | null>;
+  createSchedule: (
+    projectId: string,
+    input: CreateRecurringScheduleInput,
+  ) => Promise<RecurringTaskSchedule>;
+  updateSchedule: (
+    id: string,
+    input: UpdateRecurringScheduleInput,
+  ) => Promise<RecurringTaskSchedule>;
+  deleteSchedule: (id: string) => Promise<void>;
+  triggerSchedule: (id: string) => Promise<ScheduleTriggerResult>;
   setInspectorTab: (tab: InspectorTab) => void;
   createTask: (input: CreateTaskInput) => Promise<boolean>;
   openTask: (taskId: string, tab?: InspectorTab) => Promise<void>;

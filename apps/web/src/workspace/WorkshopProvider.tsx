@@ -666,6 +666,67 @@ export function WorkshopProvider({
         if (!transport.deletePlaybook) throw new Error('Playbooks are not available');
         await transport.deletePlaybook(id);
       },
+      fetchProjectGraph: async (projectId) => {
+        if (!transport.getProjectGraph) return null;
+        return transport.getProjectGraph(projectId);
+      },
+      fetchBlueprints: async (projectId) => {
+        if (!transport.listBlueprints) return null;
+        return transport.listBlueprints(projectId);
+      },
+      createBlueprint: async (input) => {
+        if (!transport.createBlueprint) throw new Error('Blueprints are not available');
+        return transport.createBlueprint(input);
+      },
+      updateBlueprint: async (id, input) => {
+        if (!transport.updateBlueprint) throw new Error('Blueprints are not available');
+        return transport.updateBlueprint(id, input);
+      },
+      deleteBlueprint: async (id) => {
+        if (!transport.deleteBlueprint) throw new Error('Blueprints are not available');
+        await transport.deleteBlueprint(id);
+      },
+      instantiateBlueprint: async (idOrSlug, input) => {
+        if (!transport.instantiateBlueprint) throw new Error('Blueprints are not available');
+        const result = await transport.instantiateBlueprint(idOrSlug, input);
+        // Upsert immediately so the tree shows even without an SSE
+        // stream (viewer snapshot / reconnect gap); SSE echoes dedupe
+        // through upsertTask.
+        const created = [...(result.parentTask ? [result.parentTask] : []), ...result.tasks];
+        if (input.projectId === activeProjectIdRef.current) {
+          setTasks((prev) => created.reduce(upsertTask, prev));
+          if (archiveScopeRef.current === 'all') {
+            setScopedTasks((prev) => created.reduce(upsertTask, prev));
+          }
+        }
+        return result;
+      },
+      fetchSchedules: async (projectId) => {
+        if (!transport.listSchedules) return null;
+        return transport.listSchedules(projectId);
+      },
+      createSchedule: async (projectId, input) => {
+        if (!transport.createSchedule) throw new Error('Schedules are not available');
+        return transport.createSchedule(projectId, input);
+      },
+      updateSchedule: async (id, input) => {
+        if (!transport.updateSchedule) throw new Error('Schedules are not available');
+        return transport.updateSchedule(id, input);
+      },
+      deleteSchedule: async (id) => {
+        if (!transport.deleteSchedule) throw new Error('Schedules are not available');
+        await transport.deleteSchedule(id);
+      },
+      triggerSchedule: async (id) => {
+        if (!transport.triggerSchedule) throw new Error('Schedules are not available');
+        const result = await transport.triggerSchedule(id);
+        // The trigger result carries ids only; reload the active
+        // Project so created Tasks appear without waiting for SSE.
+        if (result.createdTaskIds.length > 0 && activeProjectIdRef.current) {
+          void loadWorkspace(activeProjectIdRef.current);
+        }
+        return result;
+      },
       setInspectorTab,
       createTask: async (input) => {
         try {

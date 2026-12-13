@@ -80,10 +80,15 @@ function BaseModalDialog({
       ref={dialogRef}
       {...({ closedby: 'any' } as Record<string, string>)}
       aria-labelledby={headingId}
-      className={`m-auto max-h-[90dvh] ${MODAL_SIZE_CLASS[size]} overflow-hidden rounded-xl border border-stone-700 bg-stone-900 p-0 text-stone-100 shadow-2xl`}
+      // Viewport-contained column: the dialog never exceeds the
+      // viewport (minus a margin), the header/title stays pinned,
+      // and only the body below scrolls. Without `open:flex` the
+      // body's flex sizing is inert and tall content is clipped by
+      // overflow-hidden instead of scrolling.
+      className={`m-auto max-h-[calc(100dvh-2rem)] ${MODAL_SIZE_CLASS[size]} flex-col overflow-hidden rounded-xl border border-stone-700 bg-stone-900 p-0 text-stone-100 shadow-2xl open:flex`}
     >
-      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-stone-800 px-5 py-4">
-        <h1 id={headingId} className="min-w-0 text-lg font-semibold text-amber-100">
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-stone-800 bg-stone-900 px-5 py-4">
+        <h1 id={headingId} className="min-w-0 break-words text-lg font-semibold text-amber-100">
           {title}
         </h1>
         <button
@@ -95,7 +100,10 @@ function BaseModalDialog({
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
       </header>
-      <div className="min-h-0 flex-auto overflow-y-auto overscroll-contain px-5 py-4">
+      <div
+        data-modal-scroll-body="true"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4"
+      >
         {open ? children : null}
       </div>
     </dialog>

@@ -95,6 +95,12 @@ export class ProjectsController {
     return this.tasksService.getProjectTimeline(id, query, req.koboActor);
   }
 
+  @Get('projects/:id/graph')
+  @RequireScopes('tasks:read')
+  async getProjectGraph(@Param('id') id: string, @Req() req: KoboAuthenticatedRequest) {
+    return this.tasksService.getProjectGraph(id, req.koboActor);
+  }
+
   @Get('projects/:id')
   @RequireScopes('tasks:read')
   async getProject(@Param('id') id: string, @Req() req: KoboAuthenticatedRequest) {

@@ -13,6 +13,7 @@ import {
   CreateTaskHandoffSchema,
   FailTaskSchema,
   GetTaskQuerySchema,
+  InstantiateBlueprintSchema,
   KOBO_SCHEMA_VERSION,
   ListTasksQuerySchema,
   PostTaskStatusSchema,
@@ -391,6 +392,21 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
           ...(actorId || activeHandle ? { actorId: actorId || activeHandle } : {}),
         }),
       ),
+  );
+
+  server.registerTool(
+    'instantiate_blueprint',
+    {
+      description:
+        'Instantiate a Task Blueprint (by id or slug; discover via kobo://blueprints) into a dependency-linked Task tree in one call. Creates Tasks in topological order with {{variable}} interpolation and blockedBy wired between them, plus an optional parent wrapper Task when the Blueprint sets createParentWrapper. Requires the tasks:read and tasks:create scopes for authenticated Artisan keys; not idempotent — each call creates a fresh tree. Returns {parentTask, tasks} with tasks in dependency-first order.',
+      inputSchema: {
+        blueprintIdOrSlug: z.string().min(1).max(128),
+        ...InstantiateBlueprintSchema.shape,
+      },
+      annotations: { openWorldHint: false },
+    },
+    async ({ blueprintIdOrSlug, ...rest }) =>
+      runTool(() => api.instantiateBlueprint(blueprintIdOrSlug, rest)),
   );
 
   server.registerTool(
@@ -925,6 +941,50 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       mimeType: 'application/json',
     },
     async (uri) => runResource(uri, () => api.listPlaybooks(options.defaultProjectId)),
+  );
+
+  server.registerResource(
+    'kobo-blueprints',
+    'kobo://blueprints',
+    {
+      title: 'Task Blueprints',
+      description:
+        'List Task Blueprints visible to this Artisan: global Blueprints plus those in Projects it may access (scoped to defaultProjectId when set), with variables and node keys/dependencies, as {blueprints, total, hasMore, truncated} (capped at 500; truncated signals more exist). Instantiate one with the instantiate_blueprint tool. Requires the tasks:read scope for authenticated Artisan keys.',
+      mimeType: 'application/json',
+    },
+    async (uri) =>
+      runResource(uri, () => api.listBlueprints(options.defaultProjectId, { limit: 500 })),
+  );
+
+  server.registerResource(
+    'kobo-project-graph',
+    new ResourceTemplate('kobo://projects/{projectId}/graph', {
+      list: async () => {
+        try {
+          const projects = await api.listProjects();
+          return {
+            resources: projects.map((project) => ({
+              uri: `kobo://projects/${project.slug}/graph`,
+              name: `${project.name} task graph`,
+              description: `Dependency DAG for project ${project.slug}`,
+              mimeType: 'application/json',
+            })),
+          };
+        } catch {
+          return { resources: [] };
+        }
+      },
+    }),
+    {
+      title: 'Project Task Graph (DAG)',
+      description:
+        'Dependency DAG for a specific Project (by ObjectId or slug): nodes with depth/blocked/critical-path flags, blockedBy edges, criticalPathTaskIds, blockedChainCount, and nodesTotal/truncated when the graph was capped. Requires the tasks:read scope for authenticated Artisan keys.',
+      mimeType: 'application/json',
+    },
+    async (uri, { projectId }) => {
+      const id = Array.isArray(projectId) ? projectId[0] : String(projectId);
+      return runResource(uri, () => api.getProjectGraph(id));
+    },
   );
 
   server.registerResource(
