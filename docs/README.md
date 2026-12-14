@@ -12,10 +12,12 @@ Living architecture, specification, and domain documentation index for **Kobo**,
 - [SPEC-0001: Kobo (`工房`) — Human & AI Artisan Task Workshop Suite](./specs/0001-kobo-workshop-suite.md) (`implemented`)
 - [SPEC-0002: Task Description Markdown Rendering & Preview](./specs/0002-task-description-markdown-rendering.md) (`implemented`)
 - [SPEC-0003: Task Archiving, Completed Shelf Clearing & Dedicated Tasks Tree](./specs/0003-task-archiving-shelf-clearing-and-tasks-tree.md) (`implemented`)
+- [SPEC-0004: Workshop Tour — First-Time & Relaunchable Interactive Onboarding](./specs/0004-workshop-tour.md) (`implemented`)
 - [Structured Review Loop & Deliverables Plan](./plans/structured-review-loop.md) (`implemented`, ADR 0019)
 - [Living Workshop Upgrades Plan](./plans/living-workshop-upgrades.md) (ADR 0020)
 - [Scoped RBAC, MCP Prompts & Handoffs Plan](./plans/rbac-prompts-handoffs.md) (ADR 0021; scoped RBAC, Playbooks, Handoffs, MCP prompts/tools/resources, and dashboard UI)
 - [Visual DAG View, Task Blueprints & Recurring Cron Plan](./plans/dag-blueprints-cron.md) (ADR 0022; cycle guard, Project graph, Blueprints, Recurring Schedules, MCP tool/resources, and dashboard DAG/modals)
+- [Workshop Tour Plan](./plans/workshop-tour.md) (ADR 0024; Quick/Full cross-route spotlight tour, launcher dialog, `localStorage` persistence)
 - [Kobo MCP Usage & DX Analysis](./mcp-usage-analysis.md) — Empirical telemetry, payload/ergonomics findings, and prioritized MCP improvement roadmap collected during SPEC-0001 execution (P0 and P2 fixes resolved in `b25daf2`).
 
 ## Architectural Decision Records (ADRs)
@@ -43,3 +45,4 @@ Living architecture, specification, and domain documentation index for **Kobo**,
 21. [ADR 0021: Scoped Artisan RBAC, Playbooks & Task Handoffs](./adr/0021-scoped-rbac-playbooks-handoffs.md) — plan: [rbac-prompts-handoffs](./plans/rbac-prompts-handoffs.md)
 22. [ADR 0022: Visual DAG View, Task Blueprints & Recurring Schedules](./adr/0022-visual-dag-task-blueprints-recurring-schedules.md) — plan: [dag-blueprints-cron](./plans/dag-blueprints-cron.md)
 23. [ADR 0023: MCP v2 Packages with Dual-Era (2026-07-28 + 2025) Serving](./adr/0023-mcp-v2-dual-era-serving.md)
+24. [ADR 0024: Workshop Tour Interactive Onboarding](./adr/0024-workshop-tour-onboarding.md) — plan: [workshop-tour](./plans/workshop-tour.md)

@@ -1270,7 +1270,7 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       };
       expect(meta).toMatchObject({
         name: 'kobo-mcp',
-        version: '0.2.0-alpha',
+        version: '0.3.0',
         schemaVersion: KOBO_SCHEMA_VERSION,
         agentHandle: 'artisan-be',
         defaultProjectId: null,
@@ -1446,7 +1446,7 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
         version: string;
         schemaVersion: string;
       };
-      expect(meta.version).toBe('0.2.0-alpha');
+      expect(meta.version).toBe('0.3.0');
       expect(meta.schemaVersion).toBe(KOBO_SCHEMA_VERSION);
 
       // Slug-based project resources and listResources discovery

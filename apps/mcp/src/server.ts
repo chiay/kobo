@@ -49,7 +49,7 @@ export interface KoboMcpServerOptions {
 }
 
 function resolveMcpVersion(): string {
-  const fallback = KOBO_SCHEMA_VERSION.split('+')[0] || '0.2.0-alpha';
+  const fallback = KOBO_SCHEMA_VERSION.split('+')[0] || '0.3.0';
   try {
     const currentDir =
       typeof __dirname !== 'undefined' ? __dirname : path.dirname(fileURLToPath(import.meta.url));

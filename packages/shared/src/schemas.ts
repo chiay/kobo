@@ -823,4 +823,4 @@ function computeSchemaFingerprint(): string {
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
-export const KOBO_SCHEMA_VERSION = `0.2.0-alpha+${computeSchemaFingerprint()}`;
+export const KOBO_SCHEMA_VERSION = `0.3.0+${computeSchemaFingerprint()}`;

@@ -128,4 +128,4 @@ Introduce the **Workshop Tour**, a client-side, non-mutating Welcome/Launcher Di
 
 ## Further Notes
 
-- **Canonical Glossary & ADR:** Adds **Workshop Tour** to [CONTEXT.md](../../CONTEXT.md) and [docs/glossary.md](../glossary.md), backed by [ADR 0023](../adr/0023-workshop-tour-onboarding.md) and the phased execution plan in [docs/plans/workshop-tour.md](../plans/workshop-tour.md).
+- **Canonical Glossary & ADR:** Adds **Workshop Tour** to [CONTEXT.md](../../CONTEXT.md) and [docs/glossary.md](../glossary.md), backed by [ADR 0024](../adr/0024-workshop-tour-onboarding.md) and the phased execution plan in [docs/plans/workshop-tour.md](../plans/workshop-tour.md).
