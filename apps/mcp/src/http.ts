@@ -1,4 +1,5 @@
 import express, {
+  type ErrorRequestHandler,
   type Express,
   type NextFunction,
   type Request,
@@ -10,6 +11,8 @@ import { toNodeHandler } from '@modelcontextprotocol/node';
 import { createKoboMcpServer, type KoboMcpServerOptions } from './server.js';
 
 const LOOPBACK_MCP_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+export const KOBO_MCP_MAX_BODY_BYTES = 4 * 1024 * 1024;
+const KOBO_MCP_MAX_BODY_LIMIT = '4mb';
 
 export function isAllowedMcpOrigin(origin: string | undefined, allowedOrigins?: string[]): boolean {
   if (!origin) {
@@ -136,7 +139,7 @@ export function createKoboMcpFetchHandler(
       maxSubscriptions: KOBO_MCP_MAX_SUBSCRIPTIONS,
       // Same 4 MiB bound the Express JSON parser enforces, applied
       // to bodies the handler reads itself (unparsed path).
-      maxRequestBodySize: 4 * 1024 * 1024,
+      maxRequestBodySize: KOBO_MCP_MAX_BODY_BYTES,
       onerror: (error) => {
         console.error('Kobo MCP HTTP handler error:', error.message);
       },
@@ -192,9 +195,14 @@ export function createKoboMcpFetchHandler(
  * credential. Use everywhere `/mcp` is mounted (standalone app and
  * unified hosting) instead of bare `express.json()`.
  */
-export function koboMcpJsonBodyParser(): RequestHandler[] {
-  const parse = express.json({ limit: '4mb' });
-  const onError = (err: unknown, _req: Request, res: Response, next: NextFunction) => {
+export function koboMcpJsonBodyParser(): [RequestHandler, ErrorRequestHandler] {
+  const parse = express.json({ limit: KOBO_MCP_MAX_BODY_LIMIT });
+  const onError: ErrorRequestHandler = (
+    err: unknown,
+    _req: Request,
+    res: Response,
+    next: NextFunction,
+  ) => {
     const e = err as { type?: string; status?: number } | null;
     if (e && (e.type === 'entity.parse.failed' || e.type === 'entity.too.large')) {
       const tooLarge = e.type === 'entity.too.large';
@@ -210,7 +218,7 @@ export function koboMcpJsonBodyParser(): RequestHandler[] {
     }
     next(err);
   };
-  return [parse, onError as unknown as RequestHandler];
+  return [parse, onError];
 }
 
 export function createKoboMcpHttpHandler(
@@ -219,7 +227,7 @@ export function createKoboMcpHttpHandler(
 ) {
   const fetchHandler = createKoboMcpFetchHandler(baseOptions, httpOptions);
   const nodeHandler = toNodeHandler(fetchHandler, {
-    maxRequestBodySize: 4 * 1024 * 1024,
+    maxRequestBodySize: KOBO_MCP_MAX_BODY_BYTES,
     onerror: (error) => {
       console.error('Kobo MCP HTTP adapter error:', error.message);
     },
