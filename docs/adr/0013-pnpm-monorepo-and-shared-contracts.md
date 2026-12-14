@@ -15,7 +15,7 @@ We will structure the repository as a **`pnpm` workspaces monorepo**:
 kobo/
 ├── apps/
 │   ├── api/        # NestJS (Express + Mongoose + @nestjs/axios + SSE + EventEmitter)
-│   ├── mcp/        # @modelcontextprotocol/sdk (stdio & Streamable HTTP) + axios
+│   ├── mcp/        # @modelcontextprotocol/server+node v2 dual-era (stdio & Streamable HTTP) + axios — see ADR 0023
 │   └── web/        # Vite + React + TypeScript + Tailwind CSS + Three.js + axios
 ├── packages/
 │   └── shared/     # Shared TypeScript types, task state machine rules, and Zod schemas

@@ -10,11 +10,12 @@ import { Test } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
 import { getConnectionToken } from '@nestjs/mongoose';
 import { Types, type Connection } from 'mongoose';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { InMemoryTransport } from '@modelcontextprotocol/server';
 import {
   createKoboMcpServer,
+  createKoboMcpFetchHandler,
   createKoboMcpHttpApp,
   isAllowedMcpOrigin,
   KoboApiClient,
@@ -7471,6 +7472,274 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       expect(after.runCount).toBe(2);
       await axios.delete(`${apiUrl}/schedules/${bad.id}`);
       await axios.delete(`${apiUrl}/schedules/${good.id}`);
+    });
+  });
+
+  describe('MCP v2 dual-era serving (ADR 0023)', () => {
+    type EraMode = 'legacy' | 'auto' | { pin: '2026-07-28' };
+
+    async function connectEra(
+      mode: EraMode,
+      handler: ReturnType<typeof createKoboMcpFetchHandler>,
+      headers?: Record<string, string>,
+    ) {
+      const transport = new StreamableHTTPClientTransport(new URL('http://test.local/mcp'), {
+        fetch: (url, init) => {
+          const merged = new Headers(init?.headers);
+          for (const [name, value] of Object.entries(headers ?? {})) merged.set(name, value);
+          return handler.fetch(new Request(url, { ...init, headers: merged }));
+        },
+      });
+      const client = new Client(
+        { name: 'dual-era-test', version: '1.0.0' },
+        mode === 'legacy' ? undefined : { versionNegotiation: { mode } },
+      );
+      await client.connect(transport);
+      return client;
+    }
+
+    it('serves identical 21/12/3 surface in both eras, cache fields modern-only and private', async () => {
+      const task = (await axios.post(`${apiUrl}/tasks`, { title: 'Dual-era prompt task' }))
+        .data as { id: string };
+      const handler = createKoboMcpFetchHandler({ apiUrl });
+      const surfaces: Record<string, string[]> = {};
+      try {
+        for (const mode of ['legacy', 'auto', { pin: '2026-07-28' }] as EraMode[]) {
+          const client = await connectEra(mode, handler);
+          try {
+            const era = client.getProtocolEra();
+            expect(era).toBe(mode === 'legacy' ? 'legacy' : 'modern');
+            const tools = await client.listTools();
+            const resources = await client.listResources();
+            const templates = await client.listResourceTemplates();
+            const prompts = await client.listPrompts();
+            expect(tools.tools).toHaveLength(21);
+            expect(prompts.prompts).toHaveLength(3);
+            // 6 static resources + 6 templates = the 12 kobo:// resources;
+            // listResources also enumerates per-Project template instances.
+            expect(templates.resourceTemplates).toHaveLength(6);
+            expect(resources.resources.map((r) => r.uri)).toContain('kobo://meta');
+            surfaces[String(era)] = [
+              ...tools.tools.map((t) => `tool:${t.name}`),
+              ...templates.resourceTemplates.map((t) => `template:${t.uriTemplate}`),
+              ...prompts.prompts.map((p) => `prompt:${p.name}`),
+            ];
+            if (era === 'modern') {
+              // Conservative cache policy: never public, never a TTL.
+              for (const list of [tools, resources, templates, prompts]) {
+                expect(list.ttlMs).toBe(0);
+                expect(list.cacheScope).toBe('private');
+              }
+              expect(client.getDiscoverResult()).toBeDefined();
+            } else {
+              expect(tools.ttlMs).toBeUndefined();
+              expect(tools.cacheScope).toBeUndefined();
+            }
+            // Tool call, resource read, and prompt get in this era.
+            const got = parseToolJson<{ id: string }>(
+              (await client.callTool({
+                name: 'get_task',
+                arguments: { taskId: task.id },
+              })) as never,
+            );
+            expect(got.id).toBe(task.id);
+            const meta = await client.readResource({ uri: 'kobo://meta' });
+            expect(meta.contents[0]?.text).toContain(KOBO_SCHEMA_VERSION);
+            const prompt = await client.getPrompt({
+              name: 'kobo_execute_task',
+              arguments: { taskId: task.id },
+            });
+            expect(JSON.stringify(prompt.messages)).toContain('Dual-era prompt task');
+          } finally {
+            await client.close().catch(() => {});
+          }
+        }
+        // Deterministic registration order, identical across eras.
+        expect(surfaces.modern).toEqual(surfaces.legacy);
+      } finally {
+        await handler.close();
+      }
+    });
+
+    it('auth matrix holds per era: no inheritance, bearer wins over admin, bad Origin 403', async () => {
+      const artisan = (
+        await axios.post(`${apiUrl}/artisans/register`, {
+          handle: 'dual-era-smith',
+          name: 'Dual Era Smith',
+          capabilities: ['ts'],
+          maxConcurrentTasks: 5,
+        })
+      ).data as { id: string };
+      await axios.patch(`${apiUrl}/artisans/${artisan.id}`, { scopes: ['tasks:read'] });
+      const key = (await axios.post(`${apiUrl}/artisans/${artisan.id}/api-key`)).data
+        .apiKey as string;
+      const prev = {
+        require: process.env.KOBO_REQUIRE_AUTH,
+        admin: process.env.KOBO_ADMIN_TOKEN,
+      };
+      process.env.KOBO_REQUIRE_AUTH = 'true';
+      process.env.KOBO_ADMIN_TOKEN = 'dual-era-admin';
+      // Server process holds admin token + handle: callers must not
+      // inherit either in EITHER era (H2/H3 through the factory).
+      const handler = createKoboMcpFetchHandler({
+        apiUrl,
+        adminToken: 'dual-era-admin',
+        agentHandle: 'dual-era-smith',
+      });
+      const createProject = async (mode: EraMode, headers?: Record<string, string>) => {
+        const client = await connectEra(mode, handler, headers);
+        try {
+          return await client.callTool({
+            name: 'create_project',
+            arguments: {
+              slug: `dual-era-${Math.random().toString(36).slice(2, 8)}`,
+              name: 'Dual Era',
+            },
+          });
+        } finally {
+          await client.close().catch(() => {});
+        }
+      };
+      try {
+        for (const mode of ['legacy', { pin: '2026-07-28' }] as EraMode[]) {
+          expect((await createProject(mode)).isError).toBe(true);
+          const asArtisan = await createProject(mode, {
+            Authorization: `Bearer ${key}`,
+            'X-Kobo-Admin-Token': 'dual-era-admin',
+          });
+          expect(asArtisan.isError).toBe(true);
+          const asForeman = await createProject(mode, {
+            'X-Kobo-Admin-Token': 'dual-era-admin',
+          });
+          expect(asForeman.isError).toBeFalsy();
+        }
+        // Bad Origin is rejected in front of the handler (Express wrapper).
+        const app2 = createKoboMcpHttpApp({ apiUrl });
+        const server = await new Promise<http.Server>((resolve) => {
+          const s = app2.listen(0, '127.0.0.1', () => resolve(s));
+        });
+        try {
+          const addr = server.address() as AddressInfo;
+          const res = await fetch(`http://127.0.0.1:${addr.port}/mcp`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', origin: 'https://evil.example' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+          });
+          expect(res.status).toBe(403);
+          // Legacy GET (standalone stream) is a stateless 405, not a hang.
+          const getRes = await fetch(`http://127.0.0.1:${addr.port}/mcp`, { method: 'GET' });
+          expect(getRes.status).toBe(405);
+        } finally {
+          await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
+      } finally {
+        await handler.close();
+        if (prev.require === undefined) delete process.env.KOBO_REQUIRE_AUTH;
+        else process.env.KOBO_REQUIRE_AUTH = prev.require;
+        if (prev.admin === undefined) delete process.env.KOBO_ADMIN_TOKEN;
+        else process.env.KOBO_ADMIN_TOKEN = prev.admin;
+      }
+    });
+
+    it('listen streams require a credential and malformed JSON is JSON-RPC (M1/M2)', async () => {
+      const handler = createKoboMcpFetchHandler({ apiUrl });
+      const listenInit = (headers: Record<string, string>): RequestInit => ({
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'mcp-protocol-version': '2026-07-28',
+          'mcp-method': 'subscriptions/listen',
+          ...headers,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 7,
+          method: 'subscriptions/listen',
+          params: {
+            _meta: {
+              'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+              'io.modelcontextprotocol/clientInfo': { name: 'listen-test', version: '1.0.0' },
+              'io.modelcontextprotocol/clientCapabilities': {},
+            },
+            notifications: {},
+          },
+        }),
+      });
+      try {
+        // Anonymous: rejected before any stream is held.
+        const anon = await handler.fetch(new Request('http://test.local/mcp', listenInit({})));
+        expect(anon.status).toBe(401);
+        const anonBody = (await anon.json()) as { error: { code: number }; id: number };
+        expect(anonBody.error.code).toBe(-32001);
+        expect(anonBody.id).toBe(7);
+        // Credentialed: stream opens (then abort it).
+        const controller = new AbortController();
+        const authed = await handler.fetch(
+          new Request('http://test.local/mcp', {
+            ...listenInit({ Authorization: 'Bearer kobo_test_key' }),
+            signal: controller.signal,
+          }),
+        );
+        expect(authed.status).toBe(200);
+        expect(authed.headers.get('content-type')).toContain('text/event-stream');
+        controller.abort();
+        await authed.body?.cancel().catch(() => {});
+      } finally {
+        await handler.close();
+      }
+
+      // Malformed JSON: JSON-RPC parse error, no HTML, no body echo.
+      const app2 = createKoboMcpHttpApp({ apiUrl });
+      const server = await new Promise<http.Server>((resolve) => {
+        const s = app2.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      try {
+        const addr = server.address() as AddressInfo;
+        const res = await fetch(`http://127.0.0.1:${addr.port}/mcp`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: '{"jsonrpc":"2.0","secret":"kobo_do_not_log_me",',
+        });
+        expect(res.status).toBe(400);
+        expect(res.headers.get('content-type')).toContain('application/json');
+        const text = await res.text();
+        expect(text).not.toContain('kobo_do_not_log_me');
+        expect(text).not.toContain('<html');
+        expect((JSON.parse(text) as { error: { code: number } }).error.code).toBe(-32700);
+      } finally {
+        await (app2.locals.closeMcpHandler as () => Promise<void>)().catch(() => {});
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
+    it('stdio child process serves legacy initialize and modern discover openings', async () => {
+      const cliPath = path.resolve(process.cwd(), 'apps/mcp/dist/cli.js');
+      for (const mode of ['legacy', 'auto'] as EraMode[]) {
+        const transport = new StdioClientTransport({
+          command: process.execPath,
+          args: [cliPath],
+          env: {
+            ...process.env,
+            KOBO_API_URL: apiUrl,
+            KOBO_AGENT_HANDLE: 'dual-era-stdio',
+            KOBO_AGENT_NAME: 'Dual Era Stdio',
+          } as Record<string, string>,
+          stderr: 'pipe',
+        });
+        const client = new Client(
+          { name: 'dual-era-stdio-test', version: '1.0.0' },
+          mode === 'legacy' ? undefined : { versionNegotiation: { mode } },
+        );
+        try {
+          await client.connect(transport);
+          expect(client.getProtocolEra()).toBe(mode === 'legacy' ? 'legacy' : 'modern');
+          const tools = await client.listTools();
+          expect(tools.tools).toHaveLength(21);
+        } finally {
+          await client.close().catch(() => {});
+        }
+      }
     });
   });
 });

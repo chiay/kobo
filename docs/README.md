@@ -42,3 +42,4 @@ Living architecture, specification, and domain documentation index for **Kobo**,
 20. [ADR 0020: Living Workshop Upgrades (Timeline, Artisan Stream, Replay, Soundscape)](./adr/0020-living-workshop-upgrades.md) — plan: [living-workshop-upgrades](./plans/living-workshop-upgrades.md)
 21. [ADR 0021: Scoped Artisan RBAC, Playbooks & Task Handoffs](./adr/0021-scoped-rbac-playbooks-handoffs.md) — plan: [rbac-prompts-handoffs](./plans/rbac-prompts-handoffs.md)
 22. [ADR 0022: Visual DAG View, Task Blueprints & Recurring Schedules](./adr/0022-visual-dag-task-blueprints-recurring-schedules.md) — plan: [dag-blueprints-cron](./plans/dag-blueprints-cron.md)
+23. [ADR 0023: MCP v2 Packages with Dual-Era (2026-07-28 + 2025) Serving](./adr/0023-mcp-v2-dual-era-serving.md)
