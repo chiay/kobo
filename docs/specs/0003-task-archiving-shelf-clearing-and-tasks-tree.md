@@ -115,7 +115,7 @@ Introduce an orthogonal `Task Archive` lifecycle, reactive `Completed Shelf` cle
 ### What Makes a Good Test
 
 - **Test External Behavior Only:** Assert observable HTTP status codes and payloads, MongoDB-backed API/MCP contracts, emitted SSE `Workshop Event Stream` events, outbound webhook deliveries, accessible DOM roles/text/buttons (`aria-expanded`, `aria-current`, `disabled`), and deterministic `Scene Projection` outputs—never internal service helpers, Mongoose query internals, or Canvas pixel buffers.
-- **Minimal Boundary Substitution:** Keep real MongoDB (isolated per-suite database), Express routing, `@modelcontextprotocol/sdk` framing, and React component trees intact; substitute only the wall-clock `Clock` adapter and ephemeral local webhook listener at the system seam, and only the Workshop Transport adapter at the frontend seam.
+- **Minimal Boundary Substitution:** Keep real MongoDB (isolated per-suite database), Express routing, `@modelcontextprotocol/client`/`server` v2 framing, and React component trees intact; substitute only the wall-clock `Clock` adapter and ephemeral local webhook listener at the system seam, and only the Workshop Transport adapter at the frontend seam.
 
 ### Agreed Testing Seams & Modules Under Test
 

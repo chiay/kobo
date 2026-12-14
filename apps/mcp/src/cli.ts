@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { KoboApiClient } from './api-client.js';
 import { createKoboMcpServer } from './server.js';
 import { createKoboMcpHttpApp, isLoopbackBindHost, resolveMcpHttpBindHost } from './http.js';
@@ -100,11 +100,20 @@ async function main() {
       },
       { inheritCredentials },
     );
-    app.listen(port, bindHost, () => {
+    const server = app.listen(port, bindHost, () => {
       console.error(
         `Kobo MCP Streamable HTTP server listening on http://${bindHost}:${port}/mcp -> ${apiUrl}`,
       );
     });
+    // M1: on shutdown, close the MCP handler so held
+    // subscriptions/listen streams are torn down, not pinned.
+    const shutdown = () => {
+      void (app.locals.closeMcpHandler as (() => Promise<void>) | undefined)?.().catch(() => {});
+      server.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 5_000).unref();
+    };
+    process.once('SIGTERM', shutdown);
+    process.once('SIGINT', shutdown);
     return;
   }
 
@@ -144,21 +153,28 @@ async function main() {
   }, 25_000);
   timer.unref();
 
-  const server = createKoboMcpServer({
-    apiUrl,
-    agentHandle,
-    agentName,
-    capabilities,
-    apiKey,
-    adminToken,
-    defaultProjectId,
-    apiClient,
-    onArtisanRegistered: (artisan) => {
-      activeArtisanId = artisan.id;
-    },
-  });
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
+  // Dual-era stdio (ADR 0023): the opening exchange pins the era —
+  // a modern `server/discover` opening or a legacy `initialize`
+  // handshake both reach the same factory. The factory may also be
+  // called once for a discarded discover-probe instance; it is
+  // side-effect-free (tool/resource/prompt registration only — the
+  // presence heartbeat and auto-registration live here in the CLI,
+  // outside the factory), so a probe cannot double-register.
+  serveStdio(() =>
+    createKoboMcpServer({
+      apiUrl,
+      agentHandle,
+      agentName,
+      capabilities,
+      apiKey,
+      adminToken,
+      defaultProjectId,
+      apiClient,
+      onArtisanRegistered: (artisan) => {
+        activeArtisanId = artisan.id;
+      },
+    }),
+  );
   console.error(`Kobo MCP stdio server connected -> ${apiUrl}`);
 
   // Auto-register Artisan in local/open mode and maintain presence heartbeat

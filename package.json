@@ -20,7 +20,8 @@
   "devDependencies": {
     "@kobo/mcp": "workspace:*",
     "@kobo/shared": "workspace:*",
-    "@modelcontextprotocol/sdk": "^1.25.3",
+    "@modelcontextprotocol/client": "2.5.0",
+    "@modelcontextprotocol/server": "2.5.0",
     "@nestjs/common": "^11.1.0",
     "@nestjs/core": "^11.1.0",
     "@nestjs/mongoose": "^11.0.3",

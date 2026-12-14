@@ -70,7 +70,7 @@ flowchart LR
     Agents["AI Artisans\n(Claude Code, Cursor, Antigravity, CLI)"]
 
     subgraph Suite["Kobo Suite (Single Docker Image or Standalone Tiers)"]
-        MCP["Kobo MCP Server\nstdio & Streamable HTTP\n(axios client)"]
+        MCP["Kobo MCP Server\nstdio & Streamable HTTP, dual-era 2026-07-28 + 2025\n(axios client)"]
         API["NestJS Workshop Core\nExpress REST + @Sse('/api/events')\nReadiness Scheduler + Lease Sweeper\n@nestjs/axios HMAC Webhooks"]
     end
 
@@ -311,7 +311,7 @@ pnpm --filter @kobo/mcp dev
 #   X-Kobo-Admin-Token: <admin-token>        (Foreman session)
 ```
 
-_(In unified Docker mode, Streamable HTTP MCP is served directly on the main port at `http://localhost:3000/mcp`. Both standalone and unified `/mcp` endpoints enforce `Origin` validation via `KOBO_CORS_ORIGINS` / default loopback allowlist, cap JSON payloads at `4mb`, bind loopback by default (standalone), never inherit server credentials for unauthenticated callers, and forward exactly one per-request credential (`Authorization: Bearer` wins over `X-Kobo-Admin-Token`) plus `X-Kobo-Artisan-Handle` to the API.)_
+_(Both transports serve MCP protocol **2026-07-28** and **2025-era** clients from the same endpoint/process (dual-era, ADR 0023): modern clients use `server/discover` + per-request envelope, legacy clients keep the `initialize` handshake; the 21 tools / 12 resources / 3 prompts are identical in both eras, and cacheable modern results advertise `ttlMs: 0` + `cacheScope: 'private'`. In unified Docker mode, Streamable HTTP MCP is served directly on the main port at `http://localhost:3000/mcp`. Both standalone and unified `/mcp` endpoints enforce `Origin` validation via `KOBO_CORS_ORIGINS` / default loopback allowlist, cap JSON payloads at `4mb`, bind loopback by default (standalone), never inherit server credentials for unauthenticated callers, and forward exactly one per-request credential (`Authorization: Bearer` wins over `X-Kobo-Admin-Token`) plus `X-Kobo-Artisan-Handle` to the API. Modern `subscriptions/listen` streams require a credential header (anonymous → `401` JSON-RPC `-32001`; concurrent streams capped at 16 per handler), and malformed/oversized JSON bodies answer in JSON-RPC shape (`400` `-32700` / `413` `-32600`) without the raw body ever being logged.)_
 
 ---
 
