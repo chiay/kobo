@@ -2,7 +2,7 @@
 
 Target repository: `chiay/kobo` (`apps/web`)
 Spec: `docs/specs/0004-workshop-tour.md`
-ADR: `docs/adr/0023-workshop-tour-onboarding.md`
+ADR: `docs/adr/0024-workshop-tour-onboarding.md`
 
 ---
 
@@ -11,7 +11,7 @@ ADR: `docs/adr/0023-workshop-tour-onboarding.md`
 Copy this prompt into Antigravity when ready to implement `SPEC-0004`:
 
 ```text
-Read @docs/specs/0004-workshop-tour.md, @docs/adr/0023-workshop-tour-onboarding.md, and @docs/plans/workshop-tour.md, then implement the Workshop Tour on a new branch `feat/workshop-tour`.
+Read @docs/specs/0004-workshop-tour.md, @docs/adr/0024-workshop-tour-onboarding.md, and @docs/plans/workshop-tour.md, then implement the Workshop Tour on a new branch `feat/workshop-tour`.
 
 Follow the phases in order, adapting to local React, Tailwind v4, and Vitest conventions:
 1. Phase 1 (`apps/web/src/tour/`): Create `tourStorage.ts`, `tourSteps.ts`, and `tourGeometry.ts`.

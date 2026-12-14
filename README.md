@@ -215,6 +215,7 @@ Navigate to `/atelier` (`大工房`) from the header or Workshop Stage for an ex
 - **Markdown Task Descriptions (`SPEC-0002`):** The Task Inspector renders `Task.description` as GitHub Flavored Markdown (GFM) by default with a session-scoped `Markdown` / `Plain` toggle and an `Edit` mode for non-terminal Tasks; the Create Task modal includes a `Write` / `Preview` toggle. Raw HTML is escaped as literal text, links allow only `http:`, `https:`, and `mailto:` in new tabs, and Markdown images render as safe links without mounting `<img>` tags.
 - **Internationalization (`i18n`):** Full UI translation across **English (`en`)**, **Japanese (`ja`)**, **Simplified Chinese (`zh-CN`)**, and **Traditional Chinese (`zh-TW`)**, defaulting to English.
 - **Modal Viewport Containment:** Every dialog stays inside the viewport (`max-height: calc(100dvh - 2rem)`); the title/close header is pinned and only the body content scrolls, with form action bars (e.g. Blueprint Instantiate, Schedule Save) sticky at the body bottom. DAG node title/meta lines are width-fitted with ellipsis (full text in the node tooltip) and clipped to the node box.
+- **Workshop Tour (`SPEC-0004` / `ADR 0024`):** A non-mutating spotlight onboarding that walks `/` → `/tasks` → `/atelier` with a **Quick** (4-step) or **Full** (7-step) track. A launcher dialog is offered once per browser after the first successful workspace load (for Foremen and Viewers, held back while auth-blocked or another overlay is open) and can be reopened anytime from the header **Tour** button. Choice/completion is stored client-side only in `localStorage` (`kobo:tour:state`), keyboard navigation and focus trapping are built in, and all copy is available in the 4 locales.
 - **Mobile-Responsive Layout & Touch Controls:** Adaptive mobile header/navigation, responsive stage sizing, and touch-friendly canvas drag/zoom gestures.
 
 ---
@@ -361,8 +362,9 @@ docker run -i --rm -e KOBO_API_URL=http://host.docker.internal:3000/api kobo:mcp
 - [Workshop Suite Specification (`SPEC-0001`)](./docs/specs/0001-kobo-workshop-suite.md)
 - [Task Description Markdown Rendering (`SPEC-0002`)](./docs/specs/0002-task-description-markdown-rendering.md)
 - [Task Archiving, Completed Shelf Clearing & Dedicated Tasks Tree (`SPEC-0003`)](./docs/specs/0003-task-archiving-shelf-clearing-and-tasks-tree.md)
+- [Workshop Tour (`SPEC-0004`)](./docs/specs/0004-workshop-tour.md)
 - [Kobo MCP Usage & DX Analysis](./docs/mcp-usage-analysis.md)
-- [Architectural Decision Records (`ADR 0001`–`0022`)](./docs/README.md#architectural-decision-records-adrs)
+- [Architectural Decision Records (`ADR 0001`–`0024`)](./docs/README.md#architectural-decision-records-adrs)
 
 ---
 

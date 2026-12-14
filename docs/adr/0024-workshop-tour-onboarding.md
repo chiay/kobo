@@ -1,4 +1,4 @@
-# ADR 0023: Workshop Tour Interactive Onboarding
+# ADR 0024: Workshop Tour Interactive Onboarding
 
 ## Status
 
