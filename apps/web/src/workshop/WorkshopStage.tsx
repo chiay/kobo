@@ -44,7 +44,7 @@ export function WorkshopStage({
   const replay = state.replay;
   const isJa = (i18n.resolvedLanguage || 'en') === 'ja';
   const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [resetCameraToken, setResetCameraToken] = useState(0);
 
   const handleZoomIn = () => {
     setZoom((prev) => Math.min(MAX_ZOOM, Number((prev + 0.5).toFixed(2))));
@@ -55,7 +55,7 @@ export function WorkshopStage({
   };
 
   const handleResetCamera = () => {
-    setPan({ x: 0, y: 0 });
+    setResetCameraToken((n) => n + 1);
     setZoom(1);
   };
 
@@ -189,8 +189,7 @@ export function WorkshopStage({
           projection={projection}
           mode="stage"
           zoom={zoom}
-          pan={pan}
-          onPanChange={setPan}
+          resetCameraToken={resetCameraToken}
           onSelectStation={onSelectStation}
           onSelectArtisan={onSelectArtisan}
           onHitTarget={handleHitTarget}

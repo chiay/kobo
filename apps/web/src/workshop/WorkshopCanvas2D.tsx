@@ -16,8 +16,12 @@ export interface WorkshopCanvas2DProps {
   projection: WorkshopSceneProjection;
   mode?: WorkshopRoomMode;
   zoom: number;
-  pan: { x: number; y: number };
-  onPanChange: (next: { x: number; y: number }) => void;
+  pan?: { x: number; y: number };
+  onPanChange?: (next: { x: number; y: number }) => void;
+  /** Increment to reset uncontrolled internal camera pan to {0, 0}. */
+  resetCameraToken?: number;
+  /** Fired once when a pointer drag pans the camera. */
+  onUserPanStart?: () => void;
   ambiance?: AtelierAmbiance;
   followArtisanId?: string | null;
   selectedArtisanId?: string | null;
@@ -37,6 +41,8 @@ export function WorkshopCanvas2D({
   zoom,
   pan,
   onPanChange,
+  resetCameraToken,
+  onUserPanStart,
   ambiance = 'auto',
   followArtisanId = null,
   selectedArtisanId = null,
@@ -51,11 +57,19 @@ export function WorkshopCanvas2D({
   const viewportRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
+  const internalPanRef = useRef({ x: 0, y: 0 });
+  const lastResetTokenRef = useRef(resetCameraToken);
+  if (resetCameraToken !== lastResetTokenRef.current) {
+    lastResetTokenRef.current = resetCameraToken;
+    internalPanRef.current = { x: 0, y: 0 };
+  }
+  const activePan = pan ?? internalPanRef.current;
+
   const renderParamsRef = useRef<FrameRenderParams>({
     projection,
     mode,
     zoom,
-    pan,
+    pan: activePan,
     ambiance,
     followArtisanId,
     selectedArtisanId,
@@ -67,7 +81,7 @@ export function WorkshopCanvas2D({
     projection,
     mode,
     zoom,
-    pan,
+    pan: activePan,
     ambiance,
     followArtisanId,
     selectedArtisanId,
@@ -76,10 +90,19 @@ export function WorkshopCanvas2D({
     manualFrame,
   };
 
-  const panRef = useRef(pan);
-  panRef.current = pan;
-  const onPanChangeRef = useRef(onPanChange);
-  onPanChangeRef.current = onPanChange;
+  const panRef = useRef(activePan);
+  panRef.current = activePan;
+  const onPanChangePropRef = useRef(onPanChange);
+  onPanChangePropRef.current = onPanChange;
+  const onUserPanStartRef = useRef(onUserPanStart);
+  onUserPanStartRef.current = onUserPanStart;
+  const onPanChangeRef = useRef((next: { x: number; y: number }) => {
+    internalPanRef.current = next;
+    panRef.current = next;
+    renderParamsRef.current.pan = next;
+    onUserPanStartRef.current?.();
+    onPanChangePropRef.current?.(next);
+  });
   const onSelectStationRef = useRef(onSelectStation);
   onSelectStationRef.current = onSelectStation;
   const onSelectArtisanRef = useRef(onSelectArtisan);

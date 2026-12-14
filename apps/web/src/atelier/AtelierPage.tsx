@@ -44,7 +44,7 @@ export function AtelierPage({ onBackToDashboard, onNavigate }: AtelierPageProps)
     : (director.directorProjection ?? state.sceneProjection);
 
   const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [resetCameraToken, setResetCameraToken] = useState(0);
   const [ambiance, setAmbiance] = useState<AtelierAmbiance>('auto');
   const [selectedArtisanId, setSelectedArtisanId] = useState<string | null>(null);
   const [selectedStation, setSelectedStation] = useState<WorkshopStation | null>(null);
@@ -235,7 +235,7 @@ export function AtelierPage({ onBackToDashboard, onNavigate }: AtelierPageProps)
               type="button"
               onClick={() => {
                 setZoom(1);
-                setPan({ x: 0, y: 0 });
+                setResetCameraToken((n) => n + 1);
                 setFollowArtisan(false);
               }}
               aria-label={t('stage.resetCameraAria')}
@@ -252,11 +252,8 @@ export function AtelierPage({ onBackToDashboard, onNavigate }: AtelierPageProps)
             projection={activeProjection}
             mode="atelier"
             zoom={zoom}
-            pan={pan}
-            onPanChange={(next) => {
-              setFollowArtisan(false);
-              setPan(next);
-            }}
+            resetCameraToken={resetCameraToken}
+            onUserPanStart={() => setFollowArtisan(false)}
             ambiance={ambiance}
             followArtisanId={followArtisan && selectedArtisan ? selectedArtisan.id : null}
             selectedArtisanId={selectedArtisan?.id ?? null}
@@ -335,7 +332,14 @@ export function AtelierPage({ onBackToDashboard, onNavigate }: AtelierPageProps)
             {selectedStation ? (
               (() => {
                 const st = activeProjection.stations[selectedStation];
-                const stationTasks = state.tasks.filter((task) => st.taskIds.includes(task.id));
+                const stationTaskIds = new Set(st.taskIds);
+                const stationTasks: typeof state.tasks = [];
+                for (const task of state.tasks) {
+                  if (stationTaskIds.has(task.id)) {
+                    stationTasks.push(task);
+                    if (stationTasks.length >= 5) break;
+                  }
+                }
                 return (
                   <div className="space-y-2 text-xs">
                     <p className="text-stone-400">
@@ -346,7 +350,7 @@ export function AtelierPage({ onBackToDashboard, onNavigate }: AtelierPageProps)
                       <p className="text-stone-500">{t('kanban.empty')}</p>
                     ) : (
                       <ul className="space-y-1">
-                        {stationTasks.slice(0, 5).map((task) => (
+                        {stationTasks.map((task) => (
                           <li key={task.id}>
                             <button
                               type="button"

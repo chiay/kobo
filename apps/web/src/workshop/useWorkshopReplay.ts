@@ -66,12 +66,21 @@ export function useWorkshopReplay({
   const enterTokenRef = useRef(0);
   const activeRef = useRef(active);
   activeRef.current = active;
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
   const cursorRef = useRef(cursorMs);
   cursorRef.current = cursorMs;
   const speedRef = useRef(speed);
   speedRef.current = speed;
   const timelineRef = useRef(timeline);
   timelineRef.current = timeline;
+  const lastSnapshotRef = useRef<{
+    timeline: ProjectTimelineResponse;
+    activeEventIndex: number;
+    cursorMs: number;
+    nextExpiryMs: number;
+    snapshot: ReplayStageSnapshot;
+  } | null>(null);
 
   const startMs = timeline?.rangeStart ? Date.parse(timeline.rangeStart) : null;
   const endMs = timeline?.rangeEnd ? Date.parse(timeline.rangeEnd) : null;
@@ -92,8 +101,11 @@ export function useWorkshopReplay({
       const start = fetched.rangeStart ? Date.parse(fetched.rangeStart) : 0;
       setCursorMs(start);
       cursorRef.current = start;
+      lastSnapshotRef.current = null;
+      const autoPlay = fetched.events.length > 1;
       setActive(true);
-      setPlaying(fetched.events.length > 1);
+      playingRef.current = autoPlay;
+      setPlaying(autoPlay);
     } catch (err) {
       if (enterTokenRef.current !== token) return;
       setError(err instanceof Error ? err.message : 'unavailable');
@@ -104,6 +116,8 @@ export function useWorkshopReplay({
 
   const exit = useCallback(() => {
     enterTokenRef.current += 1;
+    lastSnapshotRef.current = null;
+    playingRef.current = false;
     setActive(false);
     setPlaying(false);
     setLoading(false);
@@ -126,6 +140,7 @@ export function useWorkshopReplay({
     (direction: -1 | 1) => {
       const tl = timelineRef.current;
       if (!tl || tl.events.length === 0) return;
+      playingRef.current = false;
       setPlaying(false);
       const idx = replayEventIndexAt(tl, cursorRef.current);
       const targetIdx =
@@ -141,17 +156,17 @@ export function useWorkshopReplay({
   const togglePlay = useCallback(() => {
     const tl = timelineRef.current;
     if (!tl || tl.events.length === 0) return;
-    setPlaying((prev) => {
-      if (!prev) {
-        const end = tl.rangeEnd ? Date.parse(tl.rangeEnd) : null;
-        if (end !== null && cursorRef.current >= end) {
-          const start = tl.rangeStart ? Date.parse(tl.rangeStart) : 0;
-          cursorRef.current = start;
-          setCursorMs(start);
-        }
+    const nextPlaying = !playingRef.current;
+    if (nextPlaying) {
+      const end = tl.rangeEnd ? Date.parse(tl.rangeEnd) : null;
+      if (end !== null && cursorRef.current >= end) {
+        const start = tl.rangeStart ? Date.parse(tl.rangeStart) : 0;
+        cursorRef.current = start;
+        setCursorMs(start);
       }
-      return !prev;
-    });
+    }
+    playingRef.current = nextPlaying;
+    setPlaying(nextPlaying);
   }, []);
 
   const setSpeed = useCallback((next: ReplaySpeed) => setSpeedState(next), []);
@@ -165,6 +180,7 @@ export function useWorkshopReplay({
     if (!active || !playing || !timeline || timeline.events.length === 0) return;
     let rafId = 0;
     let lastTs = performance.now();
+    let lastCommitTs = lastTs;
     const end = timeline.rangeEnd ? Date.parse(timeline.rangeEnd) : null;
     const tick = (nowTs: number) => {
       const elapsed = Math.min(250, Math.max(0, nowTs - lastTs));
@@ -178,15 +194,20 @@ export function useWorkshopReplay({
         finished = true;
       }
       cursorRef.current = next;
-      setCursorMs(next);
       const nextIndex = replayEventIndexAt(timeline, next);
-      if (nextIndex > prevIndex && onCrossRef.current) {
+      const crossedEvent = nextIndex > prevIndex;
+      if (finished || crossedEvent || nowTs - lastCommitTs >= 100) {
+        lastCommitTs = nowTs;
+        setCursorMs(next);
+      }
+      if (crossedEvent && onCrossRef.current) {
         // Cap burst notifications; the soundscape throttles further.
         for (let i = Math.max(prevIndex + 1, nextIndex - 2); i <= nextIndex; i++) {
           onCrossRef.current(timeline.events[i], speedRef.current);
         }
       }
       if (finished) {
+        playingRef.current = false;
         setPlaying(false);
         return;
       }
@@ -196,37 +217,85 @@ export function useWorkshopReplay({
     return () => cancelAnimationFrame(rafId);
   }, [active, playing, timeline]);
 
-  // Memoized reconstruction: recompute only when the active event changes or
-  // the cursor crosses a 250ms bucket (bubble TTL expiry), not every frame.
+  // Memoized reconstruction: recompute only when the active event changes,
+  // the cursor moves backwards (scrub), or crosses an active TTL expiry.
   const activeEventIndex = timeline ? replayEventIndexAt(timeline, cursorMs) : -1;
-  const cursorBucket = Math.floor(cursorMs / 250);
   const snapshot = useMemo<ReplayStageSnapshot | null>(() => {
-    if (!active || !timeline) return null;
-    const activeEventMs =
-      activeEventIndex >= 0 ? Date.parse(timeline.events[activeEventIndex].timestamp) : 0;
-    return reconstructStageAt(timeline, Math.max(cursorBucket * 250, activeEventMs));
-    // activeEventIndex is derived from cursorMs; bucket covers TTL changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, timeline, activeEventIndex, cursorBucket]);
+    if (!active || !timeline) {
+      lastSnapshotRef.current = null;
+      return null;
+    }
+    const prev = lastSnapshotRef.current;
+    if (
+      prev &&
+      prev.timeline === timeline &&
+      prev.activeEventIndex === activeEventIndex &&
+      cursorMs >= prev.cursorMs &&
+      cursorMs < prev.nextExpiryMs
+    ) {
+      return prev.snapshot;
+    }
+    const snap = reconstructStageAt(timeline, cursorMs);
+    let nextExpiryMs = Number.POSITIVE_INFINITY;
+    for (const b of snap.bubbles) {
+      if (b.expiresAtMs < nextExpiryMs) nextExpiryMs = b.expiresAtMs;
+    }
+    for (const c of snap.celebrations) {
+      if (c.expiresAtMs < nextExpiryMs) nextExpiryMs = c.expiresAtMs;
+    }
+    for (const f of snap.failures) {
+      if (f.expiresAtMs < nextExpiryMs) nextExpiryMs = f.expiresAtMs;
+    }
+    lastSnapshotRef.current = {
+      timeline,
+      activeEventIndex,
+      cursorMs,
+      nextExpiryMs,
+      snapshot: snap,
+    };
+    return snap;
+  }, [active, timeline, activeEventIndex, cursorMs]);
 
-  return {
-    active,
-    loading,
-    error,
-    timeline,
-    cursorMs,
-    startMs,
-    endMs,
-    playing,
-    speed,
-    snapshot,
-    bufferedLiveCount,
-    enter,
-    exit,
-    togglePlay,
-    setSpeed,
-    seek,
-    stepEvent,
-    noteLiveEvent,
-  };
+  return useMemo(
+    () => ({
+      active,
+      loading,
+      error,
+      timeline,
+      cursorMs,
+      startMs,
+      endMs,
+      playing,
+      speed,
+      snapshot,
+      bufferedLiveCount,
+      enter,
+      exit,
+      togglePlay,
+      setSpeed,
+      seek,
+      stepEvent,
+      noteLiveEvent,
+    }),
+    [
+      active,
+      loading,
+      error,
+      timeline,
+      cursorMs,
+      startMs,
+      endMs,
+      playing,
+      speed,
+      snapshot,
+      bufferedLiveCount,
+      enter,
+      exit,
+      togglePlay,
+      setSpeed,
+      seek,
+      stepEvent,
+      noteLiveEvent,
+    ],
+  );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { TaskRoutingBadges } from './TaskRoutingBadges';
 import { useTranslation } from 'react-i18next';
 import { isArchivableTaskStatus, type Task, type TaskStatus } from '@kobo/shared';
@@ -29,6 +29,68 @@ interface FilteredTreeNode {
 }
 
 const MAX_VISUAL_DEPTH = 8;
+const EMPTY_STRING_SET = new Set<string>();
+
+interface InlineSubtaskFormProps {
+  task: Task;
+  onAddSubtask: (parentTaskId: string, projectId: string, title: string) => Promise<boolean>;
+  onSubmitted: (taskId: string) => void;
+  onCancel: () => void;
+}
+
+function InlineSubtaskForm({ task, onAddSubtask, onSubmitted, onCancel }: InlineSubtaskFormProps) {
+  const { t } = useTranslation();
+  const [subtaskTitle, setSubtaskTitle] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = subtaskTitle.trim();
+    if (!trimmed || submitting) return;
+    setSubmitting(true);
+    try {
+      const ok = await onAddSubtask(task.id, task.projectId, trimmed);
+      if (ok) {
+        setSubtaskTitle('');
+        onSubmitted(task.id);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <form
+      onSubmit={(e) => void handleSubmit(e)}
+      className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-stone-800 pt-2.5"
+    >
+      <input
+        type="text"
+        required
+        autoFocus
+        value={subtaskTitle}
+        onChange={(e) => setSubtaskTitle(e.target.value)}
+        placeholder={t('taskTree.subtaskPlaceholder')}
+        aria-label={t('taskTree.subtaskInputAria', { title: task.title })}
+        className="min-w-48 flex-1 rounded-lg border border-stone-700 bg-stone-950 px-2.5 py-1 text-xs text-stone-100 placeholder:text-stone-500 focus-visible:outline-2 focus-visible:outline-amber-400"
+      />
+      <button
+        type="submit"
+        disabled={submitting || !subtaskTitle.trim()}
+        className="rounded-lg bg-amber-600 px-2.5 py-1 text-xs font-semibold text-stone-950 hover:bg-amber-500 disabled:opacity-50"
+      >
+        {t('taskTree.submitSubtask')}
+      </button>
+      <button
+        type="button"
+        onClick={onCancel}
+        className="rounded-lg border border-stone-700 px-2.5 py-1 text-xs text-stone-300 hover:bg-stone-800"
+      >
+        {t('common.cancel')}
+      </button>
+    </form>
+  );
+}
 
 function findCycleBreakIds(tasks: Task[], byId: Map<string, Task>): Set<string> {
   const breakIds = new Set<string>();
@@ -116,19 +178,23 @@ function filterTaskForest(
 ): {
   filteredNodes: FilteredTreeNode[];
   expandableIds: string[];
-  autoExpandAncestorIds: string[];
+  autoExpandAncestorIds: Set<string>;
 } {
   const hasFilter = Boolean(normalizedQuery || statusFilter);
   const expandableIds: string[] = [];
-  const autoExpandAncestorIds: string[] = [];
+  const autoExpandAncestorIds = new Set<string>();
 
   const visit = (node: TaskTreeNode): FilteredTreeNode | null => {
     const matchesSelf = hasFilter
       ? matchesTaskFilter(node.task, normalizedQuery, statusFilter)
       : true;
-    const filteredChildren = node.children
-      .map(visit)
-      .filter((child): child is FilteredTreeNode => child !== null);
+    const filteredChildren: FilteredTreeNode[] = [];
+    for (const child of node.children) {
+      const filtered = visit(child);
+      if (filtered !== null) {
+        filteredChildren.push(filtered);
+      }
+    }
     const hasMatchingDescendant = filteredChildren.length > 0;
 
     if (hasFilter && !matchesSelf && !hasMatchingDescendant) {
@@ -138,7 +204,7 @@ function filterTaskForest(
     if (filteredChildren.length > 0) {
       expandableIds.push(node.task.id);
       if (hasFilter) {
-        autoExpandAncestorIds.push(node.task.id);
+        autoExpandAncestorIds.add(node.task.id);
       }
     }
 
@@ -150,9 +216,13 @@ function filterTaskForest(
     };
   };
 
-  const filteredNodes = forest
-    .map(visit)
-    .filter((entry): entry is FilteredTreeNode => entry !== null);
+  const filteredNodes: FilteredTreeNode[] = [];
+  for (const root of forest) {
+    const filtered = visit(root);
+    if (filtered !== null) {
+      filteredNodes.push(filtered);
+    }
+  }
 
   return { filteredNodes, expandableIds, autoExpandAncestorIds };
 }
@@ -182,9 +252,11 @@ export function TaskTree({
 }: TaskTreeProps) {
   const { t } = useTranslation();
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
+  const [prevFilterExpand, setPrevFilterExpand] = useState<{
+    active: boolean;
+    ids: Set<string>;
+  }>({ active: false, ids: EMPTY_STRING_SET });
   const [addingSubtaskForId, setAddingSubtaskForId] = useState<string | null>(null);
-  const [subtaskTitle, setSubtaskTitle] = useState('');
-  const [submittingSubtask, setSubmittingSubtask] = useState(false);
   const [busyTaskAction, setBusyTaskAction] = useState<{
     taskId: string;
     kind: 'archive' | 'unarchive';
@@ -201,17 +273,22 @@ export function TaskTree({
   );
 
   // Auto-expand ancestor paths when search text or status filter matches descendants.
-  useEffect(() => {
-    if (!hasActiveFilter || autoExpandAncestorIds.length === 0) return;
-    setCollapsedIds((prev) => {
+  if (
+    prevFilterExpand.active !== hasActiveFilter ||
+    (hasActiveFilter && prevFilterExpand.ids !== autoExpandAncestorIds)
+  ) {
+    setPrevFilterExpand({ active: hasActiveFilter, ids: autoExpandAncestorIds });
+    if (hasActiveFilter && autoExpandAncestorIds.size > 0 && collapsedIds.size > 0) {
       let changed = false;
-      const next = new Set(prev);
+      const next = new Set(collapsedIds);
       for (const id of autoExpandAncestorIds) {
         if (next.delete(id)) changed = true;
       }
-      return changed ? next : prev;
-    });
-  }, [hasActiveFilter, autoExpandAncestorIds]);
+      if (changed) {
+        setCollapsedIds(next);
+      }
+    }
+  }
 
   const toggleNode = (taskId: string) => {
     setCollapsedIds((prev) => {
@@ -227,7 +304,6 @@ export function TaskTree({
 
   const openInlineSubtask = (taskId: string) => {
     setAddingSubtaskForId(taskId);
-    setSubtaskTitle('');
     setRowErrors((prev) => {
       if (!(taskId in prev)) return prev;
       const next = { ...prev };
@@ -236,26 +312,14 @@ export function TaskTree({
     });
   };
 
-  const handleInlineSubtaskSubmit = async (e: FormEvent, task: Task) => {
-    e.preventDefault();
-    const trimmed = subtaskTitle.trim();
-    if (!trimmed || submittingSubtask) return;
-    setSubmittingSubtask(true);
-    try {
-      const ok = await onAddSubtask(task.id, task.projectId, trimmed);
-      if (ok) {
-        setSubtaskTitle('');
-        setAddingSubtaskForId(null);
-        setCollapsedIds((prev) => {
-          if (!prev.has(task.id)) return prev;
-          const next = new Set(prev);
-          next.delete(task.id);
-          return next;
-        });
-      }
-    } finally {
-      setSubmittingSubtask(false);
-    }
+  const handleSubtaskSubmitted = (taskId: string) => {
+    setAddingSubtaskForId(null);
+    setCollapsedIds((prev) => {
+      if (!prev.has(taskId)) return prev;
+      const next = new Set(prev);
+      next.delete(taskId);
+      return next;
+    });
   };
 
   const handleArchiveRow = async (taskId: string) => {
@@ -311,7 +375,10 @@ export function TaskTree({
       rollup.total > 0 ? Math.round((rollup.completed / rollup.total) * 100) : 0;
 
     return (
-      <li key={task.id} className="space-y-2">
+      <li
+        key={task.id}
+        className="space-y-2 [content-visibility:auto] [contain-intrinsic-size:auto_52px]"
+      >
         <div
           data-muted-ancestor={isMutedAncestor ? 'true' : undefined}
           style={{ marginLeft: `${Math.min(depth, MAX_VISUAL_DEPTH) * 1.5}rem` }}
@@ -446,38 +513,13 @@ export function TaskTree({
           </div>
 
           {!isArchived && addingSubtaskForId === task.id && (
-            <form
-              onSubmit={(e) => void handleInlineSubtaskSubmit(e, task)}
-              className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-stone-800 pt-2.5"
-            >
-              <input
-                type="text"
-                required
-                autoFocus
-                value={subtaskTitle}
-                onChange={(e) => setSubtaskTitle(e.target.value)}
-                placeholder={t('taskTree.subtaskPlaceholder')}
-                aria-label={t('taskTree.subtaskInputAria', { title: task.title })}
-                className="min-w-48 flex-1 rounded-lg border border-stone-700 bg-stone-950 px-2.5 py-1 text-xs text-stone-100 placeholder:text-stone-500 focus-visible:outline-2 focus-visible:outline-amber-400"
-              />
-              <button
-                type="submit"
-                disabled={submittingSubtask || !subtaskTitle.trim()}
-                className="rounded-lg bg-amber-600 px-2.5 py-1 text-xs font-semibold text-stone-950 hover:bg-amber-500 disabled:opacity-50"
-              >
-                {t('taskTree.submitSubtask')}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAddingSubtaskForId(null);
-                  setSubtaskTitle('');
-                }}
-                className="rounded-lg border border-stone-700 px-2.5 py-1 text-xs text-stone-300 hover:bg-stone-800"
-              >
-                {t('common.cancel')}
-              </button>
-            </form>
+            <InlineSubtaskForm
+              key={task.id}
+              task={task}
+              onAddSubtask={onAddSubtask}
+              onSubmitted={handleSubtaskSubmitted}
+              onCancel={() => setAddingSubtaskForId(null)}
+            />
           )}
 
           {rowError && (

@@ -76,6 +76,7 @@ export interface ReplayStageSnapshot {
 interface PreparedTimeline {
   eventMs: number[];
   rangeStartMs: number | null;
+  summaryById: Map<string, TaskSummary>;
 }
 
 const preparedCache = new WeakMap<ProjectTimelineResponse, PreparedTimeline>();
@@ -85,7 +86,11 @@ function prepare(timeline: ProjectTimelineResponse): PreparedTimeline {
   if (cached) return cached;
   const eventMs = timeline.events.map((ev) => Date.parse(ev.timestamp));
   const rangeStartMs = timeline.rangeStart ? Date.parse(timeline.rangeStart) : null;
-  const prepared = { eventMs, rangeStartMs };
+  const summaryById = new Map<string, TaskSummary>();
+  for (const t of timeline.tasks) {
+    summaryById.set(t.id, t);
+  }
+  const prepared = { eventMs, rangeStartMs, summaryById };
   preparedCache.set(timeline, prepared);
   return prepared;
 }
@@ -126,7 +131,7 @@ export function reconstructStageAt(
   timeline: ProjectTimelineResponse,
   cursorMs: number,
 ): ReplayStageSnapshot {
-  const { eventMs } = prepare(timeline);
+  const { eventMs, summaryById } = prepare(timeline);
   const activeEventIndex = replayEventIndexAt(timeline, cursorMs);
 
   const taskMap = new Map<string, TaskSummary>();
@@ -157,7 +162,6 @@ export function reconstructStageAt(
       archivedAt: firstEvent.kind === 'unarchived' ? firstEvent.timestamp : null,
     };
   };
-  const summaryById = new Map(timeline.tasks.map((t) => [t.id, t]));
 
   const activeBubbles: Record<string, { text: string; atMs: number }> = {};
   const celebrations: CelebrationRecord[] = [];

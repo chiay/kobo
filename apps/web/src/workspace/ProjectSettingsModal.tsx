@@ -1,7 +1,8 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   createDefaultReviewPolicy,
+  type Project,
   type ProjectReviewPolicy,
   type TaskPriority,
 } from '@kobo/shared';
@@ -22,36 +23,30 @@ function parseTags(value: string): string[] {
   return tags;
 }
 
-function ProjectSettingsForm() {
+function ProjectSettingsForm({ project }: { project: Project }) {
   const { t } = useTranslation();
   const {
-    state: { activeProject },
     actions: { updateProject, closeModal },
   } = useWorkshop();
 
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [policy, setPolicy] = useState<ProjectReviewPolicy>(createDefaultReviewPolicy());
-  const [autoApproveTags, setAutoApproveTags] = useState('');
-  const [requireReviewTags, setRequireReviewTags] = useState('');
+  const [name, setName] = useState(() => project.name);
+  const [description, setDescription] = useState(() => project.description ?? '');
+  const [policy, setPolicy] = useState<ProjectReviewPolicy>(() => ({
+    ...createDefaultReviewPolicy(),
+    ...(project.reviewPolicy ?? {}),
+  }));
+  const [autoApproveTags, setAutoApproveTags] = useState(() =>
+    (project.reviewPolicy?.autoApproveTags ?? createDefaultReviewPolicy().autoApproveTags).join(
+      ', ',
+    ),
+  );
+  const [requireReviewTags, setRequireReviewTags] = useState(() =>
+    (project.reviewPolicy?.requireReviewTags ?? createDefaultReviewPolicy().requireReviewTags).join(
+      ', ',
+    ),
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const projectId = activeProject?.id;
-  useEffect(() => {
-    if (!activeProject) return;
-    const loaded = { ...createDefaultReviewPolicy(), ...(activeProject.reviewPolicy ?? {}) };
-    setName(activeProject.name);
-    setDescription(activeProject.description ?? '');
-    setPolicy(loaded);
-    setAutoApproveTags((loaded.autoApproveTags ?? []).join(', '));
-    setRequireReviewTags((loaded.requireReviewTags ?? []).join(', '));
-    setError(null);
-    // Reload only when switching projects, not on every project object refresh.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId]);
-
-  if (!activeProject) return null;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -59,7 +54,7 @@ function ProjectSettingsForm() {
     setBusy(true);
     setError(null);
     try {
-      await updateProject(activeProject.id, {
+      await updateProject(project.id, {
         name: name.trim(),
         description: description.trim(),
         reviewPolicy: {
@@ -244,24 +239,26 @@ export function ProjectSettingsModal() {
       onClose={closeModal}
     >
       <div className="space-y-4">
-        <ProjectSettingsForm />
         {activeProject ? (
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => openModal('blueprints')}
-              className="rounded-lg border border-amber-700/60 bg-amber-950/40 px-3 py-2 text-sm text-amber-200 hover:bg-amber-900/50"
-            >
-              {t('blueprints.manage')}
-            </button>
-            <button
-              type="button"
-              onClick={() => openModal('schedules')}
-              className="rounded-lg border border-amber-700/60 bg-amber-950/40 px-3 py-2 text-sm text-amber-200 hover:bg-amber-900/50"
-            >
-              {t('schedules.title')}
-            </button>
-          </div>
+          <>
+            <ProjectSettingsForm key={activeProject.id} project={activeProject} />
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => openModal('blueprints')}
+                className="rounded-lg border border-amber-700/60 bg-amber-950/40 px-3 py-2 text-sm text-amber-200 hover:bg-amber-900/50"
+              >
+                {t('blueprints.manage')}
+              </button>
+              <button
+                type="button"
+                onClick={() => openModal('schedules')}
+                className="rounded-lg border border-amber-700/60 bg-amber-950/40 px-3 py-2 text-sm text-amber-200 hover:bg-amber-900/50"
+              >
+                {t('schedules.title')}
+              </button>
+            </div>
+          </>
         ) : null}
         {activeProject ? <PlaybooksManager projectId={activeProject.id} /> : null}
       </div>

@@ -107,8 +107,27 @@ function ActiveTourOverlay({
       margin: VIEWPORT_MARGIN,
     });
 
-    setSpotlightRect(nextSpotlight);
-    setPopoverPosition(nextPosition);
+    setSpotlightRect((prev) => {
+      if (prev === nextSpotlight) return prev;
+      if (
+        prev &&
+        nextSpotlight &&
+        prev.top === nextSpotlight.top &&
+        prev.left === nextSpotlight.left &&
+        prev.width === nextSpotlight.width &&
+        prev.height === nextSpotlight.height
+      ) {
+        return prev;
+      }
+      return nextSpotlight;
+    });
+    setPopoverPosition((prev) =>
+      prev.top === nextPosition.top &&
+      prev.left === nextPosition.left &&
+      prev.centered === nextPosition.centered
+        ? prev
+        : nextPosition,
+    );
   }, [currentRoute, currentStep.anchorId, currentStep.placement, currentStep.route]);
 
   // Measure target geometry, scroll target into view, and track resizes/scrolls.
@@ -158,22 +177,34 @@ function ActiveTourOverlay({
       if (cardRef.current) resizeObserver.observe(cardRef.current);
     }
 
+    let repositionRafId: number | null = null;
     const handleReposition = () => {
-      measureGeometry();
+      if (typeof window.requestAnimationFrame !== 'function') {
+        measureGeometry();
+        return;
+      }
+      if (repositionRafId !== null) return;
+      repositionRafId = window.requestAnimationFrame(() => {
+        repositionRafId = null;
+        measureGeometry();
+      });
     };
-    window.addEventListener('resize', handleReposition);
-    window.addEventListener('scroll', handleReposition, true);
-    window.addEventListener('scrollend', handleReposition, true);
+    window.addEventListener('resize', handleReposition, { passive: true });
+    window.addEventListener('scroll', handleReposition, { capture: true, passive: true });
+    window.addEventListener('scrollend', handleReposition, { capture: true, passive: true });
 
     return () => {
       scrollRequestIdRef.current += 1;
       if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
         window.cancelAnimationFrame(rafId);
       }
+      if (repositionRafId !== null && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(repositionRafId);
+      }
       resizeObserver?.disconnect();
       window.removeEventListener('resize', handleReposition);
-      window.removeEventListener('scroll', handleReposition, true);
-      window.removeEventListener('scrollend', handleReposition, true);
+      window.removeEventListener('scroll', handleReposition, { capture: true });
+      window.removeEventListener('scrollend', handleReposition, { capture: true });
     };
   }, [currentRoute, currentStep.anchorId, currentStep.id, currentStep.route, measureGeometry]);
 

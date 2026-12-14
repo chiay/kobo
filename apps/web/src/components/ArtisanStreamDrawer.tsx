@@ -268,21 +268,40 @@ export function ArtisanStreamDrawer() {
     }
   }, [entries]);
 
+  const activeTasks = useMemo(
+    () =>
+      !handle
+        ? []
+        : (feed?.activeTasks ??
+          state.tasks
+            .filter(
+              (task) =>
+                task.assigneeId === handle &&
+                (task.status === 'in_progress' || task.status === 'awaiting_review'),
+            )
+            .map((task) => ({ id: task.id, title: task.title, status: task.status }))),
+    [feed?.activeTasks, state.tasks, handle],
+  );
+
+  const taskTitleById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const task of state.tasks) map.set(task.id, task.title);
+    for (const task of feed?.activeTasks ?? []) map.set(task.id, task.title);
+    return map;
+  }, [state.tasks, feed?.activeTasks]);
+
+  const timeFormatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(i18n.resolvedLanguage || 'en', {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+    [i18n.resolvedLanguage],
+  );
+
   if (!handle) return null;
-
-  const activeTasks =
-    feed?.activeTasks ??
-    state.tasks
-      .filter(
-        (task) =>
-          task.assigneeId === handle &&
-          (task.status === 'in_progress' || task.status === 'awaiting_review'),
-      )
-      .map((task) => ({ id: task.id, title: task.title, status: task.status }));
-
-  const taskTitleById = new Map<string, string>();
-  for (const task of state.tasks) taskTitleById.set(task.id, task.title);
-  for (const task of feed?.activeTasks ?? []) taskTitleById.set(task.id, task.title);
 
   const handleScroll = () => {
     const list = listRef.current;
@@ -302,13 +321,7 @@ export function ArtisanStreamDrawer() {
     void actions.openTask(taskId);
   };
 
-  const formatTime = (iso: string) =>
-    new Intl.DateTimeFormat(i18n.resolvedLanguage || 'en', {
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date(iso));
+  const formatTime = (iso: string) => timeFormatter.format(new Date(iso));
 
   return (
     <div className="fixed inset-0 z-[60]">
@@ -431,7 +444,10 @@ export function ArtisanStreamDrawer() {
             ) : (
               <ol className="space-y-2">
                 {entries.map((entry) => (
-                  <li key={entry.id}>
+                  <li
+                    key={entry.id}
+                    className="[content-visibility:auto] [contain-intrinsic-size:auto_76px]"
+                  >
                     <button
                       type="button"
                       onClick={() => openTask(entry.taskId)}

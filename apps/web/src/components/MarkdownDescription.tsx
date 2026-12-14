@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { DescriptionRenderMode } from '../workspace/WorkshopContext';
@@ -121,7 +122,13 @@ export interface MarkdownDescriptionProps {
   className?: string;
 }
 
-export function MarkdownDescription({
+const REMARK_PLUGINS = [remarkGfm];
+
+function transformMarkdownUrl(url: string): string {
+  return isSafeMarkdownUrl(url) ?? '';
+}
+
+export const MarkdownDescription = memo(function MarkdownDescription({
   content,
   mode,
   emptyText,
@@ -150,8 +157,8 @@ export function MarkdownDescription({
     <div className={containerClass}>
       <div className="space-y-2.5 leading-relaxed [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:text-stone-200">
         <ReactMarkdown
-          remarkPlugins={[remarkGfm]}
-          urlTransform={(url) => isSafeMarkdownUrl(url) ?? ''}
+          remarkPlugins={REMARK_PLUGINS}
+          urlTransform={transformMarkdownUrl}
           components={MARKDOWN_COMPONENTS}
         >
           {content}
@@ -159,4 +166,4 @@ export function MarkdownDescription({
       </div>
     </div>
   );
-}
+});

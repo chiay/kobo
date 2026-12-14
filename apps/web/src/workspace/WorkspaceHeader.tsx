@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   CalendarClock,
@@ -18,7 +18,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { SUPPORTED_LANGUAGES } from '../i18n';
-import { useTour } from '../tour';
+import { useTour } from '../tour/TourProvider';
 import type { KoboRoute } from './usePathnameRoute';
 import { useWorkshop, type WorkspaceView } from './WorkshopContext';
 
@@ -211,7 +211,9 @@ function WorkspaceHeaderPrimaryActions({ onOpenAtelier }: { onOpenAtelier?: () =
           aria-label={t('header.streamReconnectNow')}
           className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-amber-600/70 bg-amber-950/60 px-2 py-1 text-[11px] font-medium text-amber-300 transition hover:bg-amber-900/70 focus-visible:outline-2 focus-visible:outline-amber-300 sm:px-2.5 sm:text-xs"
         >
-          <Radio className="h-3 w-3 animate-pulse" aria-hidden="true" />
+          <span className="inline-flex animate-pulse">
+            <Radio className="h-3 w-3" aria-hidden="true" />
+          </span>
           <span role="status">{statusText}</span>
         </button>
       )}
@@ -348,21 +350,31 @@ function WorkspaceHeaderModalTriggers() {
     actions: { openModal, openReviewQueue },
     meta: { capabilities },
   } = useWorkshop();
-  const unroutableCount = tasks.filter(
-    (task) => task.status === 'ready' && task.unroutableNotifiedAt,
-  ).length;
-  const overBudgetCount = tasks.filter(
-    (task) =>
-      task.budgetUsd !== null &&
-      task.budgetUsd !== undefined &&
-      (task.usageTotals?.totalCostUsd ?? 0) >= task.budgetUsd,
-  ).length;
-  const totalCost = tasks.reduce((sum, task) => sum + (task.usageTotals?.totalCostUsd ?? 0), 0);
-  const totalTokens = tasks.reduce(
-    (sum, task) =>
-      sum + (task.usageTotals?.totalInputTokens ?? 0) + (task.usageTotals?.totalOutputTokens ?? 0),
-    0,
-  );
+  const { unroutableCount, overBudgetCount, totalCost, totalTokens } = useMemo(() => {
+    let unroutable = 0;
+    let overBudget = 0;
+    let cost = 0;
+    let tokens = 0;
+    for (const task of tasks) {
+      if (task.status === 'ready' && task.unroutableNotifiedAt) unroutable += 1;
+      if (
+        task.budgetUsd !== null &&
+        task.budgetUsd !== undefined &&
+        (task.usageTotals?.totalCostUsd ?? 0) >= task.budgetUsd
+      ) {
+        overBudget += 1;
+      }
+      cost += task.usageTotals?.totalCostUsd ?? 0;
+      tokens +=
+        (task.usageTotals?.totalInputTokens ?? 0) + (task.usageTotals?.totalOutputTokens ?? 0);
+    }
+    return {
+      unroutableCount: unroutable,
+      overBudgetCount: overBudget,
+      totalCost: cost,
+      totalTokens: tokens,
+    };
+  }, [tasks]);
 
   return (
     <>

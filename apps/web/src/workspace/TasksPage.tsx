@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { TASK_ARCHIVE_FILTERS, type TaskArchiveFilter } from '@kobo/shared';
 import { Layers, LayoutGrid, ListTree, Network, Table2, type LucideIcon } from 'lucide-react';
@@ -46,12 +46,22 @@ export function TasksPage({ onNavigate }: TasksPageProps) {
       typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).get('filter') === 'unroutable',
   );
-  const visibleTasks = unroutableOnly
-    ? filteredTasksPageTasks.filter((task) => task.status === 'ready' && task.unroutableNotifiedAt)
-    : filteredTasksPageTasks;
-  const visibleTreeTasks = unroutableOnly
-    ? tasksPageTasks.filter((task) => task.status === 'ready' && task.unroutableNotifiedAt)
-    : tasksPageTasks;
+  const visibleTasks = useMemo(
+    () =>
+      unroutableOnly
+        ? filteredTasksPageTasks.filter(
+            (task) => task.status === 'ready' && task.unroutableNotifiedAt,
+          )
+        : filteredTasksPageTasks,
+    [unroutableOnly, filteredTasksPageTasks],
+  );
+  const visibleTreeTasks = useMemo(
+    () =>
+      unroutableOnly
+        ? tasksPageTasks.filter((task) => task.status === 'ready' && task.unroutableNotifiedAt)
+        : tasksPageTasks,
+    [unroutableOnly, tasksPageTasks],
+  );
 
   const isDag = tasksPageView === 'dag';
   const emptyMessage =

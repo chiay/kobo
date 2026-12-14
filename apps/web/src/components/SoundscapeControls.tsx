@@ -3,6 +3,12 @@ import { useTranslation } from 'react-i18next';
 import { Volume2, VolumeX } from 'lucide-react';
 import { workshopSoundscape } from '../workshop/soundscape';
 
+const subscribeSoundscape = (onChange: () => void) => workshopSoundscape.subscribe(onChange);
+const getSoundscapeEnabled = () => workshopSoundscape.isEnabled();
+const getServerSoundscapeEnabled = () => false;
+const getSoundscapeVolume = () => workshopSoundscape.getVolume();
+const getServerSoundscapeVolume = () => 0.35;
+
 /**
  * Pixel Soundscape HUD controls (ADR 0020): mute toggle + volume slider.
  * Muted by default; enabling is the user gesture that creates the
@@ -12,14 +18,14 @@ import { workshopSoundscape } from '../workshop/soundscape';
 export function SoundscapeControls() {
   const { t } = useTranslation();
   const enabled = useSyncExternalStore(
-    (onChange) => workshopSoundscape.subscribe(onChange),
-    () => workshopSoundscape.isEnabled(),
-    () => false,
+    subscribeSoundscape,
+    getSoundscapeEnabled,
+    getServerSoundscapeEnabled,
   );
   const volume = useSyncExternalStore(
-    (onChange) => workshopSoundscape.subscribe(onChange),
-    () => workshopSoundscape.getVolume(),
-    () => 0.35,
+    subscribeSoundscape,
+    getSoundscapeVolume,
+    getServerSoundscapeVolume,
   );
 
   useEffect(() => {

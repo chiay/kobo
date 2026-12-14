@@ -10,9 +10,13 @@ function derivePendingItems(tasks: Task[]): PendingReviewItem[] {
     .filter((task) => task.status === 'awaiting_review' && !task.archivedAt)
     .map((task) => {
       const rounds = task.reviewRounds ?? [];
-      const latestRound =
-        [...rounds].reverse().find((r) => r.status === 'pending') ??
-        (rounds.length ? rounds[rounds.length - 1] : null);
+      let latestRound = rounds.length ? rounds[rounds.length - 1] : null;
+      for (let i = rounds.length - 1; i >= 0; i--) {
+        if (rounds[i].status === 'pending') {
+          latestRound = rounds[i];
+          break;
+        }
+      }
       return {
         task: {
           id: task.id,
@@ -53,7 +57,13 @@ export function ReviewQueueDrawer() {
   const [items, setItems] = useState<PendingReviewItem[] | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const derived = useMemo(() => derivePendingItems(tasks), [tasks]);
+  const fetchPendingReviewsRef = useRef(fetchPendingReviews);
+  fetchPendingReviewsRef.current = fetchPendingReviews;
+
+  const derived = useMemo(
+    () => (reviewQueueOpen ? derivePendingItems(tasks) : []),
+    [reviewQueueOpen, tasks],
+  );
   const asideRef = useRef<HTMLElement>(null);
   const close = useCallback(() => closeReviewQueue(), [closeReviewQueue]);
   useFocusTrap(asideRef, reviewQueueOpen, close);
@@ -65,7 +75,8 @@ export function ReviewQueueDrawer() {
     if (!reviewQueueOpen) return;
     let cancelled = false;
     setLoading(true);
-    fetchPendingReviews()
+    fetchPendingReviewsRef
+      .current()
       .then((fetched) => {
         if (!cancelled) setItems(fetched);
       })
@@ -79,29 +90,28 @@ export function ReviewQueueDrawer() {
       cancelled = true;
     };
     // Refetch when the queue composition changes while the drawer is open.
-  }, [
-    reviewQueueOpen,
-    activeProjectId,
-    awaitingReviewCount,
-    derivedSignature,
-    fetchPendingReviews,
-  ]);
+  }, [reviewQueueOpen, activeProjectId, awaitingReviewCount, derivedSignature]);
 
   // Keep an open drawer fresh: periodic + on-focus refetch.
   useEffect(() => {
     if (!reviewQueueOpen) return;
+    let cancelled = false;
     const refresh = () => {
-      fetchPendingReviews()
-        .then((fetched) => setItems(fetched))
+      fetchPendingReviewsRef
+        .current()
+        .then((fetched) => {
+          if (!cancelled) setItems(fetched);
+        })
         .catch(() => {});
     };
     const timer = setInterval(refresh, 15_000);
     window.addEventListener('focus', refresh);
     return () => {
+      cancelled = true;
       clearInterval(timer);
       window.removeEventListener('focus', refresh);
     };
-  }, [reviewQueueOpen, fetchPendingReviews]);
+  }, [reviewQueueOpen, activeProjectId]);
 
   if (!reviewQueueOpen) return null;
 

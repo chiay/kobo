@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { RESERVED_SLUGS, type PlaybookVariable, type ProjectPlaybook } from '@kobo/shared';
 import { BookOpen, Pencil, Plus, Trash2 } from 'lucide-react';
@@ -55,16 +55,24 @@ export function PlaybooksManager({ projectId }: { projectId: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const fetchPlaybooksRef = useRef(fetchPlaybooks);
+  fetchPlaybooksRef.current = fetchPlaybooks;
+  const tRef = useRef(t);
+  tRef.current = t;
+  const loadSeqRef = useRef(0);
 
   const reload = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     try {
-      const loaded = await fetchPlaybooks(projectId);
+      const loaded = await fetchPlaybooksRef.current(projectId);
+      if (loadSeqRef.current !== seq) return;
       setPlaybooks(loaded ?? []);
     } catch (err) {
+      if (loadSeqRef.current !== seq) return;
       setPlaybooks([]);
-      setError(getWorkshopErrorMessage(err, t('playbooks.loadError')));
+      setError(getWorkshopErrorMessage(err, tRef.current('playbooks.loadError')));
     }
-  }, [fetchPlaybooks, projectId, t]);
+  }, [projectId]);
 
   useEffect(() => {
     setDraft(null);
@@ -155,29 +163,58 @@ export function PlaybooksManager({ projectId }: { projectId: string }) {
     });
   }, [draft, sampleValues]);
 
+  const templateVars = useMemo(
+    () => (draft ? templateVariableNames(draft.template) : []),
+    [draft?.template],
+  );
+
   const previewVariableNames = useMemo(() => {
     if (!draft) return [];
-    const names = draft.variables.map((variable) => variable.name.trim()).filter(Boolean);
-    for (const name of templateVariableNames(draft.template)) {
-      if (!names.includes(name)) names.push(name);
+    const seen = new Set<string>();
+    const names: string[] = [];
+    for (const variable of draft.variables) {
+      const name = variable.name.trim();
+      if (name && !seen.has(name)) {
+        seen.add(name);
+        names.push(name);
+      }
+    }
+    for (const name of templateVars) {
+      if (!seen.has(name)) {
+        seen.add(name);
+        names.push(name);
+      }
     }
     return names;
-  }, [draft]);
+  }, [draft?.variables, templateVars]);
 
-  const undeclared = draft
-    ? templateVariableNames(draft.template).filter(
-        (name) => !draft.variables.some((variable) => variable.name.trim() === name),
-      )
-    : [];
-  const duplicateVariables = draft
-    ? [
-        ...new Set(
-          draft.variables
-            .map((variable) => variable.name.trim())
-            .filter((name, index, names) => name && names.indexOf(name) !== index),
-        ),
-      ]
-    : [];
+  const undeclared = useMemo(() => {
+    if (!draft) return [];
+    const declared = new Set(draft.variables.map((v) => v.name.trim()).filter(Boolean));
+    return templateVars.filter((name) => !declared.has(name));
+  }, [draft?.variables, templateVars]);
+
+  const duplicateVariables = useMemo(() => {
+    if (!draft) return [];
+    const seen = new Set<string>();
+    const dupes = new Set<string>();
+    for (const variable of draft.variables) {
+      const name = variable.name.trim();
+      if (!name) continue;
+      if (seen.has(name)) dupes.add(name);
+      else seen.add(name);
+    }
+    return [...dupes];
+  }, [draft?.variables]);
+
+  const projectPlaybookSlugs = useMemo(() => {
+    const slugs = new Set<string>();
+    for (const playbook of playbooks ?? []) {
+      if (playbook.projectId !== null) slugs.add(playbook.slug);
+    }
+    return slugs;
+  }, [playbooks]);
+
   const slugReserved = draft
     ? (RESERVED_SLUGS as readonly string[]).includes(draft.slug.trim().toLowerCase())
     : false;
@@ -261,10 +298,7 @@ export function PlaybooksManager({ projectId }: { projectId: string }) {
                       ? t('playbooks.global')
                       : t('playbooks.projectScope')}
                   </span>
-                  {playbook.projectId === null &&
-                  (playbooks ?? []).some(
-                    (other) => other.projectId !== null && other.slug === playbook.slug,
-                  ) ? (
+                  {playbook.projectId === null && projectPlaybookSlugs.has(playbook.slug) ? (
                     <span
                       title={t('playbooks.shadowWarning')}
                       className="rounded-full border border-amber-700/70 px-1.5 py-0.5 text-[10px] text-amber-300"

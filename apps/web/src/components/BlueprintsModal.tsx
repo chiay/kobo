@@ -28,19 +28,29 @@ export function interpolateTemplate(
 /** Dependency-first node order (Kahn, stable); cycles keep stored order. */
 export function topoSortNodes(nodes: BlueprintTaskNode[]): BlueprintTaskNode[] {
   const byKey = new Map(nodes.map((node) => [node.key, node]));
-  const indegree = new Map(nodes.map((node) => [node.key, 0]));
+  const indegree = new Map<string, number>();
+  const dependents = new Map<string, BlueprintTaskNode[]>();
+  for (const node of nodes) {
+    indegree.set(node.key, 0);
+  }
   for (const node of nodes) {
     for (const dep of node.dependsOnKeys) {
-      if (byKey.has(dep)) indegree.set(node.key, (indegree.get(node.key) ?? 0) + 1);
+      if (!byKey.has(dep)) continue;
+      indegree.set(node.key, (indegree.get(node.key) ?? 0) + 1);
+      const list = dependents.get(dep);
+      if (list) list.push(node);
+      else dependents.set(dep, [node]);
     }
   }
   const queue = nodes.filter((node) => indegree.get(node.key) === 0);
   const sorted: BlueprintTaskNode[] = [];
-  while (queue.length > 0) {
-    const node = queue.shift() as BlueprintTaskNode;
+  let head = 0;
+  while (head < queue.length) {
+    const node = queue[head++];
     sorted.push(node);
-    for (const candidate of nodes) {
-      if (!candidate.dependsOnKeys.includes(node.key)) continue;
+    const children = dependents.get(node.key);
+    if (!children) continue;
+    for (const candidate of children) {
       const next = (indegree.get(candidate.key) ?? 0) - 1;
       indegree.set(candidate.key, next);
       if (next === 0) queue.push(candidate);
@@ -207,6 +217,8 @@ export function BlueprintsModal() {
   // target the current Project); a language switch changes nothing.
   const wasOpenRef = useRef(false);
   const prevProjectIdRef = useRef(projectId);
+  const hasDraftOrSelectionRef = useRef(false);
+  hasDraftOrSelectionRef.current = Boolean(draft || selectedId);
   useEffect(() => {
     const wasOpen = wasOpenRef.current;
     const prevProjectId = prevProjectIdRef.current;
@@ -225,14 +237,30 @@ export function BlueprintsModal() {
       setBlueprints(null);
       void reload();
     } else if (prevProjectId !== projectId) {
-      if (draft || selectedId) setProjectSwitchNotice(true);
+      if (hasDraftOrSelectionRef.current) setProjectSwitchNotice(true);
       void reload();
     }
-  }, [open, projectId, reload, draft, selectedId]);
+  }, [open, projectId, reload]);
 
   const selected = useMemo(
     () => (blueprints ?? []).find((bp) => bp.id === selectedId) ?? null,
     [blueprints, selectedId],
+  );
+  const blueprintChainById = useMemo(
+    () =>
+      new Map(
+        (blueprints ?? []).map((bp) => [
+          bp.id,
+          topoSortNodes(bp.nodes)
+            .map((node) => node.key)
+            .join(' → '),
+        ]),
+      ),
+    [blueprints],
+  );
+  const selectedSortedNodes = useMemo(
+    () => (selected ? topoSortNodes(selected.nodes) : []),
+    [selected],
   );
 
   const selectBlueprint = (blueprint: TaskBlueprint) => {
@@ -298,6 +326,8 @@ export function BlueprintsModal() {
     });
   };
 
+  const draftNodesJson = draft?.nodesJson ?? null;
+  const draftVariables = draft?.variables ?? null;
   const draftNodes = useMemo((): {
     nodes: BlueprintTaskNode[] | null;
     /** i18n key suffix under `blueprints.` for local validation, or a
@@ -305,10 +335,10 @@ export function BlueprintsModal() {
     problem: string | null;
     problemIsKey?: boolean;
   } => {
-    if (!draft) return { nodes: null, problem: null };
+    if (draftNodesJson === null || draftVariables === null) return { nodes: null, problem: null };
     let parsed: unknown;
     try {
-      parsed = JSON.parse(draft.nodesJson);
+      parsed = JSON.parse(draftNodesJson);
     } catch (err) {
       return { nodes: null, problem: err instanceof Error ? err.message : String(err) };
     }
@@ -331,10 +361,15 @@ export function BlueprintsModal() {
     }));
     const problem = validateBlueprintDefinition(
       normalized,
-      draft.variables.filter((v) => v.name.trim()),
+      draftVariables.filter((v) => v.name.trim()),
     );
     return { nodes: normalized, problem };
-  }, [draft]);
+  }, [draftNodesJson, draftVariables]);
+
+  const draftSortedNodes = useMemo(
+    () => (draftNodes.nodes && !draftNodes.problem ? topoSortNodes(draftNodes.nodes) : []),
+    [draftNodes],
+  );
 
   const slugReserved = draft
     ? (RESERVED_SLUGS as readonly string[]).includes(draft.slug.trim().toLowerCase())
@@ -495,9 +530,7 @@ export function BlueprintsModal() {
                     <span className="mt-1 block text-stone-400">{blueprint.description}</span>
                   ) : null}
                   <span className="mt-1 block font-mono text-[11px] text-stone-500">
-                    {topoSortNodes(blueprint.nodes)
-                      .map((node) => node.key)
-                      .join(' → ')}
+                    {blueprintChainById.get(blueprint.id) ?? ''}
                   </span>
                 </button>
                 {!readOnly ? (
@@ -579,7 +612,7 @@ export function BlueprintsModal() {
                 {t('blueprints.chainPreview')}
               </h4>
               <ol className="space-y-1">
-                {topoSortNodes(selected.nodes).map((node, index) => (
+                {selectedSortedNodes.map((node, index) => (
                   <li key={node.key} className="flex flex-wrap items-baseline gap-2 text-xs">
                     <span className="font-mono text-stone-500">{index + 1}.</span>
                     <code className="font-mono text-amber-300">{node.key}</code>
@@ -844,7 +877,7 @@ export function BlueprintsModal() {
                   {t('blueprints.preview')}
                 </h4>
                 <ol className="space-y-1">
-                  {topoSortNodes(draftNodes.nodes).map((node, index) => (
+                  {draftSortedNodes.map((node, index) => (
                     <li key={node.key} className="flex flex-wrap items-baseline gap-2 text-xs">
                       <span className="font-mono text-stone-500">{index + 1}.</span>
                       <code className="font-mono text-amber-300">{node.key}</code>

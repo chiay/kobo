@@ -39,29 +39,38 @@ export function ReplayTransportBar() {
     });
   }, [timeline, startMs, endMs]);
 
+  const locale = i18n.resolvedLanguage || 'en';
+  const cursorFormatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(locale, {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }),
+    [locale],
+  );
+  const rangeDateFormatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(locale, {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+    [locale],
+  );
+
   if (!replay.active) return null;
 
   const hasEvents = Boolean(timeline && timeline.events.length > 0);
   const activeIndex = snapshot?.activeEventIndex ?? -1;
   const activeEvent = timeline && activeIndex >= 0 ? timeline.events[activeIndex] : null;
-  const formatCursor = (ms: number) =>
-    new Intl.DateTimeFormat(i18n.resolvedLanguage || 'en', {
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    }).format(new Date(ms));
+  const formattedCursor = hasEvents ? cursorFormatter.format(new Date(cursorMs)) : '';
   const formatRangeDate = (iso: string | null) =>
-    iso
-      ? new Intl.DateTimeFormat(i18n.resolvedLanguage || 'en', {
-          year: 'numeric',
-          month: 'short',
-          day: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit',
-        }).format(new Date(iso))
-      : '—';
+    iso ? rangeDateFormatter.format(new Date(iso)) : '—';
 
   return (
     <div
@@ -133,7 +142,7 @@ export function ReplayTransportBar() {
         </span>
         {hasEvents && (
           <time dateTime={new Date(cursorMs).toISOString()} className="text-[11px] text-stone-400">
-            {formatCursor(cursorMs)}
+            {formattedCursor}
           </time>
         )}
         {replay.bufferedLiveCount > 0 && (
@@ -172,7 +181,7 @@ export function ReplayTransportBar() {
             value={Math.min(Math.max(cursorMs, startMs), endMs)}
             onChange={(e) => replay.seek(Number(e.target.value))}
             aria-label={t('workshop.replay.scrubberAria')}
-            aria-valuetext={formatCursor(cursorMs)}
+            aria-valuetext={formattedCursor}
             className="w-full accent-amber-400"
           />
           <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-1/2 h-0">

@@ -33,15 +33,30 @@ export function TaskTable({ tasks, onSelectTask }: TaskTableProps) {
 
   const sortedTasks = useMemo(() => {
     const factor = sortDir === 'ascending' ? 1 : -1;
+    if (sortCol === 'updatedAt') {
+      const parsedTime = new Map<string, number>();
+      for (const task of tasks) {
+        parsedTime.set(task.id, Date.parse(task.updatedAt));
+      }
+      return [...tasks].sort(
+        (a, b) => factor * ((parsedTime.get(a.id) ?? 0) - (parsedTime.get(b.id) ?? 0)),
+      );
+    }
     return [...tasks].sort((a, b) => {
       if (sortCol === 'priority') return factor * (a.priority - b.priority);
-      if (sortCol === 'updatedAt') {
-        return factor * (Date.parse(a.updatedAt) - Date.parse(b.updatedAt));
-      }
       if (sortCol === 'status') return factor * collator.compare(a.status, b.status);
       return factor * collator.compare(a.title, b.title);
     });
   }, [tasks, sortCol, sortDir]);
+
+  const dateFormatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(locale, {
+        dateStyle: 'short',
+        timeStyle: 'medium',
+      }),
+    [locale],
+  );
 
   const handleSort = (col: SortColumn, label: string) => {
     const nextDir: SortDirection =
@@ -192,7 +207,7 @@ export function TaskTable({ tasks, onSelectTask }: TaskTableProps) {
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 align-middle text-left text-xs text-stone-400">
                       <time dateTime={task.updatedAt}>
-                        {new Date(task.updatedAt).toLocaleString(locale)}
+                        {dateFormatter.format(new Date(task.updatedAt))}
                       </time>
                     </td>
                   </tr>
