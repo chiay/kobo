@@ -18,6 +18,7 @@ import {
   createKoboMcpFetchHandler,
   createKoboMcpHttpApp,
   isAllowedMcpOrigin,
+  KOBO_MCP_MAX_SUBSCRIPTIONS,
   KoboApiClient,
   resolveMcpHttpBindHost,
   selectPlaybooksForTask,
@@ -7478,6 +7479,18 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
   describe('MCP v2 dual-era serving (ADR 0023)', () => {
     type EraMode = 'legacy' | 'auto' | { pin: '2026-07-28' };
 
+    async function assertMalformedJsonRpcResponse(
+      res: globalThis.Response,
+      secret: string,
+    ): Promise<void> {
+      expect(res.status).toBe(400);
+      expect(res.headers.get('content-type')).toContain('application/json');
+      const text = await res.text();
+      expect(text).not.toContain(secret);
+      expect(text).not.toContain('<html');
+      expect((JSON.parse(text) as { error: { code: number } }).error.code).toBe(-32700);
+    }
+
     async function connectEra(
       mode: EraMode,
       handler: ReturnType<typeof createKoboMcpFetchHandler>,
@@ -7545,6 +7558,13 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
             expect(got.id).toBe(task.id);
             const meta = await client.readResource({ uri: 'kobo://meta' });
             expect(meta.contents[0]?.text).toContain(KOBO_SCHEMA_VERSION);
+            if (era === 'modern') {
+              expect(meta.ttlMs).toBe(0);
+              expect(meta.cacheScope).toBe('private');
+            } else {
+              expect(meta.ttlMs).toBeUndefined();
+              expect(meta.cacheScope).toBeUndefined();
+            }
             const prompt = await client.getPrompt({
               name: 'kobo_execute_task',
               arguments: { taskId: task.id },
@@ -7709,15 +7729,159 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
           headers: { 'content-type': 'application/json' },
           body: '{"jsonrpc":"2.0","secret":"kobo_do_not_log_me",',
         });
-        expect(res.status).toBe(400);
-        expect(res.headers.get('content-type')).toContain('application/json');
-        const text = await res.text();
-        expect(text).not.toContain('kobo_do_not_log_me');
-        expect(text).not.toContain('<html');
-        expect((JSON.parse(text) as { error: { code: number } }).error.code).toBe(-32700);
+        await assertMalformedJsonRpcResponse(res, 'kobo_do_not_log_me');
+
+        // Non-JSON Content-Type reaches the handler unparsed -> modern 415 validation.
+        const nonJsonRes = await fetch(`http://127.0.0.1:${addr.port}/mcp`, {
+          method: 'POST',
+          headers: { 'content-type': 'text/plain' },
+          body: 'not json',
+        });
+        expect(nonJsonRes.status).toBe(415);
       } finally {
         await (app2.locals.closeMcpHandler as () => Promise<void>)().catch(() => {});
         await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
+    it('get_task forwards activityLimit & subtaskLimit, enforces 415/-32020 and maxSubscriptions cap', async () => {
+      const parent = (await axios.post(`${apiUrl}/tasks`, { title: 'Limit query parent' }))
+        .data as {
+        id: string;
+      };
+      await axios.post(`${apiUrl}/tasks`, { title: 'Limit child 1', parentTaskId: parent.id });
+      await axios.post(`${apiUrl}/tasks`, { title: 'Limit child 2', parentTaskId: parent.id });
+      await axios.post(`${apiUrl}/tasks/${parent.id}/claim`, { artisanId: 'artisan-be' });
+      await axios.post(`${apiUrl}/tasks/${parent.id}/status`, { message: 'Step 1' });
+      await axios.post(`${apiUrl}/tasks/${parent.id}/status`, { message: 'Step 2' });
+
+      const handler = createKoboMcpFetchHandler({ apiUrl });
+      try {
+        const client = await connectEra({ pin: '2026-07-28' }, handler);
+        try {
+          const limited = parseToolJson<{
+            subtasks: Array<{ id: string }>;
+            activities: Array<{ id: string }>;
+            subtasksTotal: number;
+            activitiesTotal: number;
+          }>(
+            (await client.callTool({
+              name: 'get_task',
+              arguments: { taskId: parent.id, activityLimit: 1, subtaskLimit: 1 },
+            })) as never,
+          );
+          expect(limited.subtasks).toHaveLength(1);
+          expect(limited.activities).toHaveLength(1);
+          expect(limited.subtasksTotal).toBe(2);
+          expect(limited.activitiesTotal).toBeGreaterThanOrEqual(4);
+        } finally {
+          await client.close().catch(() => {});
+        }
+
+        // Mismatched Mcp-Method header rejects with -32020 in modern era.
+        const mismatchRes = await handler.fetch(
+          new Request('http://test.local/mcp', {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              accept: 'application/json, text/event-stream',
+              'mcp-protocol-version': '2026-07-28',
+              'mcp-method': 'tools/list',
+            },
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: 9,
+              method: 'prompts/list',
+              params: {
+                _meta: {
+                  'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+                  'io.modelcontextprotocol/clientInfo': { name: 'mismatch-test', version: '1.0.0' },
+                  'io.modelcontextprotocol/clientCapabilities': {},
+                },
+              },
+            }),
+          }),
+        );
+        expect(mismatchRes.status).toBe(400);
+        const mismatchBody = (await mismatchRes.json()) as { error: { code: number } };
+        expect(mismatchBody.error.code).toBe(-32020);
+
+        // Enforce KOBO_MCP_MAX_SUBSCRIPTIONS (16): 17th concurrent listen stream is rejected.
+        const openStreams: Array<{ controller: AbortController; response: globalThis.Response }> =
+          [];
+        try {
+          for (let i = 0; i < KOBO_MCP_MAX_SUBSCRIPTIONS; i++) {
+            const controller = new AbortController();
+            const response = await handler.fetch(
+              new Request('http://test.local/mcp', {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  accept: 'application/json, text/event-stream',
+                  'mcp-protocol-version': '2026-07-28',
+                  'mcp-method': 'subscriptions/listen',
+                  Authorization: 'Bearer kobo_test_key',
+                },
+                body: JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: 100 + i,
+                  method: 'subscriptions/listen',
+                  params: {
+                    _meta: {
+                      'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+                      'io.modelcontextprotocol/clientInfo': { name: 'cap-test', version: '1.0.0' },
+                      'io.modelcontextprotocol/clientCapabilities': {},
+                    },
+                    notifications: { toolsListChanged: true },
+                  },
+                }),
+                signal: controller.signal,
+              }),
+            );
+            expect(response.status).toBe(200);
+            expect(response.headers.get('content-type')).toContain('text/event-stream');
+            openStreams.push({ controller, response });
+          }
+
+          const overCap = await handler.fetch(
+            new Request('http://test.local/mcp', {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                accept: 'application/json, text/event-stream',
+                'mcp-protocol-version': '2026-07-28',
+                'mcp-method': 'subscriptions/listen',
+                Authorization: 'Bearer kobo_test_key',
+              },
+              body: JSON.stringify({
+                jsonrpc: '2.0',
+                id: 999,
+                method: 'subscriptions/listen',
+                params: {
+                  _meta: {
+                    'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+                    'io.modelcontextprotocol/clientInfo': { name: 'cap-test', version: '1.0.0' },
+                    'io.modelcontextprotocol/clientCapabilities': {},
+                  },
+                  notifications: { toolsListChanged: true },
+                },
+              }),
+            }),
+          );
+          expect(overCap.headers.get('content-type')).toContain('application/json');
+          const overCapBody = (await overCap.json()) as {
+            error: { code: number; message: string };
+          };
+          expect(overCapBody.error.code).toBe(-32603);
+          expect(overCapBody.error.message).toContain('Subscription limit reached');
+        } finally {
+          for (const { controller, response } of openStreams) {
+            controller.abort();
+            await response.body?.cancel().catch(() => {});
+          }
+        }
+      } finally {
+        await handler.close();
       }
     });
 
@@ -7762,12 +7926,7 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
           headers: { 'content-type': 'application/json' },
           body: '{"jsonrpc":"2.0","secret":"kobo_unified_secret",',
         });
-        expect(malformedRes.status).toBe(400);
-        expect(malformedRes.headers.get('content-type')).toContain('application/json');
-        const malformedText = await malformedRes.text();
-        expect(malformedText).not.toContain('kobo_unified_secret');
-        expect(malformedText).not.toContain('<html');
-        expect((JSON.parse(malformedText) as { error: { code: number } }).error.code).toBe(-32700);
+        await assertMalformedJsonRpcResponse(malformedRes, 'kobo_unified_secret');
 
         // 2. Oversized (>4 MB) JSON -> 413 application/json JSON-RPC -32600.
         const oversizedBody = JSON.stringify({

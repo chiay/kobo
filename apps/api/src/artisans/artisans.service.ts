@@ -266,7 +266,7 @@ export class ArtisansService implements OnModuleInit {
           },
         },
       ],
-      { returnDocument: 'after' },
+      { returnDocument: 'after', updatePipeline: true },
     );
     return updated ?? doc;
   }
@@ -633,7 +633,7 @@ export class ArtisansService implements OnModuleInit {
           },
         },
       ],
-      { returnDocument: 'after' },
+      { returnDocument: 'after', updatePipeline: true },
     );
     if (!updated) {
       const fresh = await this.findByIdOrHandle(idOrHandle);
@@ -703,7 +703,7 @@ export class ArtisansService implements OnModuleInit {
           },
         },
       ],
-      { returnDocument: 'after' },
+      { returnDocument: 'after', updatePipeline: true },
     );
     if (!updated) return;
     this.eventEmitter.emit('workshop.event', {

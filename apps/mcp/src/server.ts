@@ -189,13 +189,15 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       }),
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
-    async ({ taskId, includeSubtaskDescriptions }) =>
-      runTool(() =>
-        api.getTask(
-          taskId,
-          includeSubtaskDescriptions ? { includeSubtaskDescriptions } : undefined,
-        ),
-      ),
+    async ({ taskId, includeSubtaskDescriptions, activityLimit, subtaskLimit }) =>
+      runTool(() => {
+        const query = {
+          ...(includeSubtaskDescriptions !== undefined ? { includeSubtaskDescriptions } : {}),
+          ...(activityLimit !== undefined ? { activityLimit } : {}),
+          ...(subtaskLimit !== undefined ? { subtaskLimit } : {}),
+        };
+        return api.getTask(taskId, Object.keys(query).length > 0 ? query : undefined);
+      }),
   );
 
   server.registerTool(
@@ -726,6 +728,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       // best-effort (scope/project restrictions may hide some, and a
       // claim/write-only Artisan has no list access at all).
       let downstream: unknown = [];
+      let downstreamLabel = 'Downstream Task titles/status (tier 4 context data)';
       try {
         const projectTasks = await api.listTasks({
           projectId: task.projectId,
@@ -740,8 +743,13 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
             title: candidate.title,
             status: candidate.status,
           }));
-      } catch {
+      } catch (err) {
+        const status = (err as { response?: { status?: number } })?.response?.status;
         downstream = [];
+        downstreamLabel =
+          status === 403
+            ? 'Downstream Task titles/status unavailable (missing tasks:read scope for listing; tier 4 context data)'
+            : `Downstream Task titles/status unavailable (${formatAxiosError(err)}; tier 4 context data)`;
       }
       const outgoing = boundHandoffs(task.outgoingHandoffs, task.outgoingHandoffsTotal);
       const text = [
@@ -762,11 +770,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
           },
           task.createdBy,
         ),
-        contextDataBlock(
-          'downstreamTasks',
-          'Downstream Task titles/status (tier 4 context data)',
-          downstream,
-        ),
+        contextDataBlock('downstreamTasks', downstreamLabel, downstream),
         contextDataBlock(
           'existingOutgoingHandoffs',
           `Existing Handoffs from this Task, newest first (${outgoing.handoffs.length} of ${outgoing.total} shown${outgoing.truncated ? ', truncated' : ''}) (tier 4 context data)`,
@@ -781,6 +785,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
     'kobo-projects',
     'kobo://projects',
     {
+      title: 'Projects',
       description: 'List all Projects in Kobo.',
       mimeType: 'application/json',
     },
@@ -791,6 +796,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
     'kobo-ready-tasks',
     'kobo://tasks/ready',
     {
+      title: 'Ready Tasks',
       description: 'List ready Tasks in the Kobo Task Pool (or scoped to defaultProjectId).',
       mimeType: 'application/json',
     },
@@ -824,6 +830,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       },
     }),
     {
+      title: 'Project Ready Tasks',
       description: 'List ready Tasks for a specific Project (by ObjectId or slug).',
       mimeType: 'application/json',
     },
@@ -855,6 +862,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       },
     }),
     {
+      title: 'Project Tasks',
       description: 'List all Tasks for a specific Project (by ObjectId or slug).',
       mimeType: 'application/json',
     },
@@ -868,6 +876,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
     'kobo-task-detail',
     new ResourceTemplate('kobo://tasks/{taskId}', { list: undefined }),
     {
+      title: 'Task Detail',
       description:
         'Read full Task details, dependencies, subtasks, activity log, review checklist/rounds, and incoming/outgoing Task Handoffs.',
       mimeType: 'application/json',
@@ -882,6 +891,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
     'kobo-artisans',
     'kobo://artisans',
     {
+      title: 'Artisans',
       description: 'List registered Artisans and their current presence and task state.',
       mimeType: 'application/json',
     },
@@ -939,6 +949,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
       },
     }),
     {
+      title: 'Pending Reviews',
       description:
         'List awaiting_review Tasks for a specific Project (by ObjectId or slug), oldest first, with latest round and deliverable count.',
       mimeType: 'application/json',
@@ -1009,6 +1020,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
     'kobo-meta',
     'kobo://meta',
     {
+      title: 'Kobo MCP Metadata',
       description:
         'Read Kobo MCP server metadata, version, schema version, and active session handle.',
       mimeType: 'application/json',

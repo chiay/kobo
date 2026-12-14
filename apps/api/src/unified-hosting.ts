@@ -1,12 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import express, {
-  type ErrorRequestHandler,
-  type Express,
-  type NextFunction,
-  type Request,
-  type Response,
-} from 'express';
+import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import type { INestApplication } from '@nestjs/common';
 import { createKoboMcpHttpHandler, koboMcpJsonBodyParser } from '@kobo/mcp';
 
@@ -36,7 +30,6 @@ export function configureUnifiedHosting(
         await current.handler.close().catch(() => {});
       }
     };
-    expressApp.locals.closeMcpHandler = closeCachedHandler;
     const origClose = app.close.bind(app);
     app.close = async () => {
       await closeCachedHandler();
@@ -78,7 +71,7 @@ export function configureUnifiedHosting(
     mcpRouter.get('/', mcpRoute);
     mcpRouter.delete('/', mcpRoute);
     expressApp.use('/mcp', mcpRouter);
-    expressApp.use('/mcp', mcpJsonError as unknown as ErrorRequestHandler);
+    expressApp.use('/mcp', mcpJsonError);
   }
 
   if (options.serveStaticDir && fs.existsSync(options.serveStaticDir)) {

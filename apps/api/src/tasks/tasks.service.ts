@@ -10,7 +10,7 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { Types, type FilterQuery, type Model, type PipelineStage } from 'mongoose';
+import { Types, type Model, type PipelineStage, type QueryFilter } from 'mongoose';
 import { z } from 'zod';
 import {
   ARCHIVABLE_TASK_STATUSES,
@@ -198,9 +198,11 @@ function fieldValuesEqual(a: unknown, b: unknown): boolean {
 }
 
 /** stateVersion condition tolerating legacy docs with 0/null version. */
-function stateVersionCondition(version: number | null | undefined): unknown {
+function stateVersionCondition(
+  version: number | null | undefined,
+): QueryFilter<TaskDocument>['stateVersion'] {
   const value = version ?? 0;
-  return value === 0 ? { $in: [0, null] } : value;
+  return (value === 0 ? { $in: [0, null] } : value) as QueryFilter<TaskDocument>['stateVersion'];
 }
 
 /** Default page for listTasks; total/hasMore ride response headers (M7). */
@@ -1215,7 +1217,7 @@ export class TasksService {
       throw new BadRequestException(z.flattenError(parsed.error));
     }
     const q = parsed.data;
-    const filter: FilterQuery<TaskDocument> = {};
+    const filter: QueryFilter<TaskDocument> = {};
     if (q.projectId) {
       const resolvedProjectId = await this.projectsService.resolveProjectId(q.projectId);
       assertProjectAccess(actor, resolvedProjectId);
@@ -2209,7 +2211,7 @@ export class TasksService {
       };
     }
 
-    const filter: FilterQuery<TaskDocument> = {
+    const filter: QueryFilter<TaskDocument> = {
       status: { $eq: 'ready' },
       archivedAt: { $eq: null },
     };
@@ -2694,7 +2696,7 @@ export class TasksService {
     const pageOffset = Math.min(Math.max(Math.trunc(offset) || 0, 0), 10000);
     const match = {
       projectId: String(projectId),
-      status: 'awaiting_review',
+      status: 'awaiting_review' as const,
       archivedAt: null,
     };
     const [rows, total] = await Promise.all([

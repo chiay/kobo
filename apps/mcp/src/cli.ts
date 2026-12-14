@@ -149,7 +149,12 @@ async function main() {
       void tryRegisterArtisan();
       return;
     }
-    void apiClient.heartbeatArtisan(activeArtisanId).catch(() => {});
+    void apiClient.heartbeatArtisan(activeArtisanId).catch((err) => {
+      const status = (err as { response?: { status?: number } })?.response?.status;
+      if (status === 404) {
+        activeArtisanId = null;
+      }
+    });
   }, 25_000);
   timer.unref();
 
