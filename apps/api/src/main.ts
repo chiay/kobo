@@ -73,6 +73,7 @@ async function bootstrap() {
   for (const warning of authBootWarnings(resolveAuthConfig(), bindHost)) {
     console.warn(warning);
   }
+  app.enableShutdownHooks();
   await app.listen(port, bindHost);
   console.log(
     `Connected to MongoDB (${sanitizeMongoTarget()}) — Kobo API listening on http://${bindHost}:${port}/api`,

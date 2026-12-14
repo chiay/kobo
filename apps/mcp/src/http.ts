@@ -155,12 +155,12 @@ export function createKoboMcpFetchHandler(
   const innerFetch = handler.fetch;
   handler.fetch = async (request, options) => {
     if (!inherit && request.method === 'POST' && !hasCredentialHeader(request.headers)) {
-      let method = request.headers.get('mcp-method')?.trim();
+      let method = request.headers.get('mcp-method')?.trim() || undefined;
       let id: unknown = null;
       if (!method || method === 'subscriptions/listen') {
         try {
           const body = (await request.clone().json()) as { method?: unknown; id?: unknown };
-          method = method ?? (typeof body?.method === 'string' ? body.method : undefined);
+          method = method || (typeof body?.method === 'string' ? body.method : undefined);
           id = body?.id ?? null;
         } catch {
           // Unparseable body: the handler/parser owns that error.

@@ -7673,6 +7673,14 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
         const anonBody = (await anon.json()) as { error: { code: number }; id: number };
         expect(anonBody.error.code).toBe(-32001);
         expect(anonBody.id).toBe(7);
+        // Empty/whitespace Mcp-Method header falls back to body method (401 -32001, not -32020).
+        const blankMethod = await handler.fetch(
+          new Request('http://test.local/mcp', listenInit({ 'mcp-method': '   ' })),
+        );
+        expect(blankMethod.status).toBe(401);
+        const blankBody = (await blankMethod.json()) as { error: { code: number }; id: number };
+        expect(blankBody.error.code).toBe(-32001);
+        expect(blankBody.id).toBe(7);
         // Credentialed: stream opens (then abort it).
         const controller = new AbortController();
         const authed = await handler.fetch(
@@ -7710,6 +7718,118 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       } finally {
         await (app2.locals.closeMcpHandler as () => Promise<void>)().catch(() => {});
         await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
+    it('unified hosting /mcp handles malformed & oversized JSON as JSON-RPC and closes held listen streams (M1/M2)', async () => {
+      let unifiedPort = 0;
+      const unifiedMod = await Test.createTestingModule({
+        imports: [AppModule],
+      })
+        .overrideProvider(CLOCK_TOKEN)
+        .useValue(clock)
+        .compile();
+
+      const unifiedApp = unifiedMod.createNestApplication();
+      (
+        unifiedApp as unknown as {
+          useBodyParser: (type: 'json', options: { limit: string }) => void;
+        }
+      ).useBodyParser('json', { limit: '4mb' });
+      unifiedApp.setGlobalPrefix('api');
+      configureUnifiedHosting(unifiedApp, {
+        getPort: () => unifiedPort,
+        enableUnifiedMcp: true,
+      });
+      unifiedApp.enableShutdownHooks();
+      await unifiedApp.init();
+      await unifiedApp.listen(0, '127.0.0.1');
+      unifiedPort = (unifiedApp.getHttpServer().address() as AddressInfo).port;
+      const mcpUrl = `http://127.0.0.1:${unifiedPort}/mcp`;
+
+      let closed = false;
+      const closeUnifiedApp = async () => {
+        if (!closed) {
+          closed = true;
+          await unifiedApp.close();
+        }
+      };
+
+      try {
+        // 1. Malformed JSON -> 400 application/json JSON-RPC -32700, no secret echo, no HTML.
+        const malformedRes = await fetch(mcpUrl, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: '{"jsonrpc":"2.0","secret":"kobo_unified_secret",',
+        });
+        expect(malformedRes.status).toBe(400);
+        expect(malformedRes.headers.get('content-type')).toContain('application/json');
+        const malformedText = await malformedRes.text();
+        expect(malformedText).not.toContain('kobo_unified_secret');
+        expect(malformedText).not.toContain('<html');
+        expect((JSON.parse(malformedText) as { error: { code: number } }).error.code).toBe(-32700);
+
+        // 2. Oversized (>4 MB) JSON -> 413 application/json JSON-RPC -32600.
+        const oversizedBody = JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/list',
+          params: { pad: 'a'.repeat(4 * 1024 * 1024 + 1024) },
+        });
+        const oversizedRes = await fetch(mcpUrl, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: oversizedBody,
+        });
+        expect(oversizedRes.status).toBe(413);
+        expect(oversizedRes.headers.get('content-type')).toContain('application/json');
+        const oversizedJson = (await oversizedRes.json()) as { error: { code: number } };
+        expect(oversizedJson.error.code).toBe(-32600);
+
+        // 3. Authenticated subscriptions/listen SSE stream closes cleanly on unifiedApp.close().
+        const sseRes = await fetch(mcpUrl, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream',
+            'mcp-protocol-version': '2026-07-28',
+            'mcp-method': 'subscriptions/listen',
+            Authorization: 'Bearer kobo_test_key',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 8,
+            method: 'subscriptions/listen',
+            params: {
+              _meta: {
+                'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+                'io.modelcontextprotocol/clientInfo': {
+                  name: 'unified-listen-test',
+                  version: '1.0.0',
+                },
+                'io.modelcontextprotocol/clientCapabilities': {},
+              },
+              notifications: {},
+            },
+          }),
+        });
+        expect(sseRes.status).toBe(200);
+        expect(sseRes.headers.get('content-type')).toContain('text/event-stream');
+
+        const drainStream = async () => {
+          const reader = sseRes.body?.getReader();
+          if (!reader) return;
+          while (!(await reader.read()).done) {
+            // Drain until EOF when handler closes on shutdown.
+          }
+        };
+
+        const timeout = new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Timed out waiting for unifiedApp.close()')), 5000),
+        );
+        await Promise.race([Promise.all([closeUnifiedApp(), drainStream()]), timeout]);
+      } finally {
+        await closeUnifiedApp();
       }
     });
 
