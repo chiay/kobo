@@ -1,45 +1,49 @@
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { TaskRoutingBadges } from './TaskRoutingBadges';
 import type { Task, TaskStatus } from '@kobo/shared';
 
 interface KanbanColumnDef {
   id: 'pending' | 'ready' | 'in_progress' | 'awaiting_review' | 'completed' | 'closed';
-  statuses: TaskStatus[];
   accentClass: string;
 }
 
 const KANBAN_COLUMNS: KanbanColumnDef[] = [
   {
     id: 'pending',
-    statuses: ['pending'],
     accentClass: 'border-stone-700',
   },
   {
     id: 'ready',
-    statuses: ['ready'],
     accentClass: 'border-emerald-700/60',
   },
   {
     id: 'in_progress',
-    statuses: ['in_progress'],
     accentClass: 'border-sky-700/60',
   },
   {
     id: 'awaiting_review',
-    statuses: ['awaiting_review'],
     accentClass: 'border-amber-500/80 bg-amber-950/20',
   },
   {
     id: 'completed',
-    statuses: ['completed'],
     accentClass: 'border-teal-700/60',
   },
   {
     id: 'closed',
-    statuses: ['failed', 'cancelled'],
     accentClass: 'border-rose-800/50',
   },
 ];
+
+const STATUS_TO_COLUMN: Record<TaskStatus, KanbanColumnDef['id']> = {
+  pending: 'pending',
+  ready: 'ready',
+  in_progress: 'in_progress',
+  awaiting_review: 'awaiting_review',
+  completed: 'completed',
+  failed: 'closed',
+  cancelled: 'closed',
+};
 
 interface KanbanBoardProps {
   tasks: Task[];
@@ -49,13 +53,28 @@ interface KanbanBoardProps {
 export function KanbanBoard({ tasks, onSelectTask }: KanbanBoardProps) {
   const { t } = useTranslation();
 
+  const tasksByColumn = useMemo(() => {
+    const buckets: Record<KanbanColumnDef['id'], Task[]> = {
+      pending: [],
+      ready: [],
+      in_progress: [],
+      awaiting_review: [],
+      completed: [],
+      closed: [],
+    };
+    for (const task of tasks) {
+      buckets[STATUS_TO_COLUMN[task.status]].push(task);
+    }
+    return buckets;
+  }, [tasks]);
+
   return (
     <div
       aria-label={t('kanban.ariaLabel')}
       className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-6"
     >
       {KANBAN_COLUMNS.map((col) => {
-        const colTasks = tasks.filter((t) => col.statuses.includes(t.status));
+        const colTasks = tasksByColumn[col.id];
         const label = t(`kanban.columns.${col.id}`);
         return (
           <section
@@ -81,7 +100,7 @@ export function KanbanBoard({ tasks, onSelectTask }: KanbanBoardProps) {
                     key={task.id}
                     type="button"
                     onClick={() => onSelectTask(task.id)}
-                    className="rounded-lg border border-stone-800 bg-stone-950/80 p-2.5 text-left transition hover:border-amber-500/60 focus-visible:outline-2 focus-visible:outline-amber-400"
+                    className="rounded-lg border border-stone-800 bg-stone-950/80 p-2.5 text-left transition hover:border-amber-500/60 focus-visible:outline-2 focus-visible:outline-amber-400 [content-visibility:auto] [contain-intrinsic-size:auto_84px]"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <span className="text-sm font-medium text-stone-100">{task.title}</span>

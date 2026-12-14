@@ -16,6 +16,9 @@ const MODAL_SIZE_CLASS: Record<ModalSize, string> = {
   wide: 'w-[min(95dvw,760px)]',
 };
 
+const SUPPORTS_CLOSED_BY =
+  typeof HTMLDialogElement !== 'undefined' && 'closedBy' in HTMLDialogElement.prototype;
+
 function BaseModalDialog({
   open,
   title,
@@ -26,6 +29,8 @@ function BaseModalDialog({
   const { t } = useTranslation();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const headingId = useId();
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     const el = dialogRef.current;
@@ -43,13 +48,11 @@ function BaseModalDialog({
 
     const handleClose = () => {
       el.returnValue = '';
-      onClose();
+      onCloseRef.current();
     };
     el.addEventListener('close', handleClose);
 
     // Fallback for browsers without native closedby="any" support
-    const supportsClosedBy =
-      typeof HTMLDialogElement !== 'undefined' && 'closedBy' in HTMLDialogElement.prototype;
     const handleFallbackClick = (event: MouseEvent) => {
       if (event.target !== el) return;
       const rect = el.getBoundingClientRect();
@@ -63,17 +66,17 @@ function BaseModalDialog({
       }
     };
 
-    if (!supportsClosedBy) {
+    if (!SUPPORTS_CLOSED_BY) {
       el.addEventListener('click', handleFallbackClick);
     }
 
     return () => {
       el.removeEventListener('close', handleClose);
-      if (!supportsClosedBy) {
+      if (!SUPPORTS_CLOSED_BY) {
         el.removeEventListener('click', handleFallbackClick);
       }
     };
-  }, [onClose]);
+  }, []);
 
   return (
     <dialog

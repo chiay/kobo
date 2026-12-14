@@ -300,19 +300,12 @@ function ArtisanAccessSection({
   );
 }
 
-export function ArtisansModal({
-  open,
-  artisans,
-  projects = [],
-  onClose,
+export function RegisterArtisanForm({
   onCreateArtisan,
-  onRotateKey,
-  onRevokeKey,
-  onUpdateArtisan,
-  onSelectTask,
-}: ArtisansModalProps) {
-  const { t, i18n } = useTranslation();
-  const locale = i18n.resolvedLanguage || 'en';
+}: {
+  onCreateArtisan: ArtisansModalProps['onCreateArtisan'];
+}) {
+  const { t } = useTranslation();
   const [handle, setHandle] = useState('');
   const [name, setName] = useState('');
   const [capabilities, setCapabilities] = useState('');
@@ -323,9 +316,7 @@ export function ArtisansModal({
   const [hairStyle, setHairStyle] = useState<HairStyle | ''>('');
   const [hairColor, setHairColor] = useState('');
   const [accessory, setAccessory] = useState<ArtisanAccessory | ''>('');
-  const [revealedKey, setRevealedKey] = useState<{ handle: string; key: string } | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
-  const [accessArtisanId, setAccessArtisanId] = useState<string | null>(null);
 
   const previewSpriteConfig: SpriteConfig = {
     archetype,
@@ -370,6 +361,240 @@ export function ArtisansModal({
     setHairColor('');
     setAccessory('');
   };
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-3 border-t border-stone-800 pt-4">
+      <h2 className="text-xs font-semibold uppercase tracking-wider text-stone-400">
+        {t('artisansModal.formHeading')}
+      </h2>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="flex flex-col gap-1">
+          <label htmlFor="artisan-handle" className="text-xs font-medium text-stone-300">
+            {t('artisansModal.handle')} <span aria-hidden="true">*</span>
+          </label>
+          <input
+            id="artisan-handle"
+            type="text"
+            required
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            placeholder={t('artisansModal.handlePlaceholder')}
+            value={handle}
+            onChange={(e) => setHandle(e.target.value.toLowerCase())}
+            aria-invalid={handleInvalid || undefined}
+            className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-sm text-stone-100"
+          />
+          <span className="text-[11px] text-stone-500">{t('artisansModal.handleHint')}</span>
+          {handleInvalid ? (
+            <span role="alert" className="text-[11px] text-rose-300">
+              {t('artisansModal.handleInvalid')}
+            </span>
+          ) : null}
+        </div>
+        <div className="flex flex-col gap-1">
+          <label htmlFor="artisan-name" className="text-xs font-medium text-stone-300">
+            {t('artisansModal.displayName')} <span aria-hidden="true">*</span>
+          </label>
+          <input
+            id="artisan-name"
+            type="text"
+            required
+            placeholder={t('artisansModal.displayNamePlaceholder')}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-sm text-stone-100"
+          />
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="flex flex-col gap-1">
+          <label htmlFor="artisan-caps" className="text-xs font-medium text-stone-300">
+            {t('artisansModal.capabilitiesCsv')}
+          </label>
+          <input
+            id="artisan-caps"
+            type="text"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            placeholder={t('artisansModal.capabilitiesPlaceholder')}
+            value={capabilities}
+            onChange={(e) => setCapabilities(e.target.value)}
+            className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-sm text-stone-100"
+          />
+        </div>
+        <div className="flex flex-col gap-1">
+          <label htmlFor="artisan-archetype" className="text-xs font-medium text-stone-300">
+            {t('artisansModal.archetype')}
+          </label>
+          <select
+            id="artisan-archetype"
+            value={archetype}
+            onChange={(e) => setArchetype(e.target.value as SpriteArchetype)}
+            className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-sm text-stone-100"
+          >
+            {SPRITE_ARCHETYPES.map((a) => (
+              <option key={a} value={a}>
+                {t(`archetype.${a}`)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="flex items-end gap-2">
+          <div className="flex flex-col gap-1">
+            <label htmlFor="artisan-primary" className="text-xs font-medium text-stone-300">
+              {t('artisansModal.primary')}
+            </label>
+            <input
+              id="artisan-primary"
+              type="color"
+              value={primaryColor}
+              onChange={(e) => setPrimaryColor(e.target.value)}
+              className="h-9 w-12 cursor-pointer rounded border border-stone-700 bg-stone-950"
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label htmlFor="artisan-accent" className="text-xs font-medium text-stone-300">
+              {t('artisansModal.accent')}
+            </label>
+            <input
+              id="artisan-accent"
+              type="color"
+              value={accentColor}
+              onChange={(e) => setAccentColor(e.target.value)}
+              className="h-9 w-12 cursor-pointer rounded border border-stone-700 bg-stone-950"
+            />
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-4 rounded-lg border border-stone-800 bg-stone-950/70 p-3">
+        <ArtisanPortrait
+          config={previewSpriteConfig}
+          handle={handle.trim() || 'kobo-preview'}
+          size={72}
+          animated
+          label={t('artisansModal.portraitPreviewAria')}
+        />
+        <div className="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="flex flex-col gap-1">
+            <label htmlFor="artisan-skin-tone" className="text-xs font-medium text-stone-300">
+              {t('artisansModal.skinTone')}
+            </label>
+            <select
+              id="artisan-skin-tone"
+              value={skinTone}
+              onChange={(e) => setSkinTone(e.target.value as SkinTone | '')}
+              className="rounded-lg border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-stone-100"
+            >
+              <option value="">{t('artisansModal.autoSeeded')}</option>
+              {SKIN_TONES.map((tone) => (
+                <option key={tone} value={tone}>
+                  {t(`skinTone.${tone}`)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex flex-col gap-1">
+            <label htmlFor="artisan-hair-style" className="text-xs font-medium text-stone-300">
+              {t('artisansModal.hairStyle')}
+            </label>
+            <select
+              id="artisan-hair-style"
+              value={hairStyle}
+              onChange={(e) => setHairStyle(e.target.value as HairStyle | '')}
+              className="rounded-lg border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-stone-100"
+            >
+              <option value="">{t('artisansModal.autoSeeded')}</option>
+              {HAIR_STYLES.map((style) => (
+                <option key={style} value={style}>
+                  {t(`hairStyle.${style}`)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex flex-col gap-1">
+            <label htmlFor="artisan-accessory" className="text-xs font-medium text-stone-300">
+              {t('artisansModal.accessory')}
+            </label>
+            <select
+              id="artisan-accessory"
+              value={accessory}
+              onChange={(e) => setAccessory(e.target.value as ArtisanAccessory | '')}
+              className="rounded-lg border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-stone-100"
+            >
+              <option value="">{t('artisansModal.autoSeeded')}</option>
+              {ARTISAN_ACCESSORIES.map((acc) => (
+                <option key={acc} value={acc}>
+                  {t(`accessory.${acc}`)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex flex-col gap-1">
+            <label htmlFor="artisan-hair-color" className="text-xs font-medium text-stone-300">
+              {t('artisansModal.hairColor')}
+            </label>
+            <div className="flex items-center gap-1.5">
+              <input
+                id="artisan-hair-color"
+                type="color"
+                value={hairColor || '#573625'}
+                onChange={(e) => setHairColor(e.target.value)}
+                className="h-9 w-11 cursor-pointer rounded border border-stone-700 bg-stone-950"
+              />
+              {hairColor && (
+                <button
+                  type="button"
+                  onClick={() => setHairColor('')}
+                  className="rounded border border-stone-700 px-2 py-1 text-[11px] text-stone-300 hover:bg-stone-800"
+                >
+                  {t('artisansModal.resetAuto')}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {createError ? (
+        <div
+          role="alert"
+          className="rounded border border-rose-800/80 bg-rose-950/40 px-2.5 py-1.5 text-[11px] text-rose-200"
+        >
+          {createError}
+        </div>
+      ) : null}
+      <div className="flex justify-end">
+        <button
+          type="submit"
+          disabled={handleInvalid}
+          className="rounded-lg bg-amber-600 px-3.5 py-2 text-sm font-medium text-stone-950 hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          {t('artisansModal.submit')}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function ArtisansModal({
+  open,
+  artisans,
+  projects = [],
+  onClose,
+  onCreateArtisan,
+  onRotateKey,
+  onRevokeKey,
+  onUpdateArtisan,
+  onSelectTask,
+}: ArtisansModalProps) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage || 'en';
+  const [revealedKey, setRevealedKey] = useState<{ handle: string; key: string } | null>(null);
+  const [accessArtisanId, setAccessArtisanId] = useState<string | null>(null);
 
   return (
     <WideModalDialog open={open} title={t('artisansModal.title')} onClose={onClose}>
@@ -528,220 +753,7 @@ export function ArtisansModal({
           )}
         </section>
 
-        <form onSubmit={handleSubmit} className="space-y-3 border-t border-stone-800 pt-4">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-stone-400">
-            {t('artisansModal.formHeading')}
-          </h2>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="flex flex-col gap-1">
-              <label htmlFor="artisan-handle" className="text-xs font-medium text-stone-300">
-                {t('artisansModal.handle')} <span aria-hidden="true">*</span>
-              </label>
-              <input
-                id="artisan-handle"
-                type="text"
-                required
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                placeholder={t('artisansModal.handlePlaceholder')}
-                value={handle}
-                onChange={(e) => setHandle(e.target.value.toLowerCase())}
-                aria-invalid={handleInvalid || undefined}
-                className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-sm text-stone-100"
-              />
-              <span className="text-[11px] text-stone-500">{t('artisansModal.handleHint')}</span>
-              {handleInvalid ? (
-                <span role="alert" className="text-[11px] text-rose-300">
-                  {t('artisansModal.handleInvalid')}
-                </span>
-              ) : null}
-            </div>
-            <div className="flex flex-col gap-1">
-              <label htmlFor="artisan-name" className="text-xs font-medium text-stone-300">
-                {t('artisansModal.displayName')} <span aria-hidden="true">*</span>
-              </label>
-              <input
-                id="artisan-name"
-                type="text"
-                required
-                placeholder={t('artisansModal.displayNamePlaceholder')}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-sm text-stone-100"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="flex flex-col gap-1">
-              <label htmlFor="artisan-caps" className="text-xs font-medium text-stone-300">
-                {t('artisansModal.capabilitiesCsv')}
-              </label>
-              <input
-                id="artisan-caps"
-                type="text"
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                placeholder={t('artisansModal.capabilitiesPlaceholder')}
-                value={capabilities}
-                onChange={(e) => setCapabilities(e.target.value)}
-                className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-sm text-stone-100"
-              />
-            </div>
-            <div className="flex flex-col gap-1">
-              <label htmlFor="artisan-archetype" className="text-xs font-medium text-stone-300">
-                {t('artisansModal.archetype')}
-              </label>
-              <select
-                id="artisan-archetype"
-                value={archetype}
-                onChange={(e) => setArchetype(e.target.value as SpriteArchetype)}
-                className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-sm text-stone-100"
-              >
-                {SPRITE_ARCHETYPES.map((a) => (
-                  <option key={a} value={a}>
-                    {t(`archetype.${a}`)}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="flex items-end gap-2">
-              <div className="flex flex-col gap-1">
-                <label htmlFor="artisan-primary" className="text-xs font-medium text-stone-300">
-                  {t('artisansModal.primary')}
-                </label>
-                <input
-                  id="artisan-primary"
-                  type="color"
-                  value={primaryColor}
-                  onChange={(e) => setPrimaryColor(e.target.value)}
-                  className="h-9 w-12 cursor-pointer rounded border border-stone-700 bg-stone-950"
-                />
-              </div>
-              <div className="flex flex-col gap-1">
-                <label htmlFor="artisan-accent" className="text-xs font-medium text-stone-300">
-                  {t('artisansModal.accent')}
-                </label>
-                <input
-                  id="artisan-accent"
-                  type="color"
-                  value={accentColor}
-                  onChange={(e) => setAccentColor(e.target.value)}
-                  className="h-9 w-12 cursor-pointer rounded border border-stone-700 bg-stone-950"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-4 rounded-lg border border-stone-800 bg-stone-950/70 p-3">
-            <ArtisanPortrait
-              config={previewSpriteConfig}
-              handle={handle.trim() || 'kobo-preview'}
-              size={72}
-              animated
-              label={t('artisansModal.portraitPreviewAria')}
-            />
-            <div className="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              <div className="flex flex-col gap-1">
-                <label htmlFor="artisan-skin-tone" className="text-xs font-medium text-stone-300">
-                  {t('artisansModal.skinTone')}
-                </label>
-                <select
-                  id="artisan-skin-tone"
-                  value={skinTone}
-                  onChange={(e) => setSkinTone(e.target.value as SkinTone | '')}
-                  className="rounded-lg border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-stone-100"
-                >
-                  <option value="">{t('artisansModal.autoSeeded')}</option>
-                  {SKIN_TONES.map((tone) => (
-                    <option key={tone} value={tone}>
-                      {t(`skinTone.${tone}`)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="flex flex-col gap-1">
-                <label htmlFor="artisan-hair-style" className="text-xs font-medium text-stone-300">
-                  {t('artisansModal.hairStyle')}
-                </label>
-                <select
-                  id="artisan-hair-style"
-                  value={hairStyle}
-                  onChange={(e) => setHairStyle(e.target.value as HairStyle | '')}
-                  className="rounded-lg border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-stone-100"
-                >
-                  <option value="">{t('artisansModal.autoSeeded')}</option>
-                  {HAIR_STYLES.map((style) => (
-                    <option key={style} value={style}>
-                      {t(`hairStyle.${style}`)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="flex flex-col gap-1">
-                <label htmlFor="artisan-accessory" className="text-xs font-medium text-stone-300">
-                  {t('artisansModal.accessory')}
-                </label>
-                <select
-                  id="artisan-accessory"
-                  value={accessory}
-                  onChange={(e) => setAccessory(e.target.value as ArtisanAccessory | '')}
-                  className="rounded-lg border border-stone-700 bg-stone-950 px-2.5 py-1.5 text-xs text-stone-100"
-                >
-                  <option value="">{t('artisansModal.autoSeeded')}</option>
-                  {ARTISAN_ACCESSORIES.map((acc) => (
-                    <option key={acc} value={acc}>
-                      {t(`accessory.${acc}`)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="flex flex-col gap-1">
-                <label htmlFor="artisan-hair-color" className="text-xs font-medium text-stone-300">
-                  {t('artisansModal.hairColor')}
-                </label>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    id="artisan-hair-color"
-                    type="color"
-                    value={hairColor || '#573625'}
-                    onChange={(e) => setHairColor(e.target.value)}
-                    className="h-9 w-11 cursor-pointer rounded border border-stone-700 bg-stone-950"
-                  />
-                  {hairColor && (
-                    <button
-                      type="button"
-                      onClick={() => setHairColor('')}
-                      className="rounded border border-stone-700 px-2 py-1 text-[11px] text-stone-300 hover:bg-stone-800"
-                    >
-                      {t('artisansModal.resetAuto')}
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {createError ? (
-            <div
-              role="alert"
-              className="rounded border border-rose-800/80 bg-rose-950/40 px-2.5 py-1.5 text-[11px] text-rose-200"
-            >
-              {createError}
-            </div>
-          ) : null}
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              disabled={handleInvalid}
-              className="rounded-lg bg-amber-600 px-3.5 py-2 text-sm font-medium text-stone-950 hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {t('artisansModal.submit')}
-            </button>
-          </div>
-        </form>
+        <RegisterArtisanForm onCreateArtisan={onCreateArtisan} />
       </div>
     </WideModalDialog>
   );

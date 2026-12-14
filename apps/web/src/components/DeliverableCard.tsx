@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { memo, useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DeliverableArtifact, ReviewComment } from '@kobo/shared';
 import {
@@ -20,6 +20,7 @@ import { useFocusTrap } from './useFocusTrap';
 
 /** Comment drafts survive tab switches / inspector remounts in-session. */
 const commentDrafts = new Map<string, string>();
+const EMPTY_COMMENTS: ReviewComment[] = [];
 
 const KIND_ICONS: Record<DeliverableArtifact['kind'], LucideIcon> = {
   pr: GitPullRequest,
@@ -43,7 +44,7 @@ export function safeHttpUrl(uri: string | undefined): string | null {
   }
 }
 
-function DiffContent({ content }: { content: string }) {
+const DiffContent = memo(function DiffContent({ content }: { content: string }) {
   return (
     <pre className="max-h-80 overflow-auto rounded-lg border border-stone-800 bg-stone-950 p-3 font-mono text-xs leading-relaxed">
       {content.split('\n').map((line, i) => {
@@ -65,7 +66,7 @@ function DiffContent({ content }: { content: string }) {
       })}
     </pre>
   );
-}
+});
 
 function CopyButton({ text }: { text: string }) {
   const { t } = useTranslation();
@@ -104,15 +105,74 @@ export interface DeliverableCardProps {
   onAddComment?: (artifact: DeliverableArtifact, body: string) => void;
 }
 
-export function DeliverableCard({ artifact, comments = [], onAddComment }: DeliverableCardProps) {
+interface ArtifactCommentComposerProps {
+  artifact: DeliverableArtifact;
+  onAddComment: (artifact: DeliverableArtifact, body: string) => void;
+  onClose: () => void;
+}
+
+function ArtifactCommentComposer({
+  artifact,
+  onAddComment,
+  onClose,
+}: ArtifactCommentComposerProps) {
   const { t } = useTranslation();
-  const [commentOpen, setCommentOpen] = useState(false);
   const [draft, setDraftState] = useState(() => commentDrafts.get(artifact.id) ?? '');
   const setDraft = (value: string) => {
     setDraftState(value);
     if (value) commentDrafts.set(artifact.id, value);
     else commentDrafts.delete(artifact.id);
   };
+
+  return (
+    <div className="space-y-2">
+      <label className="visually-hidden" htmlFor={`comment-${artifact.id}`}>
+        {t('review.deliverables.addComment')}: {artifact.label}
+      </label>
+      <textarea
+        id={`comment-${artifact.id}`}
+        rows={2}
+        autoFocus
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        placeholder={t('review.deliverables.commentPlaceholder')}
+        className="w-full rounded-lg border border-amber-700/60 bg-stone-950 px-3 py-1.5 text-sm text-stone-100"
+      />
+      <div className="flex justify-end gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            onClose();
+            setDraft('');
+          }}
+          className="rounded-lg border border-stone-700 px-3 py-1.5 text-xs text-stone-300 hover:bg-stone-800"
+        >
+          {t('common.cancel')}
+        </button>
+        <button
+          type="button"
+          disabled={!draft.trim()}
+          onClick={() => {
+            onAddComment(artifact, draft.trim());
+            setDraft('');
+            onClose();
+          }}
+          className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-stone-950 hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          {t('review.deliverables.addDraftComment')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export const DeliverableCard = memo(function DeliverableCard({
+  artifact,
+  comments = EMPTY_COMMENTS,
+  onAddComment,
+}: DeliverableCardProps) {
+  const { t } = useTranslation();
+  const [commentOpen, setCommentOpen] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   // Screenshot URIs are Artisan-supplied: never auto-load them in the
   // Foreman's browser (tracking pixels / internal GETs). Load only on
@@ -275,45 +335,12 @@ export function DeliverableCard({ artifact, comments = [], onAddComment }: Deliv
       ) : null}
 
       {onAddComment && commentOpen ? (
-        <div className="space-y-2">
-          <label className="visually-hidden" htmlFor={`comment-${artifact.id}`}>
-            {t('review.deliverables.addComment')}: {artifact.label}
-          </label>
-          <textarea
-            id={`comment-${artifact.id}`}
-            rows={2}
-            autoFocus
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            placeholder={t('review.deliverables.commentPlaceholder')}
-            className="w-full rounded-lg border border-amber-700/60 bg-stone-950 px-3 py-1.5 text-sm text-stone-100"
-          />
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setCommentOpen(false);
-                setDraft('');
-              }}
-              className="rounded-lg border border-stone-700 px-3 py-1.5 text-xs text-stone-300 hover:bg-stone-800"
-            >
-              {t('common.cancel')}
-            </button>
-            <button
-              type="button"
-              disabled={!draft.trim()}
-              onClick={() => {
-                onAddComment(artifact, draft.trim());
-                setDraft('');
-                setCommentOpen(false);
-              }}
-              className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-stone-950 hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {t('review.deliverables.addDraftComment')}
-            </button>
-          </div>
-        </div>
+        <ArtifactCommentComposer
+          artifact={artifact}
+          onAddComment={onAddComment}
+          onClose={() => setCommentOpen(false)}
+        />
       ) : null}
     </article>
   );
-}
+});

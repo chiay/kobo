@@ -53,6 +53,10 @@ function timezoneOptions(): string[] {
   return ['UTC', 'Asia/Tokyo', 'Asia/Shanghai', 'Asia/Taipei', 'Europe/London', 'America/New_York'];
 }
 
+const TIMEZONE_OPTION_ELEMENTS = timezoneOptions().map((zone) => (
+  <option key={zone} value={zone} />
+));
+
 interface ScheduleDraft {
   id: string | null;
   name: string;
@@ -152,6 +156,8 @@ export function SchedulesModal() {
   // nothing.
   const wasOpenRef = useRef(false);
   const prevProjectIdRef = useRef(projectId);
+  const hasDraftRef = useRef(false);
+  hasDraftRef.current = Boolean(draft);
   useEffect(() => {
     const wasOpen = wasOpenRef.current;
     const prevProjectId = prevProjectIdRef.current;
@@ -167,27 +173,37 @@ export function SchedulesModal() {
       setSchedules(null);
       void reload();
     } else if (prevProjectId !== projectId) {
-      if (draft) setProjectSwitchNotice(true);
+      if (hasDraftRef.current) setProjectSwitchNotice(true);
       void reload();
     }
-  }, [open, projectId, reload, draft]);
+  }, [open, projectId, reload]);
+
+  const dateFormatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(i18n.resolvedLanguage || 'en', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      }),
+    [i18n.resolvedLanguage],
+  );
 
   const formatDate = useCallback(
     (iso: string | null) => {
       if (!iso) return t('schedules.never');
       const date = new Date(iso);
       if (Number.isNaN(date.getTime())) return iso;
-      return new Intl.DateTimeFormat(i18n.resolvedLanguage || 'en', {
-        dateStyle: 'medium',
-        timeStyle: 'short',
-      }).format(date);
+      return dateFormatter.format(date);
     },
-    [i18n.resolvedLanguage, t],
+    [dateFormatter, t],
   );
 
-  const blueprintName = useCallback(
-    (id: string | null) => blueprints.find((bp) => bp.id === id)?.name ?? id ?? '',
+  const blueprintNameById = useMemo(
+    () => new Map(blueprints.map((bp) => [bp.id, bp.name])),
     [blueprints],
+  );
+  const blueprintName = useCallback(
+    (id: string | null) => (id ? (blueprintNameById.get(id) ?? id) : ''),
+    [blueprintNameById],
   );
 
   const handleToggleEnabled = async (schedule: RecurringTaskSchedule) => {
@@ -266,7 +282,11 @@ export function SchedulesModal() {
     draft?.targetKind === 'blueprint' && selectedBlueprint
       ? missingRequiredVariables(selectedBlueprint.variables, draft.blueprintVariables)
       : [];
-  const timezoneValid = draft ? isValidTimezone(draft.timezone.trim()) : true;
+  const trimmedTimezone = draft ? draft.timezone.trim() : null;
+  const timezoneValid = useMemo(
+    () => (trimmedTimezone === null ? true : isValidTimezone(trimmedTimezone)),
+    [trimmedTimezone],
+  );
   const draftInvalid =
     !draft ||
     !timezoneValid ||
@@ -561,11 +581,7 @@ export function SchedulesModal() {
                   onChange={(e) => setDraft({ ...draft, timezone: e.target.value })}
                   className={inputClass}
                 />
-                <datalist id="schedule-timezone-options">
-                  {timezoneOptions().map((zone) => (
-                    <option key={zone} value={zone} />
-                  ))}
-                </datalist>
+                <datalist id="schedule-timezone-options">{TIMEZONE_OPTION_ELEMENTS}</datalist>
                 <span className="text-[11px] text-stone-500">{t('schedules.timezoneHint')}</span>
                 {!timezoneValid ? (
                   <span role="alert" className="text-[11px] text-rose-300">

@@ -95,6 +95,8 @@ export function WorkshopProvider({
   const [searchText, setSearchText] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [credentialKind, setCredentialKind] = useState<WorkshopCredentialKind | null>(null);
+  const credentialKindRef = useRef(credentialKind);
+  credentialKindRef.current = credentialKind;
   const credentialAppliedRef = useRef(false);
   const [selectedTask, setSelectedTask] = useState<TaskDetail | null>(null);
   const [activeModal, setActiveModal] = useState<WorkshopModalId | null>(null);
@@ -160,11 +162,11 @@ export function WorkshopProvider({
           if (loadedScopeKeyRef.current === scopeKey) {
             loadedScopeKeyRef.current = '';
           }
-          setErrorMessage(getWorkshopErrorMessage(err, t('errors.loadWorkshop')));
+          setErrorMessage(getWorkshopErrorMessage(err, tRef.current('errors.loadWorkshop')));
         }
       }
     },
-    [transport, t],
+    [transport],
   );
 
   const loadWorkspace = useCallback(
@@ -202,7 +204,8 @@ export function WorkshopProvider({
           scopeKey = `${resolvedId}:${currentScope}`;
           loadedScopeKeyRef.current = scopeKey;
         }
-        const [taskList, artisanList, scopedList] = await Promise.all([
+        const openTaskId = options?.refreshSelectedTask ? selectedTaskRef.current?.id : undefined;
+        const [taskList, artisanList, scopedList, freshDetail] = await Promise.all([
           transport.listTasks(
             resolvedId ? { projectId: resolvedId, archived: 'active' } : { archived: 'active' },
           ),
@@ -214,6 +217,7 @@ export function WorkshopProvider({
                   : { archived: currentScope },
               )
             : Promise.resolve(null),
+          openTaskId ? transport.getTask(openTaskId).catch(() => null) : Promise.resolve(null),
         ]);
         if (unmountedRef.current || workspaceLoadIdRef.current !== reqId) return true;
         setTasks(taskList);
@@ -225,21 +229,12 @@ export function WorkshopProvider({
         ) {
           setScopedTasks(scopedList);
         }
+        if (openTaskId && freshDetail && selectedTaskRef.current?.id === openTaskId) {
+          setSelectedTask(freshDetail);
+        }
         setErrorMessage(null);
         setHasInitialBootSucceeded(true);
         clearWorkspaceRetry();
-
-        const openTaskId = selectedTaskRef.current?.id;
-        if (options?.refreshSelectedTask && openTaskId) {
-          try {
-            const freshDetail = await transport.getTask(openTaskId);
-            if (!unmountedRef.current && selectedTaskRef.current?.id === openTaskId) {
-              setSelectedTask(freshDetail);
-            }
-          } catch {
-            // Preserve existing inspector view if task detail refresh fails
-          }
-        }
         return true;
       } catch (err) {
         if (unmountedRef.current || workspaceLoadIdRef.current !== reqId) return false;
@@ -512,10 +507,10 @@ export function WorkshopProvider({
         setInspectorTab(tab);
         setSelectedTask(await transport.getTask(taskId));
       } catch (err) {
-        setErrorMessage(getWorkshopErrorMessage(err, t('errors.loadTaskDetail')));
+        setErrorMessage(getWorkshopErrorMessage(err, tRef.current('errors.loadTaskDetail')));
       }
     },
-    [transport, t],
+    [transport],
   );
 
   const syncMutatedTask = useCallback(
@@ -570,7 +565,7 @@ export function WorkshopProvider({
         // Viewer mode has no SSE stream to reconnect; reloading the
         // snapshot is the manual refresh. Same for a pending boot retry.
         if (
-          credentialKind === 'viewer' ||
+          credentialKindRef.current === 'viewer' ||
           pendingWorkspaceRetryRef.current ||
           !activeProjectIdRef.current
         ) {
@@ -640,7 +635,7 @@ export function WorkshopProvider({
           await loadWorkspace(created.id);
           return true;
         } catch (err) {
-          setErrorMessage(getWorkshopErrorMessage(err, t('errors.createProject')));
+          setErrorMessage(getWorkshopErrorMessage(err, tRef.current('errors.createProject')));
           return false;
         }
       },
@@ -742,7 +737,7 @@ export function WorkshopProvider({
         try {
           const created = await transport.createTask({
             ...input,
-            projectId: input.projectId ?? (activeProjectId || undefined),
+            projectId: input.projectId ?? (activeProjectIdRef.current || undefined),
           });
           setTasks((prev) => upsertTask(prev, created));
           if (archiveScopeRef.current === 'all') {
@@ -751,7 +746,7 @@ export function WorkshopProvider({
           setActiveModal(null);
           return true;
         } catch (err) {
-          setErrorMessage(getWorkshopErrorMessage(err, t('errors.createTask')));
+          setErrorMessage(getWorkshopErrorMessage(err, tRef.current('errors.createTask')));
           return false;
         }
       },
@@ -769,7 +764,7 @@ export function WorkshopProvider({
           }
           setSelectedTask((prev) => (prev ? { ...prev, ...updated } : null));
         } catch (err) {
-          setErrorMessage(getWorkshopErrorMessage(err, t('errors.saveTask')));
+          setErrorMessage(getWorkshopErrorMessage(err, tRef.current('errors.saveTask')));
         }
       },
       addSubtask: async (parentTaskId, projectId, title) => {
@@ -784,7 +779,7 @@ export function WorkshopProvider({
           }
           return true;
         } catch (err) {
-          setErrorMessage(getWorkshopErrorMessage(err, t('errors.addSubtask')));
+          setErrorMessage(getWorkshopErrorMessage(err, tRef.current('errors.addSubtask')));
           return false;
         }
       },
@@ -882,7 +877,7 @@ export function WorkshopProvider({
           });
           return result;
         } catch (err) {
-          setErrorMessage(getWorkshopErrorMessage(err, t('errors.clearShelf')));
+          setErrorMessage(getWorkshopErrorMessage(err, tRef.current('errors.clearShelf')));
           return null;
         } finally {
           setIsClearingShelf(false);
@@ -932,9 +927,6 @@ export function WorkshopProvider({
     }),
     [
       transport,
-      activeProjectId,
-      credentialKind,
-      tasks,
       loadWorkspace,
       loadScopedTasks,
       setArchiveScope,
@@ -944,7 +936,6 @@ export function WorkshopProvider({
       refreshTelemetry,
       fetchArtisanActivities,
       subscribeWorkshopEvents,
-      t,
     ],
   );
 

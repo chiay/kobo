@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TaskDetail } from '@kobo/shared';
 import { useWorkshop } from './WorkshopContext';
@@ -102,6 +102,13 @@ export function TaskSubtasksSection({ task }: { task: TaskDetail }) {
 export function TaskActivitySection({ task }: { task: TaskDetail }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage || 'en';
+  const timeFormatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(locale, {
+        timeStyle: 'medium',
+      }),
+    [locale],
+  );
 
   return (
     <section className="border-t border-stone-800 pt-4">
@@ -110,14 +117,15 @@ export function TaskActivitySection({ task }: { task: TaskDetail }) {
       </h2>
       <ul className="space-y-2 text-xs">
         {task.activities.map((act) => (
-          <li key={act.id} className="rounded-lg border border-stone-800 bg-stone-950/60 px-3 py-2">
+          <li
+            key={act.id}
+            className="rounded-lg border border-stone-800 bg-stone-950/60 px-3 py-2 [content-visibility:auto] [contain-intrinsic-size:auto_64px]"
+          >
             <div className="flex items-center justify-between text-stone-400">
               <span className="font-mono text-amber-300">
                 {act.actorId} ({t(`activityKind.${act.kind}`)})
               </span>
-              <time dateTime={act.createdAt}>
-                {new Date(act.createdAt).toLocaleTimeString(locale)}
-              </time>
+              <time dateTime={act.createdAt}>{timeFormatter.format(new Date(act.createdAt))}</time>
             </div>
             <p className="mt-1 text-stone-200">{act.message}</p>
             {act.usage ? (

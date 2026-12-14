@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   createDefaultReviewPolicy,
   type DeliverableArtifact,
+  type ProjectReviewPolicy,
+  type ReviewComment,
   type ReviewRound,
   type TaskDetail,
 } from '@kobo/shared';
@@ -41,9 +43,21 @@ function roundStatusKey(status: ReviewRound['status']): string {
 function RoundHistoryEntry({ round, defaultOpen }: { round: ReviewRound; defaultOpen: boolean }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage || 'en';
-  const orphanComments = round.comments.filter(
-    (c) => !c.artifactId || !round.deliverables.some((d) => d.id === c.artifactId),
-  );
+  const { commentsByArtifact, orphanComments } = useMemo(() => {
+    const artifactIds = new Set(round.deliverables.map((d) => d.id));
+    const grouped = new Map<string, ReviewComment[]>();
+    const orphans: ReviewComment[] = [];
+    for (const comment of round.comments) {
+      if (comment.artifactId && artifactIds.has(comment.artifactId)) {
+        const list = grouped.get(comment.artifactId);
+        if (list) list.push(comment);
+        else grouped.set(comment.artifactId, [comment]);
+      } else {
+        orphans.push(comment);
+      }
+    }
+    return { commentsByArtifact: grouped, orphanComments: orphans };
+  }, [round.comments, round.deliverables]);
   return (
     <details
       open={defaultOpen}
@@ -64,7 +78,7 @@ function RoundHistoryEntry({ round, defaultOpen }: { round: ReviewRound; default
           <DeliverableCard
             key={artifact.id}
             artifact={artifact}
-            comments={round.comments.filter((c) => c.artifactId === artifact.id)}
+            comments={commentsByArtifact.get(artifact.id)}
           />
         ))}
         {orphanComments.length > 0 ? (
@@ -119,61 +133,106 @@ export function ReviewDeliverablesTab({ task }: { task: TaskDetail }) {
 
   const rounds = task.reviewRounds ?? [];
   const latestRound = rounds.length ? rounds[rounds.length - 1] : null;
-  const pendingRound = [...rounds].reverse().find((r) => r.status === 'pending') ?? null;
+  let pendingRound: ReviewRound | null = null;
+  for (let i = rounds.length - 1; i >= 0; i--) {
+    if (rounds[i].status === 'pending') {
+      pendingRound = rounds[i];
+      break;
+    }
+  }
   const isAwaiting = task.status === 'awaiting_review';
   const currentRound = isAwaiting ? (pendingRound ?? latestRound) : null;
+  const resetKey = `${task.id}:${task.status}:${latestRound?.round ?? 0}:${latestRound?.status ?? ''}`;
+
+  return (
+    <ReviewDeliverablesBody
+      key={resetKey}
+      draftKey={resetKey}
+      task={task}
+      policy={policy}
+      rounds={rounds}
+      currentRound={currentRound}
+      isAwaiting={isAwaiting}
+      canResolveReview={capabilities.canResolveReview}
+      resolveReview={resolveReview}
+    />
+  );
+}
+
+interface ReviewDeliverablesBodyProps {
+  draftKey: string;
+  task: TaskDetail;
+  policy: ProjectReviewPolicy;
+  rounds: ReviewRound[];
+  currentRound: ReviewRound | null;
+  isAwaiting: boolean;
+  canResolveReview: boolean;
+  resolveReview: ReturnType<typeof useWorkshop>['actions']['resolveReview'];
+}
+
+function ReviewDeliverablesBody({
+  draftKey,
+  task,
+  policy,
+  rounds,
+  currentRound,
+  isAwaiting,
+  canResolveReview,
+  resolveReview,
+}: ReviewDeliverablesBodyProps) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage || 'en';
   const currentDeliverables =
     currentRound?.deliverables ?? (isAwaiting ? (task.result?.deliverables ?? []) : []);
   const submitter = currentRound?.submittedBy ?? task.assigneeId;
   const historyRounds = currentRound ? rounds.filter((r) => r !== currentRound) : rounds;
 
-  const resetKey = `${task.id}:${task.status}:${latestRound?.round ?? 0}:${latestRound?.status ?? ''}`;
   const [checkedOverrides, setCheckedOverrides] = useState<Record<string, boolean>>(
-    () => reviewDrafts.get(resetKey)?.checkedOverrides ?? {},
+    () => reviewDrafts.get(draftKey)?.checkedOverrides ?? {},
   );
   const [draftComments, setDraftComments] = useState<DraftComment[]>(
-    () => reviewDrafts.get(resetKey)?.draftComments ?? [],
+    () => reviewDrafts.get(draftKey)?.draftComments ?? [],
   );
-  const [message, setMessage] = useState(() => reviewDrafts.get(resetKey)?.message ?? '');
+  const [message, setMessage] = useState(() => reviewDrafts.get(draftKey)?.message ?? '');
   const [preferSame, setPreferSame] = useState(
-    () => reviewDrafts.get(resetKey)?.preferSame ?? true,
+    () => reviewDrafts.get(draftKey)?.preferSame ?? true,
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const draftStateRef = useRef<ReviewDraft>({
+    checkedOverrides,
+    draftComments,
+    message,
+    preferSame,
+  });
+  draftStateRef.current = { checkedOverrides, draftComments, message, preferSame };
 
-  // Restore (not wipe) drafts when the task/round identity changes.
-  useEffect(() => {
-    const saved = reviewDrafts.get(resetKey);
-    setCheckedOverrides(saved?.checkedOverrides ?? {});
-    setDraftComments(saved?.draftComments ?? []);
-    setMessage(saved?.message ?? '');
-    setPreferSame(saved?.preferSame ?? true);
-    setError(null);
-    setBusy(false);
-  }, [resetKey]);
-
-  useEffect(() => {
-    reviewDrafts.set(resetKey, { checkedOverrides, draftComments, message, preferSame });
-  }, [resetKey, checkedOverrides, draftComments, message, preferSame]);
+  const persistDraft = (patch: Partial<ReviewDraft>) => {
+    const next = { ...draftStateRef.current, ...patch };
+    draftStateRef.current = next;
+    reviewDrafts.set(draftKey, next);
+  };
 
   const checklist = task.reviewChecklist ?? [];
   const effectiveChecked = (item: (typeof checklist)[number]) =>
     checkedOverrides[item.id] ?? item.checked;
   const uncheckedRequired = checklist.filter((item) => item.required && !effectiveChecked(item));
   const approveBlocked = policy.requireAllChecklistItems && uncheckedRequired.length > 0;
-  const canDecide = isAwaiting && capabilities.canResolveReview && !task.archivedAt;
+  const canDecide = isAwaiting && canResolveReview && !task.archivedAt;
 
   const handleAddComment = (artifact: DeliverableArtifact, body: string) => {
     draftSeq += 1;
-    setDraftComments((prev) => [
-      ...prev,
+    const nextComments = [
+      ...draftStateRef.current.draftComments,
       {
         localId: `draft-${draftSeq}`,
         artifactId: artifact.id,
         artifactLabel: artifact.label,
         body,
       },
-    ]);
+    ];
+    setDraftComments(nextComments);
+    persistDraft({ draftComments: nextComments });
   };
 
   const handleDecision = async (decision: 'approve' | 'request_changes') => {
@@ -197,7 +256,13 @@ export function ReviewDeliverablesTab({ task }: { task: TaskDetail }) {
         })),
         reassignToSameArtisan: preferSame,
       });
-      reviewDrafts.delete(resetKey);
+      reviewDrafts.delete(draftKey);
+      draftStateRef.current = {
+        checkedOverrides: {},
+        draftComments: [],
+        message: '',
+        preferSame: true,
+      };
       setDraftComments([]);
       setMessage('');
       setCheckedOverrides({});
@@ -285,9 +350,11 @@ export function ReviewDeliverablesTab({ task }: { task: TaskDetail }) {
                   type="checkbox"
                   disabled={!canDecide}
                   checked={effectiveChecked(item)}
-                  onChange={(e) =>
-                    setCheckedOverrides((prev) => ({ ...prev, [item.id]: e.target.checked }))
-                  }
+                  onChange={(e) => {
+                    const next = { ...checkedOverrides, [item.id]: e.target.checked };
+                    setCheckedOverrides(next);
+                    persistDraft({ checkedOverrides: next });
+                  }}
                   className="mt-0.5 h-4 w-4 shrink-0 accent-emerald-500 disabled:cursor-not-allowed disabled:opacity-60"
                 />
                 <label htmlFor={`checklist-${item.id}`} className="min-w-0 flex-1 text-sm">
@@ -333,7 +400,10 @@ export function ReviewDeliverablesTab({ task }: { task: TaskDetail }) {
               id="foreman-review-note"
               rows={2}
               value={message}
-              onChange={(e) => setMessage(e.target.value)}
+              onChange={(e) => {
+                setMessage(e.target.value);
+                persistDraft({ message: e.target.value });
+              }}
               placeholder={t('review.actions.summaryPlaceholder')}
               className="rounded-lg border border-amber-700/60 bg-stone-950 px-3 py-1.5 text-sm text-stone-100"
             />
@@ -361,11 +431,11 @@ export function ReviewDeliverablesTab({ task }: { task: TaskDetail }) {
                       aria-label={t('review.actions.removeComment', {
                         label: comment.artifactLabel,
                       })}
-                      onClick={() =>
-                        setDraftComments((prev) =>
-                          prev.filter((c) => c.localId !== comment.localId),
-                        )
-                      }
+                      onClick={() => {
+                        const next = draftComments.filter((c) => c.localId !== comment.localId);
+                        setDraftComments(next);
+                        persistDraft({ draftComments: next });
+                      }}
                       className="shrink-0 rounded-md p-1 text-stone-400 hover:bg-stone-800 hover:text-stone-100"
                     >
                       <X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -380,7 +450,10 @@ export function ReviewDeliverablesTab({ task }: { task: TaskDetail }) {
             <input
               type="checkbox"
               checked={preferSame}
-              onChange={(e) => setPreferSame(e.target.checked)}
+              onChange={(e) => {
+                setPreferSame(e.target.checked);
+                persistDraft({ preferSame: e.target.checked });
+              }}
               className="h-4 w-4 accent-amber-500"
             />
             {submitter

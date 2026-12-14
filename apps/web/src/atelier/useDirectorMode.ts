@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_ARTISAN_SCOPES,
   createEmptyUsageRollup,
@@ -185,23 +185,30 @@ export function useDirectorMode(
   const [frameIndex, setFrameIndex] = useState(0);
   const [loupeOpen, setLoupeOpen] = useState(false);
 
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+  const liveArtisansRef = useRef(liveArtisans);
+  liveArtisansRef.current = liveArtisans;
+  const liveTasksRef = useRef(liveTasks);
+  liveTasksRef.current = liveTasks;
+
   const toggleEnabled = useCallback(() => {
-    setEnabled((prev) => {
-      if (!prev) {
-        setDemoArtisans(liveArtisans);
-        setDemoTasks(liveTasks);
-        setDemoBubbles([]);
-        setDemoCelebrations([]);
-        setDemoFailures([]);
-        setDemoScrollPickupHandles([]);
-      } else {
-        setPaused(false);
-        setSpeed(1);
-        setFrameIndex(0);
-      }
-      return !prev;
-    });
-  }, [liveArtisans, liveTasks]);
+    const nextEnabled = !enabledRef.current;
+    enabledRef.current = nextEnabled;
+    setEnabled(nextEnabled);
+    if (nextEnabled) {
+      setDemoArtisans(liveArtisansRef.current);
+      setDemoTasks(liveTasksRef.current);
+      setDemoBubbles([]);
+      setDemoCelebrations([]);
+      setDemoFailures([]);
+      setDemoScrollPickupHandles([]);
+    } else {
+      setPaused(false);
+      setSpeed(1);
+      setFrameIndex(0);
+    }
+  }, []);
 
   const spawnDemoCast = useCallback(() => {
     setDemoArtisans(DEMO_CAST);
@@ -327,10 +334,11 @@ export function useDirectorMode(
       failures: demoFailures,
     });
     if (demoScrollPickupHandles.length === 0) return base;
+    const pickupSet = new Set(demoScrollPickupHandles);
     return {
       ...base,
       artisans: base.artisans.map((art) =>
-        demoScrollPickupHandles.includes(art.handle)
+        pickupSet.has(art.handle)
           ? {
               ...art,
               station: 'scroll_board',

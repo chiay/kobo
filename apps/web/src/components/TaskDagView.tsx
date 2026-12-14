@@ -46,39 +46,57 @@ const NODE_TEXT_MAX_WIDTH = NODE_WIDTH - NODE_TEXT_X * 2;
  * little wide so fitted text keeps clear of the node edge in any
  * locale. A per-node clipPath backstops any underestimate.
  */
+function charWidthEm(char: string): number {
+  const code = char.codePointAt(0) ?? 0;
+  if (code >= 0x1100 && (code <= 0x115f || code >= 0x2e80)) return 1;
+  if ("iljtf.,:;|' ".includes(char)) return 0.34;
+  if ('mwMW'.includes(char)) return 0.92;
+  if (char >= 'A' && char <= 'Z') return 0.7;
+  if (char >= '0' && char <= '9') return 0.62;
+  if (char === '…') return 0.9;
+  return 0.58;
+}
+
 export function estimateNodeTextWidth(text: string, fontSize: number, semibold = false): number {
   let width = 0;
   for (const char of text) {
-    const code = char.codePointAt(0) ?? 0;
-    let em: number;
-    if (code >= 0x1100 && (code <= 0x115f || code >= 0x2e80)) em = 1;
-    else if ("iljtf.,:;|' ".includes(char)) em = 0.34;
-    else if ('mwMW'.includes(char)) em = 0.92;
-    else if (char >= 'A' && char <= 'Z') em = 0.7;
-    else if (char >= '0' && char <= '9') em = 0.62;
-    else if (char === '…') em = 0.9;
-    else em = 0.58;
-    width += em * fontSize;
+    width += charWidthEm(char) * fontSize;
   }
   return semibold ? width * 1.05 : width;
 }
 
-/** Ellipsize `text` until its estimated width fits the node. */
+/** Ellipsize `text` until its estimated width fits the node (O(L)). */
 export function fitNodeText(
   text: string,
   fontSize: number,
   semibold = false,
   maxWidth = NODE_TEXT_MAX_WIDTH,
 ): string {
-  if (estimateNodeTextWidth(text, fontSize, semibold) <= maxWidth) return text;
   const chars = Array.from(text);
-  while (
-    chars.length > 0 &&
-    estimateNodeTextWidth(`${chars.join('').trimEnd()}…`, fontSize, semibold) > maxWidth
-  ) {
-    chars.pop();
+  const scale = fontSize * (semibold ? 1.05 : 1);
+  const cumWidths = new Array<number>(chars.length + 1);
+  cumWidths[0] = 0;
+  for (let i = 0; i < chars.length; i += 1) {
+    cumWidths[i + 1] = cumWidths[i] + charWidthEm(chars[i]) * scale;
   }
-  return `${chars.join('').trimEnd()}…`;
+  if (cumWidths[chars.length] <= maxWidth) return text;
+  const ellipsisWidth = 0.9 * scale;
+  let end = chars.length;
+  while (end > 0) {
+    let trimmed = end;
+    while (trimmed > 0 && /\s/.test(chars[trimmed - 1])) {
+      trimmed -= 1;
+    }
+    if (cumWidths[trimmed] + ellipsisWidth <= maxWidth) {
+      return `${chars.slice(0, trimmed).join('')}…`;
+    }
+    end -= 1;
+  }
+  return '…';
+}
+
+function formatTransform(t: Transform): string {
+  return `translate(${t.x.toFixed(1)} ${t.y.toFixed(1)}) scale(${t.k.toFixed(4)})`;
 }
 
 /**
@@ -102,8 +120,10 @@ export function TaskDagView({ projectId }: { projectId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [criticalOnly, setCriticalOnly] = useState(false);
   const [hideCompleted, setHideCompleted] = useState(false);
-  const [transform, setTransform] = useState<Transform>(IDENTITY);
+  const transformRef = useRef<Transform>(IDENTITY);
+  const viewportGroupRef = useRef<SVGGElement | null>(null);
   const clipIdBase = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const sharedClipId = `${clipIdBase}-node-clip`;
   const requestSeqRef = useRef(0);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragRef = useRef<{
@@ -136,12 +156,17 @@ export function TaskDagView({ projectId }: { projectId: string }) {
     }
   }, [projectId]);
 
+  const syncViewportTransform = useCallback((t: Transform) => {
+    transformRef.current = t;
+    viewportGroupRef.current?.setAttribute('transform', formatTransform(t));
+  }, []);
+
   useEffect(() => {
     setLoading(true);
     setGraph(null);
-    setTransform(IDENTITY);
+    syncViewportTransform(IDENTITY);
     void load();
-  }, [load]);
+  }, [load, syncViewportTransform]);
 
   // Refresh on task lifecycle events (debounced: instantiation and
   // schedule firings emit bursts).
@@ -227,9 +252,12 @@ export function TaskDagView({ projectId }: { projectId: string }) {
   }, []);
   const applyTransform = useCallback(
     (next: Transform | ((prev: Transform) => Transform)) => {
-      setTransform((prev) => clampTransform(typeof next === 'function' ? next(prev) : next));
+      const clamped = clampTransform(
+        typeof next === 'function' ? next(transformRef.current) : next,
+      );
+      syncViewportTransform(clamped);
     },
-    [clampTransform],
+    [clampTransform, syncViewportTransform],
   );
   const fitToView = useCallback(() => {
     const viewportWidth = svgRef.current?.clientWidth || 800;
@@ -267,10 +295,12 @@ export function TaskDagView({ projectId }: { projectId: string }) {
     [applyTransform],
   );
 
+  const hasCanvas = Boolean(graph && renderedNodes.length > 0);
+
   // Wheel zoom needs a non-passive listener to preventDefault.
   useEffect(() => {
     const svg = svgRef.current;
-    if (!svg) return;
+    if (!svg || !hasCanvas) return;
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
       const rect = svg.getBoundingClientRect();
@@ -281,7 +311,33 @@ export function TaskDagView({ projectId }: { projectId: string }) {
     };
     svg.addEventListener('wheel', onWheel, { passive: false });
     return () => svg.removeEventListener('wheel', onWheel);
-  }, [zoomBy, graph, renderedNodes.length]);
+  }, [zoomBy, hasCanvas]);
+
+  const preparedNodes = useMemo(() => {
+    const unassigned = t('common.unassigned');
+    const criticalLabel = t('dag.criticalPath');
+    const blockedLabel = t('dag.blocked');
+    return renderedNodes.map((node) => {
+      const pos = positions.get(node.id) ?? { x: PADDING, y: PADDING };
+      const statusLabel = t(`status.${node.status}`);
+      // Two meta lines: status · priority, then flags · assignee.
+      const metaLine = `${statusLabel} · ${t(`priority.${node.priority}`)}`;
+      const detailLine = [
+        ...(node.isCriticalPath ? [criticalLabel] : []),
+        ...(node.isBlocked ? [blockedLabel] : []),
+        node.assigneeId ?? unassigned,
+      ].join(' · ');
+      return {
+        node,
+        pos,
+        ariaLabel: t('dag.nodeAria', { title: node.title, status: statusLabel }),
+        tooltip: `${node.title}\n${metaLine} · ${detailLine}`,
+        fittedTitle: fitNodeText(node.title, 13, true),
+        fittedMeta: fitNodeText(metaLine, 11),
+        fittedDetail: fitNodeText(detailLine, 10),
+      };
+    });
+  }, [renderedNodes, positions, t]);
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
     const step = 48;
@@ -455,7 +511,7 @@ export function TaskDagView({ projectId }: { projectId: string }) {
                   pointerId: event.pointerId,
                   startX: event.clientX,
                   startY: event.clientY,
-                  origin: transform,
+                  origin: transformRef.current,
                 };
                 movedRef.current = false;
                 (event.target as Element).setPointerCapture?.(event.pointerId);
@@ -498,8 +554,11 @@ export function TaskDagView({ projectId }: { projectId: string }) {
                 >
                   <path d="M 0 0 L 10 5 L 0 10 z" fill={CRITICAL_COLOR} />
                 </marker>
+                <clipPath id={sharedClipId}>
+                  <rect width={NODE_WIDTH - 4} height={NODE_HEIGHT} rx={8} />
+                </clipPath>
               </defs>
-              <g transform={`translate(${transform.x} ${transform.y}) scale(${transform.k})`}>
+              <g ref={viewportGroupRef} transform={formatTransform(transformRef.current)}>
                 {renderedEdges.map((edge) => {
                   const from = positions.get(edge.fromTaskId);
                   const to = positions.get(edge.toTaskId);
@@ -520,45 +579,28 @@ export function TaskDagView({ projectId }: { projectId: string }) {
                     />
                   );
                 })}
-                {renderedNodes.map((node, nodeIndex) => {
-                  const pos = positions.get(node.id) ?? { x: PADDING, y: PADDING };
-                  const statusLabel = t(`status.${node.status}`);
-                  // Two meta lines: status · priority, then flags ·
-                  // assignee. One combined line overflowed the node
-                  // whenever a Task was both critical-path and
-                  // blocked. Every line is width-fitted regardless,
-                  // and the full text stays in the tooltip.
-                  const metaLine = `${statusLabel} · ${t(`priority.${node.priority}`)}`;
-                  const detailLine = [
-                    ...(node.isCriticalPath ? [t('dag.criticalPath')] : []),
-                    ...(node.isBlocked ? [t('dag.blocked')] : []),
-                    node.assigneeId ?? t('common.unassigned'),
-                  ].join(' · ');
-                  const clipId = `${clipIdBase}-node-${nodeIndex}`;
-                  return (
+                {preparedNodes.map(
+                  ({ node, pos, ariaLabel, tooltip, fittedTitle, fittedMeta, fittedDetail }) => (
                     <g
                       key={node.id}
                       role="button"
                       tabIndex={0}
-                      aria-label={t('dag.nodeAria', { title: node.title, status: statusLabel })}
+                      aria-label={ariaLabel}
                       transform={`translate(${pos.x} ${pos.y})`}
                       className="group cursor-pointer focus:outline-none"
                       onClick={() => {
                         // A pan drag ending on a node is not a click.
                         if (movedRef.current) return;
-                        void openTask(node.id);
+                        void actionsRef.current.openTask(node.id);
                       }}
                       onKeyDown={(event) => {
                         if (event.key === 'Enter' || event.key === ' ') {
                           event.preventDefault();
-                          void openTask(node.id);
+                          void actionsRef.current.openTask(node.id);
                         }
                       }}
                     >
-                      <title>{`${node.title}\n${metaLine} · ${detailLine}`}</title>
-                      <clipPath id={clipId}>
-                        <rect width={NODE_WIDTH - 4} height={NODE_HEIGHT} rx={8} />
-                      </clipPath>
+                      <title>{tooltip}</title>
                       <rect
                         className="group-focus-visible:stroke-amber-300 group-focus-visible:stroke-[3.5px]"
                         width={NODE_WIDTH}
@@ -569,20 +611,20 @@ export function TaskDagView({ projectId }: { projectId: string }) {
                         strokeWidth={node.isCriticalPath ? 2.5 : 1.25}
                         strokeDasharray={node.isBlocked && !node.isCriticalPath ? '5 3' : undefined}
                       />
-                      <g clipPath={`url(#${clipId})`}>
+                      <g clipPath={`url(#${sharedClipId})`}>
                         <text x={NODE_TEXT_X} y={22} fill="#f5f5f4" fontSize={13} fontWeight={600}>
-                          {fitNodeText(node.title, 13, true)}
+                          {fittedTitle}
                         </text>
                         <text x={NODE_TEXT_X} y={42} fill="#a8a29e" fontSize={11}>
-                          {fitNodeText(metaLine, 11)}
+                          {fittedMeta}
                         </text>
                         <text x={NODE_TEXT_X} y={57} fill="#78716c" fontSize={10}>
-                          {fitNodeText(detailLine, 10)}
+                          {fittedDetail}
                         </text>
                       </g>
                     </g>
-                  );
-                })}
+                  ),
+                )}
               </g>
             </svg>
           </div>

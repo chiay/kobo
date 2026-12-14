@@ -295,21 +295,58 @@ export class AxiosSseWorkshopTransport implements WorkshopTransport {
     return data;
   }
 
+  private async listAllPages<T>(
+    url: string,
+    baseParams: Record<string, unknown>,
+    startOffset = 0,
+  ): Promise<T[]> {
+    const pageSize = 500;
+    const first = await this.http.get<T[]>(url, {
+      params: { ...baseParams, limit: pageSize, offset: startOffset },
+    });
+    const all: T[] = [...first.data];
+    const hasMore = String(first.headers['x-has-more'] ?? '') === 'true';
+    if (!hasMore || first.data.length === 0 || startOffset >= 10_000) return all;
+
+    const totalHeader = Number(first.headers['x-total-count']);
+    if (Number.isFinite(totalHeader) && totalHeader > startOffset + first.data.length) {
+      const targetEnd = Math.min(totalHeader, 10_000 + pageSize);
+      const offsets: number[] = [];
+      for (let off = startOffset + first.data.length; off < targetEnd; off += pageSize) {
+        if (off > 10_000) break;
+        offsets.push(off);
+      }
+      if (offsets.length > 0) {
+        const rest = await Promise.all(
+          offsets.map((offset) =>
+            this.http.get<T[]>(url, {
+              params: { ...baseParams, limit: pageSize, offset },
+            }),
+          ),
+        );
+        for (const res of rest) {
+          all.push(...res.data);
+        }
+      }
+      return all;
+    }
+
+    let offset = startOffset + first.data.length;
+    for (;;) {
+      const response = await this.http.get<T[]>(url, {
+        params: { ...baseParams, limit: pageSize, offset },
+      });
+      all.push(...response.data);
+      const more = String(response.headers['x-has-more'] ?? '') === 'true';
+      if (!more || response.data.length === 0 || offset >= 10_000) return all;
+      offset += response.data.length;
+    }
+  }
+
   async listBlueprints(projectId?: string): Promise<TaskBlueprint[]> {
     // Page past the API default (100) via X-Has-More, like listTasks,
     // so the manager never silently hides Blueprints.
-    const pageSize = 500;
-    const all: TaskBlueprint[] = [];
-    let offset = 0;
-    for (;;) {
-      const response = await this.http.get<TaskBlueprint[]>('/blueprints', {
-        params: { ...(projectId ? { projectId } : {}), limit: pageSize, offset },
-      });
-      all.push(...response.data);
-      const hasMore = String(response.headers['x-has-more'] ?? '') === 'true';
-      if (!hasMore || response.data.length === 0 || offset >= 10_000) return all;
-      offset += response.data.length;
-    }
+    return this.listAllPages<TaskBlueprint>('/blueprints', projectId ? { projectId } : {});
   }
 
   async createBlueprint(input: CreateBlueprintInput): Promise<TaskBlueprint> {
@@ -341,19 +378,10 @@ export class AxiosSseWorkshopTransport implements WorkshopTransport {
   }
 
   async listSchedules(projectId: string): Promise<RecurringTaskSchedule[]> {
-    const pageSize = 500;
-    const all: RecurringTaskSchedule[] = [];
-    let offset = 0;
-    for (;;) {
-      const response = await this.http.get<RecurringTaskSchedule[]>(
-        `/projects/${encodeURIComponent(projectId)}/schedules`,
-        { params: { limit: pageSize, offset } },
-      );
-      all.push(...response.data);
-      const hasMore = String(response.headers['x-has-more'] ?? '') === 'true';
-      if (!hasMore || response.data.length === 0 || offset >= 10_000) return all;
-      offset += response.data.length;
-    }
+    return this.listAllPages<RecurringTaskSchedule>(
+      `/projects/${encodeURIComponent(projectId)}/schedules`,
+      {},
+    );
   }
 
   async createSchedule(
@@ -397,18 +425,7 @@ export class AxiosSseWorkshopTransport implements WorkshopTransport {
     // The API defaults to a 500-Task page (M7) and reports
     // X-Total-Count/X-Has-More headers. The dashboard needs the whole
     // Project, so page through instead of silently truncating at 500.
-    const pageSize = 500;
-    const all: Task[] = [];
-    let offset = query.offset ?? 0;
-    for (;;) {
-      const response = await this.http.get<Task[]>('/tasks', {
-        params: { ...query, limit: pageSize, offset },
-      });
-      all.push(...response.data);
-      const hasMore = String(response.headers['x-has-more'] ?? '') === 'true';
-      if (!hasMore || response.data.length === 0 || offset >= 10_000) return all;
-      offset += response.data.length;
-    }
+    return this.listAllPages<Task>('/tasks', query, query.offset ?? 0);
   }
 
   async getTask(taskId: string): Promise<TaskDetail> {

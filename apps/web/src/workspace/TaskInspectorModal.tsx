@@ -347,6 +347,26 @@ function TaskInspectorStatusBar() {
   );
 }
 
+interface EditDraft {
+  title: string;
+  description: string;
+  priority: TaskPriority;
+  preferred: string;
+  routingMode: RoutingMode;
+  budget: string;
+}
+
+function createEditDraft(task: TaskDetail): EditDraft {
+  return {
+    title: task.title,
+    description: task.description,
+    priority: task.priority,
+    preferred: (task.preferredCapabilities ?? []).join(', '),
+    routingMode: task.routingMode ?? 'strict',
+    budget: task.budgetUsd != null ? String(task.budgetUsd) : '',
+  };
+}
+
 function TaskInspectorEditForm() {
   const { t } = useTranslation();
   const task = useInspectedTask();
@@ -356,35 +376,19 @@ function TaskInspectorEditForm() {
   } = useWorkshop();
 
   const isReadOnly = isTerminalTaskStatus(task.status) || Boolean(task.archivedAt);
-  const [editTitle, setEditTitle] = useState(task.title);
-  const [editDescription, setEditDescription] = useState(task.description);
-  const [editPriority, setEditPriority] = useState<TaskPriority>(task.priority);
-  const [editPreferred, setEditPreferred] = useState((task.preferredCapabilities ?? []).join(', '));
-  const [editRoutingMode, setEditRoutingMode] = useState<RoutingMode>(task.routingMode ?? 'strict');
-  const [editBudget, setEditBudget] = useState(
-    task.budgetUsd != null ? String(task.budgetUsd) : '',
-  );
+  const [draft, setDraft] = useState<EditDraft | null>(null);
   const [isEditingDescription, setIsEditingDescription] = useState(false);
-  const [isDirty, setIsDirty] = useState(false);
 
-  useEffect(() => {
-    if (!isDirty) {
-      setEditTitle(task.title);
-      setEditDescription(task.description);
-      setEditPriority(task.priority);
-      setEditPreferred((task.preferredCapabilities ?? []).join(', '));
-      setEditRoutingMode(task.routingMode ?? 'strict');
-      setEditBudget(task.budgetUsd != null ? String(task.budgetUsd) : '');
-    }
-  }, [
-    task.title,
-    task.description,
-    task.priority,
-    task.preferredCapabilities,
-    task.routingMode,
-    task.budgetUsd,
-    isDirty,
-  ]);
+  const editTitle = draft?.title ?? task.title;
+  const editDescription = draft?.description ?? task.description;
+  const editPriority = draft?.priority ?? task.priority;
+  const editPreferred = draft?.preferred ?? (task.preferredCapabilities ?? []).join(', ');
+  const editRoutingMode = draft?.routingMode ?? task.routingMode ?? 'strict';
+  const editBudget = draft?.budget ?? (task.budgetUsd != null ? String(task.budgetUsd) : '');
+
+  const updateDraft = (patch: Partial<EditDraft>) => {
+    setDraft((prev) => ({ ...(prev ?? createEditDraft(task)), ...patch }));
+  };
 
   const showDescriptionEditor = isEditingDescription && !isReadOnly;
 
@@ -402,7 +406,7 @@ function TaskInspectorEditForm() {
       routingMode: editRoutingMode,
       budgetUsd: editBudget.trim() === '' ? null : Number(editBudget),
     });
-    setIsDirty(false);
+    setDraft(null);
     setIsEditingDescription(false);
   };
 
@@ -419,10 +423,7 @@ function TaskInspectorEditForm() {
           required
           disabled={isReadOnly}
           value={editTitle}
-          onChange={(e) => {
-            setEditTitle(e.target.value);
-            setIsDirty(true);
-          }}
+          onChange={(e) => updateDraft({ title: e.target.value })}
           className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100 disabled:cursor-not-allowed disabled:opacity-70"
         />
       </div>
@@ -492,10 +493,7 @@ function TaskInspectorEditForm() {
             name="description"
             rows={5}
             value={editDescription}
-            onChange={(e) => {
-              setEditDescription(e.target.value);
-              setIsDirty(true);
-            }}
+            onChange={(e) => updateDraft({ description: e.target.value })}
             className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100"
           />
         ) : (
@@ -521,10 +519,7 @@ function TaskInspectorEditForm() {
               type="text"
               disabled={isReadOnly}
               value={editPreferred}
-              onChange={(e) => {
-                setEditPreferred(e.target.value);
-                setIsDirty(true);
-              }}
+              onChange={(e) => updateDraft({ preferred: e.target.value })}
               className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100 disabled:opacity-70"
             />
           </div>
@@ -536,10 +531,7 @@ function TaskInspectorEditForm() {
               id="edit-routing-mode"
               disabled={isReadOnly}
               value={editRoutingMode}
-              onChange={(e) => {
-                setEditRoutingMode(e.target.value as RoutingMode);
-                setIsDirty(true);
-              }}
+              onChange={(e) => updateDraft({ routingMode: e.target.value as RoutingMode })}
               className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100 disabled:opacity-70"
             >
               <option value="strict">{t('task.routing.strict')}</option>
@@ -557,10 +549,7 @@ function TaskInspectorEditForm() {
               step="0.01"
               disabled={isReadOnly}
               value={editBudget}
-              onChange={(e) => {
-                setEditBudget(e.target.value);
-                setIsDirty(true);
-              }}
+              onChange={(e) => updateDraft({ budget: e.target.value })}
               className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100 disabled:opacity-70"
             />
           </div>
@@ -577,10 +566,7 @@ function TaskInspectorEditForm() {
             name="priority"
             disabled={isReadOnly}
             value={editPriority}
-            onChange={(e) => {
-              setEditPriority(Number(e.target.value) as TaskPriority);
-              setIsDirty(true);
-            }}
+            onChange={(e) => updateDraft({ priority: Number(e.target.value) as TaskPriority })}
             className="rounded-lg border border-stone-700 bg-stone-950 px-3 py-1.5 text-sm text-stone-100 disabled:cursor-not-allowed disabled:opacity-70"
           >
             {TASK_PRIORITIES.map((p) => (
@@ -669,7 +655,7 @@ export function TaskInspectorModal() {
               <>
                 <TaskInspectorHandoffsPanel />
                 <TaskOutcomeCallouts task={selectedTask} />
-                <TaskInspectorEditForm />
+                <TaskInspectorEditForm key={selectedTask.id} />
                 <TaskSubtasksSection task={selectedTask} />
                 <TaskActivitySection task={selectedTask} />
               </>

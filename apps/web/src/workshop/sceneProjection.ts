@@ -117,47 +117,90 @@ export function projectWorkshopScene(input: {
   const failures = input.failures ?? [];
   const errands = input.errands ?? [];
 
-  const activeTasks = input.tasks.filter((t) => !t.archivedAt);
-  const scrollTasks = activeTasks.filter((t) => t.status === 'pending' || t.status === 'ready');
-  const workbenchTasks = activeTasks.filter((t) => t.status === 'in_progress');
-  const reviewTasks = activeTasks.filter((t) => t.status === 'awaiting_review');
-  const completedTasks = activeTasks.filter((t) => t.status === 'completed');
+  const scrollTaskIds: string[] = [];
+  const workbenchTaskIds: string[] = [];
+  const reviewTaskIds: string[] = [];
+  const completedTaskIds: string[] = [];
+  const inProgressByAssignee = new Map<string, Task | TaskSummary>();
+  const reviewByAssignee = new Map<string, Task | TaskSummary>();
 
-  const reviewLanternLit = reviewTasks.length > 0;
-  const pinnedScrollCount = Math.min(12, scrollTasks.length);
-  const stackedArtifactCount = Math.min(12, completedTasks.length);
+  for (const t of input.tasks) {
+    if (t.archivedAt) continue;
+    switch (t.status) {
+      case 'pending':
+      case 'ready':
+        scrollTaskIds.push(t.id);
+        break;
+      case 'in_progress':
+        workbenchTaskIds.push(t.id);
+        if (t.assigneeId && !inProgressByAssignee.has(t.assigneeId)) {
+          inProgressByAssignee.set(t.assigneeId, t);
+        }
+        break;
+      case 'awaiting_review':
+        reviewTaskIds.push(t.id);
+        if (t.assigneeId && !reviewByAssignee.has(t.assigneeId)) {
+          reviewByAssignee.set(t.assigneeId, t);
+        }
+        break;
+      case 'completed':
+        completedTaskIds.push(t.id);
+        break;
+    }
+  }
+
+  const activeBubbleByHandle = new Map<string, StatusBubbleRecord>();
+  for (const b of bubbles) {
+    if (b.expiresAtMs > nowMs) activeBubbleByHandle.set(b.artisanHandle, b);
+  }
+  const celebratingHandles = new Set<string>();
+  for (const c of celebrations) {
+    if (c.expiresAtMs > nowMs) celebratingHandles.add(c.artisanHandle);
+  }
+  const activeFailureByHandle = new Map<string, FailureRecord>();
+  for (const f of failures) {
+    if (f.expiresAtMs > nowMs) activeFailureByHandle.set(f.artisanHandle, f);
+  }
+  const activeErrandByHandle = new Map<string, ErrandTransitionRecord>();
+  for (const e of errands) {
+    if (e.expiresAtMs > nowMs) activeErrandByHandle.set(e.artisanHandle, e);
+  }
+
+  const reviewLanternLit = reviewTaskIds.length > 0;
+  const pinnedScrollCount = Math.min(12, scrollTaskIds.length);
+  const stackedArtifactCount = Math.min(12, completedTaskIds.length);
 
   const stations: Record<WorkshopStation, ProjectedStation> = {
     scroll_board: {
       id: 'scroll_board',
       label: STATION_META.scroll_board.label,
       japaneseLabel: STATION_META.scroll_board.jp,
-      taskIds: scrollTasks.map((t) => t.id),
-      count: scrollTasks.length,
+      taskIds: scrollTaskIds,
+      count: scrollTaskIds.length,
       lanternLit: false,
     },
     workbenches: {
       id: 'workbenches',
       label: STATION_META.workbenches.label,
       japaneseLabel: STATION_META.workbenches.jp,
-      taskIds: workbenchTasks.map((t) => t.id),
-      count: workbenchTasks.length,
-      lanternLit: workbenchTasks.length > 0,
+      taskIds: workbenchTaskIds,
+      count: workbenchTaskIds.length,
+      lanternLit: workbenchTaskIds.length > 0,
     },
     review_counter: {
       id: 'review_counter',
       label: STATION_META.review_counter.label,
       japaneseLabel: STATION_META.review_counter.jp,
-      taskIds: reviewTasks.map((t) => t.id),
-      count: reviewTasks.length,
+      taskIds: reviewTaskIds,
+      count: reviewTaskIds.length,
       lanternLit: reviewLanternLit,
     },
     completed_shelf: {
       id: 'completed_shelf',
       label: STATION_META.completed_shelf.label,
       japaneseLabel: STATION_META.completed_shelf.jp,
-      taskIds: completedTasks.map((t) => t.id),
-      count: completedTasks.length,
+      taskIds: completedTaskIds,
+      count: completedTaskIds.length,
       lanternLit: false,
     },
   };
@@ -165,20 +208,12 @@ export function projectWorkshopScene(input: {
   let teaHearthCount = 0;
 
   const projectedArtisans: ProjectedArtisan[] = input.artisans.map((artisan) => {
-    const inProgressTask = workbenchTasks.find((t) => t.assigneeId === artisan.handle);
-    const reviewTask = reviewTasks.find((t) => t.assigneeId === artisan.handle);
-    const activeBubble = bubbles
-      .filter((b) => b.artisanHandle === artisan.handle && b.expiresAtMs > nowMs)
-      .at(-1);
-    const isCelebrating = celebrations.some(
-      (c) => c.artisanHandle === artisan.handle && c.expiresAtMs > nowMs,
-    );
-    const activeFailure = failures
-      .filter((f) => f.artisanHandle === artisan.handle && f.expiresAtMs > nowMs)
-      .at(-1);
-    const activeErrand = errands
-      .filter((e) => e.artisanHandle === artisan.handle && e.expiresAtMs > nowMs)
-      .at(-1);
+    const inProgressTask = inProgressByAssignee.get(artisan.handle);
+    const reviewTask = reviewByAssignee.get(artisan.handle);
+    const activeBubble = activeBubbleByHandle.get(artisan.handle);
+    const isCelebrating = celebratingHandles.has(artisan.handle);
+    const activeFailure = activeFailureByHandle.get(artisan.handle);
+    const activeErrand = activeErrandByHandle.get(artisan.handle);
 
     const alcove = archetypeToAlcove(artisan.spriteConfig.archetype);
     let station: WorkshopStation = 'scroll_board';
