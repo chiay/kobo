@@ -41,6 +41,8 @@ export const zhTW: TranslationSchema = {
     artisans: '工匠 ({{count}})',
     projectSettings: '專案設定',
     schedules: '定期排程',
+    tour: '導覽',
+    tourAria: '開啟工坊導覽',
     languageLabel: '語言',
   },
   common: {
@@ -829,5 +831,63 @@ export const zhTW: TranslationSchema = {
     caveats: '注意事項',
     nextSteps: '下一步',
     artifacts: '交付物',
+  },
+  tour: {
+    launcher: {
+      title: '歡迎來到 Kobo (工房)',
+      relaunchTitle: '工坊導覽',
+      subtitle: '透過唯讀導覽快速認識工坊舞台、任務頁面與大工房——不會更動你專案中的任何資料。',
+      quickTitle: '快速導覽',
+      quickBadge: '4 步',
+      quickDescription: '快速瀏覽工坊舞台、新增任務與連線 MCP 工匠、任務頁面以及大工房的核心流程。',
+      fullTitle: '完整導覽',
+      fullBadge: '7 步',
+      fullDescription:
+        '完整介紹每個關鍵區域，包括審核櫃台、工頭控制項、劇本、定期排程以及隨時重新開啟導覽。',
+      skip: '略過',
+      close: '關閉',
+    },
+    controls: {
+      stepProgress: '第 {{current}} / {{total}} 步',
+      back: '上一步',
+      next: '下一步',
+      finish: '完成',
+      skip: '略過',
+      closeAria: '關閉工坊導覽',
+    },
+    steps: {
+      workshopStage: {
+        title: '工坊舞台',
+        body: '即時觀察工匠在五個工位（任務卷軸板、工作台、審核櫃台、成品陳列架與圍爐裏）之間穿梭。點擊工匠或卷軸可檢視即時進度，也能使用縮時重播回顧歷程或開啟像素音景。',
+      },
+      reviewCounter: {
+        title: '審核櫃台與審核佇列',
+        body: '當琥珀色審核燈籠亮起時，代表有工匠正在等待工頭檢視。開啟審核佇列即可檢視分類交付物與驗收清單，並選擇核准並完成或請求修改。',
+      },
+      commissionWork: {
+        title: '發佈任務與切換專案',
+        body: '點擊「+ 新增任務」可設定所需能力、標籤、前置相依與審核需求；你也能隨時在頂部列切換或建立專案。',
+      },
+      commissionAndArtisans: {
+        title: '發佈任務與連線工匠',
+        body: '點擊「+ 新增任務」為目前專案新增工作，在頂部列切換專案，並開啟「工匠」核發 API 金鑰、透過 MCP 連線自主 AI 工匠。',
+      },
+      artisansAndControls: {
+        title: '工匠與工頭控制項',
+        body: '在「工匠」中管理 MCP API 金鑰、權限範圍、允許的專案與能力標籤。旁邊的頂部列入口可設定專案設定（審核策略與劇本）、定期排程、遙測、Webhook 與存取控制。',
+      },
+      tasksPage: {
+        title: '任務頁面、檢視與任務藍圖',
+        body: '在樹狀、看板、表格與 DAG 檢視之間切換以追蹤相依關係與關鍵路徑；在活躍、已封存、全部範圍中瀏覽任務封存，或透過「從藍圖新建」批次建立任務樹。',
+      },
+      atelier: {
+        title: '大工房、導演模式與像素放大鏡',
+        body: '進入全畫幅的大工房微縮場景近距離欣賞工匠工序。開啟導演模式可在不更動真實任務的前提下排演示範動作，並以像素放大鏡逐幀檢視動畫細節。',
+      },
+      relaunchAnytime: {
+        title: '隨時重新開啟工坊導覽',
+        body: '無論身處工坊舞台、任務頁面或大工房，都能隨時點擊頂部列的「導覽」按鈕，再次啟動快速導覽或完整導覽。',
+      },
+    },
   },
 };

@@ -39,6 +39,8 @@ export const en = {
     artisans: 'Artisans ({{count}})',
     projectSettings: 'Project Settings',
     schedules: 'Schedules',
+    tour: 'Tour',
+    tourAria: 'Open Workshop Tour',
     languageLabel: 'Language',
   },
   common: {
@@ -835,6 +837,66 @@ export const en = {
     caveats: 'Caveats',
     nextSteps: 'Next steps',
     artifacts: 'Artifacts',
+  },
+  tour: {
+    launcher: {
+      title: 'Welcome to Kobo (工房)',
+      relaunchTitle: 'Workshop Tour',
+      subtitle:
+        'Take a read-only guided tour of the Workshop Stage, Tasks Page, and Atelier — nothing in your Project will be changed.',
+      quickTitle: 'Quick Tour',
+      quickBadge: '4 steps',
+      quickDescription:
+        'A fast overview of the Workshop Stage, commissioning Tasks & MCP Artisans, the Tasks Page, and the Atelier.',
+      fullTitle: 'Full Tour',
+      fullBadge: '7 steps',
+      fullDescription:
+        'Covers every major stop including the Review Counter, Foreman controls, Playbooks, Schedules, and relaunching anytime.',
+      skip: 'Skip',
+      close: 'Close',
+    },
+    controls: {
+      stepProgress: 'Step {{current}} of {{total}}',
+      back: 'Back',
+      next: 'Next',
+      finish: 'Finish',
+      skip: 'Skip',
+      closeAria: 'Close Workshop Tour',
+    },
+    steps: {
+      workshopStage: {
+        title: 'Workshop Stage',
+        body: 'Watch Artisans move across five live stations — Scroll Board, Workbenches, Review Counter, Completed Shelf, and Tea Hearth. Click sprites or scrolls to inspect live work, scrub history with Time-Lapse Replay, or toggle Pixel Soundscape.',
+      },
+      reviewCounter: {
+        title: 'Review Counter & Review Queue',
+        body: 'When the amber lantern lights up, an Artisan is waiting for Foreman inspection. Open the Review Queue to inspect typed Deliverables, check off acceptance checklist items, and Approve & Complete or Request Changes.',
+      },
+      commissionWork: {
+        title: 'Commission Tasks & Switch Projects',
+        body: 'Use + New Task to commission work with capabilities, tags, dependencies, or review requirements, and switch or create Projects from the header at any time.',
+      },
+      commissionAndArtisans: {
+        title: 'Commission Work & Connect Artisans',
+        body: 'Click + New Task to add work to the active Project, switch Projects in the header, and open Artisans to issue API keys and connect autonomous AI Artisans over MCP.',
+      },
+      artisansAndControls: {
+        title: 'Artisans & Foreman Controls',
+        body: 'Manage Artisan MCP API keys, scopes, Allowed Projects, and capabilities in Artisans. Nearby header controls configure Project Settings (Review Policy and Playbooks), Recurring Schedules, Telemetry, Webhooks, and Access.',
+      },
+      tasksPage: {
+        title: 'Tasks Page, Views & Blueprints',
+        body: 'Switch between Tree, Kanban, Table, and DAG views to inspect dependencies and critical paths, browse the Task Archive across Active, Archived, and All scopes, or launch multi-task trees via New from Blueprint.',
+      },
+      atelier: {
+        title: 'Atelier, Director Mode & Sprite Loupe',
+        body: 'Step into the full-room Atelier diorama to watch Artisans craft up close. Enable Director Mode to rehearse choreography beats without altering real Tasks, and open Sprite Loupe to inspect individual animation frames.',
+      },
+      relaunchAnytime: {
+        title: 'Relaunch the Workshop Tour Anytime',
+        body: 'Use the Tour button in the header from any space — Workshop Stage, Tasks Page, or Atelier — whenever you want to revisit the Quick Tour or Full Tour.',
+      },
+    },
   },
 } as const;
 

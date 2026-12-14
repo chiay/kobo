@@ -81,6 +81,7 @@ export function WorkshopStage({
   return (
     <section
       aria-label={t('stage.ariaLabel')}
+      data-tour-id="workshop-stage"
       className="overflow-hidden rounded-xl border border-stone-800 bg-stone-900/70 shadow-lg"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800 px-3 py-2.5 sm:px-4">
@@ -104,6 +105,7 @@ export function WorkshopStage({
             <button
               key={st.id}
               type="button"
+              data-tour-id={st.id === 'review_counter' ? 'review-counter' : undefined}
               onClick={() => onSelectStation(st.id)}
               className={`shrink-0 rounded-md border px-2 py-1 text-xs transition focus-visible:outline-2 focus-visible:outline-amber-400 ${
                 st.id === 'review_counter' && st.lanternLit

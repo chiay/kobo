@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import i18n from '../i18n';
@@ -617,7 +617,15 @@ class FakeWorkshopTransport implements WorkshopTransport {
 }
 
 describe('Dashboard & Workshop Stage Seam', () => {
+  beforeEach(() => {
+    window.localStorage.setItem(
+      'kobo:tour:state',
+      JSON.stringify({ status: 'completed', track: 'quick', version: 1 }),
+    );
+  });
+
   afterEach(async () => {
+    window.localStorage.removeItem('kobo:tour:state');
     window.history.pushState({}, '', '/');
     await i18n.changeLanguage('en');
   });
@@ -3134,8 +3142,16 @@ async function flushFakeTimerMicrotasks() {
 }
 
 describe('Frontend SSE Reconnect & Boot Recovery Seam', () => {
+  beforeEach(() => {
+    window.localStorage.setItem(
+      'kobo:tour:state',
+      JSON.stringify({ status: 'completed', track: 'quick', version: 1 }),
+    );
+  });
+
   afterEach(() => {
     cleanup();
+    window.localStorage.removeItem('kobo:tour:state');
     vi.restoreAllMocks();
     vi.useRealTimers();
     MockEventSource.instances = [];

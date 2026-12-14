@@ -145,6 +145,7 @@ export function AtelierPage({ onBackToDashboard, onNavigate }: AtelierPageProps)
             </div>
             <WorkspaceHeader.ProjectSwitcher />
             <WorkspaceHeader.LanguageSwitcher />
+            <WorkspaceHeader.TourTrigger />
           </div>
         </div>
       </header>
@@ -153,19 +154,21 @@ export function AtelierPage({ onBackToDashboard, onNavigate }: AtelierPageProps)
         aria-label={t('atelier.ariaLabel')}
         className="mx-auto max-w-7xl space-y-4 px-3 py-4 sm:px-6"
       >
-        <DirectorToolbar
-          enabled={director.enabled}
-          speed={director.speed}
-          paused={director.paused}
-          loupeOpen={director.loupeOpen}
-          onToggleEnabled={director.toggleEnabled}
-          onSpawnDemoCast={director.spawnDemoCast}
-          onTriggerBeat={(beat) => director.triggerBeat(beat, selectedArtisan?.id ?? null)}
-          onSetSpeed={director.setSpeed}
-          onTogglePaused={director.togglePaused}
-          onStepFrame={director.stepFrame}
-          onToggleLoupe={director.toggleLoupe}
-        />
+        <div data-tour-id="atelier-director">
+          <DirectorToolbar
+            enabled={director.enabled}
+            speed={director.speed}
+            paused={director.paused}
+            loupeOpen={director.loupeOpen}
+            onToggleEnabled={director.toggleEnabled}
+            onSpawnDemoCast={director.spawnDemoCast}
+            onTriggerBeat={(beat) => director.triggerBeat(beat, selectedArtisan?.id ?? null)}
+            onSetSpeed={director.setSpeed}
+            onTogglePaused={director.togglePaused}
+            onStepFrame={director.stepFrame}
+            onToggleLoupe={director.toggleLoupe}
+          />
+        </div>
 
         {/* Station Counters & Reactive Prop Indicators */}
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-800 bg-stone-900/70 px-3 py-2.5 sm:px-4">

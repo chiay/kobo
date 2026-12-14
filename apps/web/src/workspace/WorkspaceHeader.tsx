@@ -4,6 +4,7 @@ import {
   CalendarClock,
   ClipboardList,
   Columns2,
+  Compass,
   Hammer,
   KeyRound,
   Lamp,
@@ -17,6 +18,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { SUPPORTED_LANGUAGES } from '../i18n';
+import { useTour } from '../tour';
 import type { KoboRoute } from './usePathnameRoute';
 import { useWorkshop, type WorkspaceView } from './WorkshopContext';
 
@@ -161,6 +163,25 @@ function WorkspaceHeaderCredential() {
   );
 }
 
+function WorkspaceHeaderTourTrigger() {
+  const { t } = useTranslation();
+  const { openLauncher } = useTour();
+
+  return (
+    <button
+      type="button"
+      onClick={openLauncher}
+      aria-label={t('header.tourAria')}
+      title={t('header.tourAria')}
+      data-tour-id="tour-trigger"
+      className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 px-2.5 py-1.5 text-xs font-medium text-stone-200 hover:border-amber-500/60 hover:bg-stone-800 hover:text-amber-200 focus-visible:outline-2 focus-visible:outline-amber-300 sm:px-3 sm:py-2 sm:text-sm"
+    >
+      <Compass className="h-4 w-4 text-amber-400" aria-hidden="true" />
+      <span className="hidden sm:inline">{t('header.tour')}</span>
+    </button>
+  );
+}
+
 function WorkspaceHeaderPrimaryActions({ onOpenAtelier }: { onOpenAtelier?: () => void } = {}) {
   const { t } = useTranslation();
   const {
@@ -205,8 +226,10 @@ function WorkspaceHeaderPrimaryActions({ onOpenAtelier }: { onOpenAtelier?: () =
         </button>
       )}
       <WorkspaceHeaderCredential />
+      <WorkspaceHeaderTourTrigger />
       <button
         type="button"
+        data-tour-id="new-task"
         onClick={() => openModal('createTask')}
         className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-stone-950 hover:bg-amber-500 focus-visible:outline-2 focus-visible:outline-amber-300 sm:px-3.5 sm:py-2 sm:text-sm"
       >
@@ -407,6 +430,7 @@ function WorkspaceHeaderModalTriggers() {
       </button>
       <button
         type="button"
+        data-tour-id="artisans-trigger"
         onClick={() => openModal('artisans')}
         className="inline-flex items-center gap-1.5 rounded-lg border border-stone-700 px-2.5 py-1.5 text-xs text-stone-200 hover:bg-stone-800 sm:px-3 sm:py-2 sm:text-sm"
       >
@@ -469,4 +493,5 @@ export const WorkspaceHeader = {
   ProjectSwitcher: WorkspaceHeaderProjectSwitcher,
   LanguageSwitcher: WorkspaceHeaderLanguageSwitcher,
   ModalTriggers: WorkspaceHeaderModalTriggers,
+  TourTrigger: WorkspaceHeaderTourTrigger,
 };

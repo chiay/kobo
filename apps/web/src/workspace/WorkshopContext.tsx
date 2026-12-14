@@ -91,6 +91,7 @@ export interface WorkshopState {
   /** Handle of the Artisan whose Stream drawer is open, if any. */
   artisanStreamHandle: string | null;
   replay: WorkshopReplay;
+  hasInitialBootSucceeded: boolean;
 }
 
 export interface WorkshopActions {
@@ -106,6 +107,7 @@ export interface WorkshopActions {
   setCredential: (token: string | null, kind: WorkshopCredentialKind) => Promise<void>;
   openModal: (modal: WorkshopModalId) => void;
   closeModal: () => void;
+  closeAllOverlays: () => void;
   selectStation: (station: WorkshopStation) => void;
   selectArtisanFromStage: (artisanId: string, activeTaskId: string | null) => void;
   createProject: (input: CreateProjectInput) => Promise<boolean>;
