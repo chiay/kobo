@@ -41,6 +41,8 @@ export const zhCN: TranslationSchema = {
     artisans: '工匠 ({{count}})',
     projectSettings: '项目设置',
     schedules: '定期计划',
+    tour: '导览',
+    tourAria: '打开工坊导览',
     languageLabel: '语言',
   },
   common: {
@@ -829,5 +831,63 @@ export const zhCN: TranslationSchema = {
     caveats: '注意事项',
     nextSteps: '下一步',
     artifacts: '交付物',
+  },
+  tour: {
+    launcher: {
+      title: '欢迎来到 Kobo (工房)',
+      relaunchTitle: '工坊导览',
+      subtitle: '通过只读导览快速了解工坊舞台、任务页面与大工房——不会修改你项目中的任何数据。',
+      quickTitle: '快速导览',
+      quickBadge: '4 步',
+      quickDescription: '快速浏览工坊舞台、新建任务与连接 MCP 工匠、任务页面以及大工房的核心流程。',
+      fullTitle: '完整导览',
+      fullBadge: '7 步',
+      fullDescription:
+        '全面介绍每个关键区域，包括审核柜台、工头控制项、剧本、定期计划以及随时重新开启导览。',
+      skip: '跳过',
+      close: '关闭',
+    },
+    controls: {
+      stepProgress: '第 {{current}} / {{total}} 步',
+      back: '上一步',
+      next: '下一步',
+      finish: '完成',
+      skip: '跳过',
+      closeAria: '关闭工坊导览',
+    },
+    steps: {
+      workshopStage: {
+        title: '工坊舞台',
+        body: '实时观察工匠在五个工位（任务卷轴板、工作台、审核柜台、成品陈列架与围炉里）之间穿梭。点击工匠或卷轴可查看实时进展，也可使用延时回放重温历史或开启像素音景。',
+      },
+      reviewCounter: {
+        title: '审核柜台与审核队列',
+        body: '当琥珀色审核灯笼亮起时，表示有工匠正在等待工头检视。打开审核队列即可查看分类交付物与验收清单，并选择批准并完成或请求修改。',
+      },
+      commissionWork: {
+        title: '发布任务与切换项目',
+        body: '点击「+ 新建任务」可配置所需能力、标签、前置依赖与审核要求；你也可以随时在顶部栏切换或新建项目。',
+      },
+      commissionAndArtisans: {
+        title: '发布任务与连接工匠',
+        body: '点击「+ 新建任务」向当前项目添加任务，在顶部栏切换项目，并打开「工匠」签发 API 密钥、通过 MCP 连接自主 AI 工匠。',
+      },
+      artisansAndControls: {
+        title: '工匠与工头控制项',
+        body: '在「工匠」中管理 MCP API 密钥、权限范围、允许的项目与能力标签。旁边的顶部栏入口可配置项目设置（审核策略与剧本）、定期计划、遥测、Webhook 与访问控制。',
+      },
+      tasksPage: {
+        title: '任务页面、视图与任务蓝图',
+        body: '在树形、看板、表格与 DAG 视图间切换以追踪依赖和关键路径；在活跃、已归档、全部范围中浏览任务归档，或通过「从蓝图新建」批量创建任务树。',
+      },
+      atelier: {
+        title: '大工房、导演模式与像素放大镜',
+        body: '进入全画幅的大工房微缩场景近距离欣赏工匠工序。开启导演模式可在不改动真实任务的前提下排演演示动作，并用像素放大镜逐帧检视动画细节。',
+      },
+      relaunchAnytime: {
+        title: '随时重新打开工坊导览',
+        body: '无论身处工坊舞台、任务页面还是大工房，都可随时点击顶部栏的「导览」按钮，再次开启快速导览或完整导览。',
+      },
+    },
   },
 };

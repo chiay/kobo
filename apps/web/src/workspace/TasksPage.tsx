@@ -80,7 +80,10 @@ export function TasksPage({ onNavigate }: TasksPageProps) {
       >
         <WorkspaceErrorBanner />
 
-        <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-stone-800 bg-stone-900/60 px-4 py-3">
+        <section
+          data-tour-id="tasks-toolbar"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-stone-800 bg-stone-900/60 px-4 py-3"
+        >
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-base font-bold text-amber-100 sm:text-lg">

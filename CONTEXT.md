@@ -163,3 +163,7 @@ _Avoid_: Idle queue, lobby, waiting room
 **Sprite Loupe**:
 The close-up inspection lens in the Atelier displaying an Artisan's animated portrait and individual choreography frames for detailed visual examination.
 _Avoid_: Debugger, asset viewer
+
+**Workshop Tour**:
+An interactive, non-mutating spotlight tour introducing first-time Foremen and Viewers to Kobo's spaces and controls across a Quick or Full track, dismissible on first visit and relaunchable anytime.
+_Avoid_: Tutorial, Onboarding, Walkthrough, FTUE

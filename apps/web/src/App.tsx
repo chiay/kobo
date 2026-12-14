@@ -8,6 +8,7 @@ import { ArtisanStreamDrawer } from './components/ArtisanStreamDrawer';
 import { ReviewQueueDrawer } from './components/ReviewQueueDrawer';
 import { TelemetryModal } from './components/TelemetryModal';
 import { WebhooksModal } from './components/WebhooksModal';
+import { TourProvider, WorkshopTourDialog, WorkshopTourOverlay } from './tour';
 import { CreateProjectModal } from './workspace/CreateProjectModal';
 import { CreateTaskModal } from './workspace/CreateTaskModal';
 import { ProjectSettingsModal } from './workspace/ProjectSettingsModal';
@@ -69,6 +70,8 @@ function WorkshopOverlays() {
           void actions.openTask(taskId);
         }}
       />
+      <WorkshopTourDialog />
+      <WorkshopTourOverlay />
     </>
   );
 }
@@ -82,34 +85,36 @@ export function App({
 
   return (
     <WorkshopProvider transport={transport} initialView={initialView}>
-      {route === '/atelier' ? (
-        <AtelierPage onBackToDashboard={() => navigate('/')} onNavigate={navigate} />
-      ) : route === '/tasks' ? (
-        <TasksPage onNavigate={navigate} />
-      ) : (
-        <div className="min-h-dvh bg-stone-950 text-stone-100">
-          <WorkspaceHeader.Root>
-            <WorkspaceHeader.TopBar>
-              <WorkspaceHeader.Brand />
-              <WorkspaceHeader.PrimaryActions />
-            </WorkspaceHeader.TopBar>
-            <WorkspaceHeader.Nav currentRoute="/" onNavigate={navigate} />
-            <WorkspaceHeader.Controls>
-              <WorkspaceHeader.ViewSwitcher />
-              <WorkspaceHeader.ProjectSwitcher />
-              <WorkspaceHeader.LanguageSwitcher />
-              <WorkspaceHeader.ModalTriggers />
-            </WorkspaceHeader.Controls>
-          </WorkspaceHeader.Root>
+      <TourProvider currentRoute={route} onNavigate={navigate}>
+        {route === '/atelier' ? (
+          <AtelierPage onBackToDashboard={() => navigate('/')} onNavigate={navigate} />
+        ) : route === '/tasks' ? (
+          <TasksPage onNavigate={navigate} />
+        ) : (
+          <div className="min-h-dvh bg-stone-950 text-stone-100">
+            <WorkspaceHeader.Root>
+              <WorkspaceHeader.TopBar>
+                <WorkspaceHeader.Brand />
+                <WorkspaceHeader.PrimaryActions />
+              </WorkspaceHeader.TopBar>
+              <WorkspaceHeader.Nav currentRoute="/" onNavigate={navigate} />
+              <WorkspaceHeader.Controls>
+                <WorkspaceHeader.ViewSwitcher />
+                <WorkspaceHeader.ProjectSwitcher />
+                <WorkspaceHeader.LanguageSwitcher />
+                <WorkspaceHeader.ModalTriggers />
+              </WorkspaceHeader.Controls>
+            </WorkspaceHeader.Root>
 
-          <main className="mx-auto max-w-7xl space-y-4 px-3 pb-24 pt-4 sm:space-y-5 sm:px-6 sm:pt-6 md:pb-6">
-            <WorkspaceErrorBanner />
-            <ActiveWorkspaceView onOpenAtelier={() => navigate('/atelier')} />
-          </main>
-        </div>
-      )}
+            <main className="mx-auto max-w-7xl space-y-4 px-3 pb-24 pt-4 sm:space-y-5 sm:px-6 sm:pt-6 md:pb-6">
+              <WorkspaceErrorBanner />
+              <ActiveWorkspaceView onOpenAtelier={() => navigate('/atelier')} />
+            </main>
+          </div>
+        )}
 
-      <WorkshopOverlays />
+        <WorkshopOverlays />
+      </TourProvider>
     </WorkshopProvider>
   );
 }

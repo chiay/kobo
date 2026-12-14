@@ -108,6 +108,7 @@ export function WorkshopProvider({
   const activeModalRef = useRef<WorkshopModalId | null>(null);
   const telemetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [isBootRetrying, setIsBootRetrying] = useState(false);
+  const [hasInitialBootSucceeded, setHasInitialBootSucceeded] = useState(false);
   const tRef = useRef(t);
   tRef.current = t;
   const unmountedRef = useRef(false);
@@ -225,6 +226,7 @@ export function WorkshopProvider({
           setScopedTasks(scopedList);
         }
         setErrorMessage(null);
+        setHasInitialBootSucceeded(true);
         clearWorkspaceRetry();
 
         const openTaskId = selectedTaskRef.current?.id;
@@ -596,6 +598,14 @@ export function WorkshopProvider({
       closeModal: () => {
         activeModalRef.current = null;
         setActiveModal(null);
+      },
+      closeAllOverlays: () => {
+        activeModalRef.current = null;
+        setActiveModal(null);
+        setSelectedTask(null);
+        setInspectorTab('details');
+        setReviewQueueOpen(false);
+        setArtisanStreamHandle(null);
       },
       selectStation: (station: WorkshopStation) => {
         if (station === 'review_counter') {
@@ -970,6 +980,7 @@ export function WorkshopProvider({
         inspectorTab,
         artisanStreamHandle,
         replay,
+        hasInitialBootSucceeded,
       },
       actions,
       meta: {
@@ -1015,6 +1026,7 @@ export function WorkshopProvider({
       inspectorTab,
       artisanStreamHandle,
       replay,
+      hasInitialBootSucceeded,
       actions,
       transport,
     ],

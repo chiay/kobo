@@ -41,13 +41,14 @@
 
 ## Workshop Spaces & Modes
 
-| Term                   | Definition                                                                                                                                                                                              |
-| :--------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Workshop Stage**     | The compact live visual overview embedded alongside task boards showing Artisans moving between stations as tasks progress.                                                                             |
-| **Tasks Page**         | Dedicated `/tasks` space (`SPEC-0003`) providing a recursive Task/Subtask tree, Kanban/Table/DAG views, and `Active`/`Archived`/`All` Task Archive tabs.                                                |
-| **Atelier (`大工房`)** | The dedicated full-room animated workshop space presenting rich craft details, close-up Artisan choreography, and environmental atmosphere, driven either by live workshop activity or Director Mode.   |
-| **Director Mode**      | An interactive rehearsal state within the Atelier where a Foreman triggers, scrubs, or inspects Artisan animations, station interactions, and workshop scenarios on demand without altering real Tasks. |
-| **Sprite Loupe**       | Close-up inspection panel in the Atelier showing an Artisan's animated 48×48 pixel portrait, frame-by-frame 16×32 animation strip, and playback speed/step controls.                                    |
+| Term                   | Definition                                                                                                                                                                                                                                                           |
+| :--------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Workshop Stage**     | The compact live visual overview embedded alongside task boards showing Artisans moving between stations as tasks progress.                                                                                                                                          |
+| **Tasks Page**         | Dedicated `/tasks` space (`SPEC-0003`) providing a recursive Task/Subtask tree, Kanban/Table/DAG views, and `Active`/`Archived`/`All` Task Archive tabs.                                                                                                             |
+| **Atelier (`大工房`)** | The dedicated full-room animated workshop space presenting rich craft details, close-up Artisan choreography, and environmental atmosphere, driven either by live workshop activity or Director Mode.                                                                |
+| **Director Mode**      | An interactive rehearsal state within the Atelier where a Foreman triggers, scrubs, or inspects Artisan animations, station interactions, and workshop scenarios on demand without altering real Tasks.                                                              |
+| **Sprite Loupe**       | Close-up inspection panel in the Atelier showing an Artisan's animated 48×48 pixel portrait, frame-by-frame 16×32 animation strip, and playback speed/step controls.                                                                                                 |
+| **Workshop Tour**      | Interactive, non-mutating spotlight onboarding across `/` → `/tasks` → `/atelier` with Quick (4-step) and Full (7-step) tracks; auto-prompted once per browser after initial boot, dismissible, and relaunchable anytime from the header (`SPEC-0004` / `ADR 0023`). |
 
 ## Workshop Stations (2D Pixel-Art Visualization)
 
