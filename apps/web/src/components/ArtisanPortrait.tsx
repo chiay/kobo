@@ -49,7 +49,7 @@ export function ArtisanPortrait({
     if (!ctx) return;
     const source = compileArtisanPortrait(resolved, expression, activeFrame);
     ctx.imageSmoothingEnabled = false;
-    ctx.clearRect(0, 0, 48, 48);
+    ctx.clearRect(0, 0, 96, 96);
     ctx.drawImage(source, 0, 0);
   }, [
     resolved.archetype,
@@ -66,8 +66,8 @@ export function ArtisanPortrait({
   return (
     <canvas
       ref={canvasRef}
-      width={48}
-      height={48}
+      width={96}
+      height={96}
       role={label ? 'img' : undefined}
       aria-label={label}
       aria-hidden={label ? undefined : true}

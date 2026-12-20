@@ -94,9 +94,9 @@ export const ja: TranslationSchema = {
   },
   archetype: {
     blacksmith: '鍛冶師',
-    scribe: '書記',
-    carpenter: '大工',
-    alchemist: '錬金術師',
+    scribe: '帳場係',
+    carpenter: '鞴大工',
+    alchemist: '土練り係',
   },
   skinTone: {
     porcelain: '白磁',
@@ -448,10 +448,10 @@ export const ja: TranslationSchema = {
     loupe: {
       toggle: 'スプライト拡大鏡',
       ariaLabel: 'スプライト拡大鏡インスペクター',
-      heading: 'スプライト拡大鏡 (16×32 コマ & 48×48 表情)',
+      heading: 'スプライト拡大鏡 (32×64 コマ & 96×96 表情)',
       frameCounter: 'フレーム {{current}} / {{total}}',
       stripLabel: '現在のアニメーション行: {{row}}',
-      expressionsHeading: '48×48 ポートレート表情',
+      expressionsHeading: '96×96 ポートレート表情',
       expressions: {
         neutral: '通常',
         focused: '集中',

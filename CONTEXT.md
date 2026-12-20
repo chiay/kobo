@@ -19,7 +19,7 @@ A registered autonomous craftsperson with a distinct craft archetype, capability
 _Avoid_: Bot, worker node, runner
 
 **Craft Archetype**:
-An Artisan's workshop trade (`blacksmith`, `scribe`, `carpenter`, or `alchemist`), shaping their attire, tools, and crafting technique at the Workbenches.
+An Artisan's workshop trade (`blacksmith`, `scribe`, `carpenter`, or `alchemist` — enum values are stable; in the traditional Japanese kajiya art direction they render as smith, ledger keeper, fuigo carpenter, and clay & ash mixer), shaping their attire, tools, and crafting technique at the Workbenches.
 _Avoid_: Role, class, agent type
 
 **Project**:
@@ -145,7 +145,7 @@ The active crafting station where Artisans work on claimed Tasks using archetype
 _Avoid_: Processing queue, active lane
 
 **Craft Alcove**:
-One of the four trade-specific workstation bays within the Workbenches — the Blacksmith's stone forge, Scribe's scriptorium desk, Carpenter's timber bench, and Alchemist's alembic table.
+One of the four trade-specific workstation bays within the Workbenches — the smith's clay hodo forge trench with fuigo bellows and rectangular anvil block, the ledger keeper's desk with soroban, the fuigo carpenter's maintenance bench, and the clay & ash mixing station.
 _Avoid_: Slot, cell, lane
 
 **Review Counter (`検品台`)**:

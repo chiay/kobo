@@ -25,19 +25,20 @@ export function compileArtisanPortrait(
   const cached = portraitCache.get(key);
   if (cached) return cached;
 
-  const [canvas, ctx] = createSafeCanvas(48, 48);
+  const [canvas, ctx] = createSafeCanvas(96, 96);
   if (!ctx) {
     portraitCache.set(key, canvas);
     return canvas;
   }
 
+  ctx.scale(2, 2); // authored on the 48px sub-grid, compiled at 96x96
   const coat = createShadingRamp(resolved.primaryColor);
   const accent = createShadingRamp(resolved.accentColor);
   const skin = createShadingRamp(SKIN_TONE_HEX[resolved.skinTone]);
   const hair = createShadingRamp(resolved.hairColor);
   const bob = frame === 1 ? 1 : 0;
 
-  // Warm Stardew wooden portrait backdrop
+  // Cedar-framed portrait backdrop with shoji lattice
   px(ctx, 0, 0, 48, 48, '#2b1b12');
   px(ctx, 1, 1, 46, 46, '#5c3923');
   px(ctx, 2, 2, 44, 44, '#3d2518');
@@ -46,14 +47,17 @@ export function compileArtisanPortrait(
   // Subtle warm backdrop lighting per archetype
   const bgGlow =
     resolved.archetype === 'blacksmith'
-      ? '#432014'
+      ? '#432014' // forge glow
       : resolved.archetype === 'scribe'
-        ? '#1a2740'
+        ? '#232c42' // indigo ledger-room dusk
         : resolved.archetype === 'carpenter'
-          ? '#24301d'
-          : '#1f1d3d';
+          ? '#2e2a1c' // cedar shavings
+          : '#33302a'; // clay and ash
   px(ctx, 4, 4, 40, 40, bgGlow);
   px(ctx, 4, 4, 40, 12, 'rgba(255, 232, 188, 0.08)');
+  // Shoji lattice behind the sitter
+  for (let gx = 12; gx < 44; gx += 8) px(ctx, gx, 4, 1, 40, 'rgba(20, 12, 8, 0.35)');
+  for (let gy = 12; gy < 44; gy += 8) px(ctx, 4, gy, 40, 1, 'rgba(20, 12, 8, 0.35)');
 
   // Back hair layer for long styles
   if (resolved.hairStyle === 'braided') {
@@ -77,28 +81,36 @@ export function compileArtisanPortrait(
   px(ctx, 14, 39 + bob, 2, 6, coat.shadow);
   px(ctx, 32, 39 + bob, 2, 6, coat.outline);
 
-  // V-collar & accent lapel
-  px(ctx, 17, 34 + bob, 14, 12, accent.outline);
-  px(ctx, 18, 35 + bob, 12, 11, accent.midtone);
-  px(ctx, 19, 36 + bob, 4, 9, accent.highlight);
-  px(ctx, 26, 37 + bob, 4, 9, accent.shadow);
-  // Inner tunic
-  px(ctx, 21, 35 + bob, 6, 8, '#e7e5e4');
-  px(ctx, 22, 36 + bob, 4, 6, '#f5f5f4');
+  // Work-kimono V-collar over undyed under-layer
+  px(ctx, 18, 34 + bob, 12, 12, coat.shadow);
+  px(ctx, 20, 34 + bob, 8, 8, '#e8e0cc');
+  px(ctx, 22, 34 + bob, 4, 5, skin.shadow);
+  px(ctx, 17, 34 + bob, 3, 10, coat.outline);
+  px(ctx, 28, 34 + bob, 3, 10, coat.outline);
+  // Tasuki cords crossing the chest (sleeves tied back)
+  for (let i = 0; i < 5; i++) {
+    px(ctx, 13 + i * 2, 36 + i + bob, 2, 1, accent.midtone);
+    px(ctx, 33 - i * 2, 36 + i + bob, 2, 1, accent.shadow);
+  }
+  px(ctx, 22, 40 + bob, 4, 3, accent.highlight); // tasuki knot
+  // Maekake apron bib with stitched pocket
+  px(ctx, 15, 42 + bob, 18, 6, '#232833');
+  px(ctx, 16, 42 + bob, 16, 4, '#2e3440');
+  px(ctx, 20, 44 + bob, 8, 1, accent.shadow);
 
-  // Archetype collar / chest emblem
+  // Station emblem on the apron bib
   if (resolved.archetype === 'blacksmith') {
-    px(ctx, 20, 41 + bob, 8, 4, '#57534e');
-    px(ctx, 21, 42 + bob, 6, 2, '#d6d3d1');
+    px(ctx, 21, 43 + bob, 6, 2, '#4b5563'); // anvil block
+    px(ctx, 22, 43 + bob, 4, 1, '#9ca3af');
   } else if (resolved.archetype === 'alchemist') {
-    px(ctx, 22, 40 + bob, 4, 5, '#0ea5e9');
-    px(ctx, 23, 41 + bob, 2, 2, '#bae6fd');
+    px(ctx, 22, 42 + bob, 4, 3, '#96603c'); // clay pot
+    px(ctx, 22, 42 + bob, 4, 1, '#d6c6a8');
   } else if (resolved.archetype === 'scribe') {
-    px(ctx, 21, 40 + bob, 6, 4, '#f5e6c8');
-    px(ctx, 22, 41 + bob, 4, 1, '#292524');
+    px(ctx, 21, 42 + bob, 6, 3, '#f5e6c8'); // ledger
+    px(ctx, 22, 43 + bob, 4, 1, '#292524');
   } else {
-    px(ctx, 20, 41 + bob, 8, 3, '#92400e');
-    px(ctx, 22, 41 + bob, 4, 2, '#fde68a');
+    px(ctx, 20, 43 + bob, 8, 2, '#6b4423'); // hand plane
+    px(ctx, 22, 42 + bob, 4, 1, '#3b2416');
   }
 
   // Neck + chin shadow
@@ -111,8 +123,8 @@ export function compileArtisanPortrait(
   px(ctx, 15, 14 + bob, 18, 17, skin.midtone);
   // Cheek & forehead highlights / jaw shadow
   px(ctx, 16, 15 + bob, 11, 5, skin.highlight);
-  px(ctx, 15, 28 + bob, 18, 3, skin.shadow);
-  px(ctx, 30, 16 + bob, 3, 14, skin.shadow);
+  px(ctx, 15, 30 + bob, 18, 1, skin.shadow);
+  px(ctx, 31, 16 + bob, 2, 14, skin.shadow);
   // Ears
   px(ctx, 13, 21 + bob, 2, 4, skin.midtone);
   px(ctx, 33, 21 + bob, 2, 4, skin.shadow);
@@ -213,6 +225,8 @@ export function compileArtisanPortrait(
     px(ctx, 14, 14 + bob, 20, 2, accent.midtone);
     px(ctx, 16, 14 + bob, 8, 1, accent.highlight);
     px(ctx, 34, 14 + bob, 4, 5, accent.shadow);
+    px(ctx, 35, 19 + bob, 2, 4, accent.midtone); // knot tails
+    px(ctx, 22, 14 + bob, 4, 2, '#c73e2e'); // vermillion mark
   } else if (resolved.accessory === 'smith_goggles') {
     px(ctx, 14, 12 + bob, 20, 5, '#44403c');
     px(ctx, 16, 13 + bob, 6, 4, '#d97706');
