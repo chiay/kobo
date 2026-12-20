@@ -4,7 +4,7 @@ import type { WorkshopStation } from '@kobo/shared';
  * Canvas2D stage hit-testing (Living Workshop, ADR 0020).
  *
  * Targets are populated by the renderer on every frame in logical world
- * coordinates (the pixel-grid room, e.g. 320x192 on the stage). Each target
+ * coordinates (the pixel-grid room, e.g. 640x384 on the stage). Each target
  * carries a `z` equal to the footY its drawable is depth-sorted by (task
  * scrolls / the Review Counter lantern sit slightly above their furniture),
  * and `hitTestStage` picks the highest-z target containing the point, so

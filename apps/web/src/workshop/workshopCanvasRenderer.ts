@@ -4,6 +4,8 @@ import { stageHitTargetKey, type StageHitTarget, type StageTransform } from './h
 import {
   archetypeToAlcove,
   buildLifecycleErrandWaypoints,
+  findGridPath,
+  type GridCoord,
   type WorkshopRoomMode,
 } from './choreography';
 import {
@@ -18,6 +20,7 @@ import {
   drawBackWallStrip,
   drawCompletedShelf,
   drawCraftAlcove,
+  drawFloorProps,
   drawPottedBonsai,
   drawReviewCounter,
   drawScrollBoard,
@@ -42,40 +45,44 @@ export interface RoomLayout {
   windowXs: number[];
 }
 
+// Prop masses at 1.5x scale (120x96 alcoves, 144px stations vs 32x64
+// artisans) with clear aisles between furniture rows/columns so artisans
+// walk around desks and benches. Positions must match the furniture
+// footprints in choreography.ts (asserted in tests).
 export const STAGE_LAYOUT: RoomLayout = {
-  cols: 20,
-  rows: 12,
-  wallRows: 2,
-  scrollBoard: { x: 16, y: 36 },
+  cols: 21,
+  rows: 14,
+  wallRows: 3,
+  scrollBoard: { x: 16, y: 100 },
   alcoves: {
-    forge: { x: 84, y: 42 },
-    scriptorium: { x: 132, y: 42 },
-    carpentry: { x: 84, y: 92 },
-    alchemy: { x: 132, y: 92 },
+    forge: { x: 192, y: 104 },
+    scriptorium: { x: 336, y: 104 },
+    carpentry: { x: 192, y: 248 },
+    alchemy: { x: 336, y: 248 },
   },
-  reviewCounter: { x: 256, y: 40 },
-  completedShelf: { x: 256, y: 128 },
-  teaHearth: { x: 24, y: 128 },
-  tatamiRect: { colStart: 1, colEnd: 4, rowStart: 7, rowEnd: 10 },
-  windowXs: [76, 168, 252],
+  reviewCounter: { x: 496, y: 100 },
+  completedShelf: { x: 496, y: 256 },
+  teaHearth: { x: 20, y: 276 },
+  tatamiRect: { colStart: 0, colEnd: 5, rowStart: 8, rowEnd: 12 },
+  windowXs: [150, 352, 554],
 };
 
 export const ATELIER_LAYOUT: RoomLayout = {
-  cols: 28,
+  cols: 27,
   rows: 16,
-  wallRows: 3,
-  scrollBoard: { x: 20, y: 54 },
+  wallRows: 4,
+  scrollBoard: { x: 48, y: 136 },
   alcoves: {
-    forge: { x: 112, y: 62 },
-    scriptorium: { x: 186, y: 62 },
-    carpentry: { x: 112, y: 136 },
-    alchemy: { x: 186, y: 136 },
+    forge: { x: 240, y: 140 },
+    scriptorium: { x: 400, y: 140 },
+    carpentry: { x: 240, y: 288 },
+    alchemy: { x: 400, y: 288 },
   },
-  reviewCounter: { x: 374, y: 60 },
-  completedShelf: { x: 374, y: 176 },
-  teaHearth: { x: 30, y: 176 },
-  tatamiRect: { colStart: 1, colEnd: 5, rowStart: 10, rowEnd: 14 },
-  windowXs: [52, 148, 244, 340],
+  reviewCounter: { x: 592, y: 136 },
+  completedShelf: { x: 592, y: 288 },
+  teaHearth: { x: 64, y: 360 },
+  tatamiRect: { colStart: 1, colEnd: 6, rowStart: 11, rowEnd: 15 },
+  windowXs: [96, 312, 528, 744],
 };
 
 export interface ActorRuntime {
@@ -84,6 +91,8 @@ export interface ActorRuntime {
   facing: 'down' | 'up' | 'left' | 'right';
   waypointKey: string;
   waypointIdx: number;
+  /** Aisle route (adjacent tiles) from the actor's actual position. */
+  route: GridCoord[];
 }
 
 export interface CanvasHitBoxes {
@@ -121,12 +130,12 @@ export function buildWorkbenchDeskHitTargets(
       kind: 'task',
       taskId: art.activeTaskId,
       station: 'workbenches',
-      x: pos.x + 6,
-      y: pos.y + 10,
-      w: 24,
-      h: 10,
-      // Slightly above the alcove furniture (footY pos.y + 28).
-      z: pos.y + 28.5,
+      x: pos.x + 18,
+      y: pos.y + 30,
+      w: 72,
+      h: 30,
+      // Slightly above the alcove furniture (footY pos.y + 84).
+      z: pos.y + 84.5,
     });
   }
   return targets;
@@ -169,35 +178,36 @@ function getTargetPixelPos(
 ): { x: number; y: number } {
   if (art.errandPhase === 'pluck_scroll') {
     return {
-      x: layout.scrollBoard.x + 14 + (index % 2) * 10,
-      y: layout.scrollBoard.y + 34,
+      x: layout.scrollBoard.x + 44 + (index % 2) * 28,
+      y: layout.scrollBoard.y + 92,
     };
   }
   if (art.station === 'workbenches') {
     const alcoveKey: CraftAlcoveId =
       art.craftAlcove ?? archetypeToAlcove(art.spriteConfig.archetype);
     const a = layout.alcoves[alcoveKey];
-    return { x: a.x + 12 + (index % 2) * 8, y: a.y + 34 };
+    return { x: a.x + 44 + (index % 2) * 24, y: a.y + 72 };
   }
   if (art.station === 'review_counter') {
     return {
-      x: layout.reviewCounter.x + 10 + (index % 2) * 18,
-      y: layout.reviewCounter.y + 36,
+      x: layout.reviewCounter.x + 28 + (index % 2) * 48,
+      y: layout.reviewCounter.y + 80,
     };
   }
   if (art.station === 'completed_shelf') {
     return {
-      x: layout.completedShelf.x - 14,
-      y: layout.completedShelf.y + 28,
+      x: layout.completedShelf.x - 44,
+      y: layout.completedShelf.y + 76,
     };
   }
   // Idle / resting at Tea Hearth (囲炉裏)
   const slot = index % 4;
+  // Seated on the zabuton cushions around the irori.
   const offsets = [
-    { dx: -12, dy: 12 },
-    { dx: 38, dy: 12 },
-    { dx: 4, dy: 32 },
-    { dx: 24, dy: 32 },
+    { dx: 6, dy: 2 },
+    { dx: 106, dy: 2 },
+    { dx: 26, dy: 64 },
+    { dx: 70, dy: 64 },
   ];
   return {
     x: layout.teaHearth.x + offsets[slot].dx,
@@ -224,39 +234,39 @@ function drawSpeechAndEmoteBubble(
   if (art.speechBubble) {
     const text =
       art.speechBubble.length > 18 ? `${art.speechBubble.slice(0, 17)}…` : art.speechBubble;
-    ctx.font = 'bold 6px monospace';
-    const w = Math.min(96, Math.max(26, text.length * 4 + 8));
+    ctx.font = 'bold 11px monospace';
+    const w = Math.min(180, Math.max(48, text.length * 7 + 14));
     const bx = Math.round(cx - w / 2);
-    const by = Math.round(topY - 14);
+    const by = Math.round(topY - 26);
     ctx.fillStyle = '#29180e';
-    ctx.fillRect(bx - 1, by - 1, w + 2, 12);
+    ctx.fillRect(bx - 2, by - 2, w + 4, 22);
     ctx.fillStyle = '#fef3c7';
-    ctx.fillRect(bx, by, w, 10);
+    ctx.fillRect(bx, by, w, 18);
     // Tail
     ctx.fillStyle = '#29180e';
-    ctx.fillRect(Math.round(cx) - 1, by + 10, 3, 2);
+    ctx.fillRect(Math.round(cx) - 2, by + 18, 5, 4);
     ctx.fillStyle = '#fef3c7';
-    ctx.fillRect(Math.round(cx), by + 10, 1, 1);
+    ctx.fillRect(Math.round(cx), by + 18, 2, 2);
     ctx.fillStyle = '#1c1917';
-    ctx.fillText(text, bx + 4, by + 7);
+    ctx.fillText(text, bx + 7, by + 13);
     return;
   }
 
   if (emote) {
-    const bx = Math.round(cx - 6);
-    const by = Math.round(topY - 13);
+    const bx = Math.round(cx - 11);
+    const by = Math.round(topY - 24);
     ctx.fillStyle = '#29180e';
-    ctx.fillRect(bx - 1, by - 1, 14, 12);
+    ctx.fillRect(bx - 2, by - 2, 26, 22);
     ctx.fillStyle =
       art.animationState === 'failed_flustered'
         ? '#fecaca'
         : art.animationState === 'waiting_review'
           ? '#fde68a'
           : '#fef3c7';
-    ctx.fillRect(bx, by, 12, 10);
+    ctx.fillRect(bx, by, 22, 18);
     ctx.fillStyle = art.animationState === 'failed_flustered' ? '#991b1b' : '#1c1917';
-    ctx.font = 'bold 7px monospace';
-    ctx.fillText(emote, bx + 3, by + 8);
+    ctx.font = 'bold 13px monospace';
+    ctx.fillText(emote, bx + 6, by + 14);
   }
 }
 
@@ -279,7 +289,9 @@ export function stepWorkshopActors(
       mode === 'atelier'
         ? buildLifecycleErrandWaypoints(art.zone ?? art.station, art.craftAlcove ?? null, 'atelier')
         : (art.waypoints ?? []);
-    const waypointKey = `${mode}:${art.station}:${art.errandPhase ?? ''}:${art.craftAlcove ?? ''}`;
+    // Include the stance target so a slot/index shift (e.g. tea cushion)
+    // re-routes through aisles instead of walking straight across furniture.
+    const waypointKey = `${mode}:${art.station}:${art.errandPhase ?? ''}:${art.craftAlcove ?? ''}:${finalTarget.x},${finalTarget.y}`;
 
     let runtime = actors.get(art.id);
     if (!runtime) {
@@ -288,15 +300,46 @@ export function stepWorkshopActors(
         y: finalTarget.y,
         facing: 'down',
         waypointKey,
-        waypointIdx: wpList.length,
+        waypointIdx: 0,
+        route: [],
       };
       actors.set(art.id, runtime);
     } else if (runtime.waypointKey !== waypointKey) {
       runtime.waypointKey = waypointKey;
+      // Route from the actor's ACTUAL tile through the errand waypoints to
+      // the stance tile, BFS over aisle tiles only. Previously the actor
+      // walked an L-shaped straight line to the first errand waypoint from
+      // wherever it stood, crossing desks and benches.
+      const tileOf = (x: number, y: number): GridCoord => ({
+        col: Math.max(0, Math.min(layout.cols - 1, Math.floor(x / TILE_SIZE))),
+        row: Math.max(0, Math.min(layout.rows - 1, Math.floor(y / TILE_SIZE))),
+      });
+      const legs: GridCoord[] = [];
+      let cursor = tileOf(runtime.x, runtime.y);
+      // Errand waypoints only while actually walking an errand; stationary
+      // phases (crafting/resting/waiting) route straight to the stance so a
+      // phase change does not send the artisan back to the Scroll Board.
+      const errandStops = (art.errandPhase ?? '').startsWith('carry_')
+        ? wpList.map((wp) => ({ col: wp.col, row: wp.row }))
+        : [];
+      const stops: GridCoord[] = [...errandStops, tileOf(finalTarget.x, finalTarget.y)];
+      for (const stop of stops) {
+        const leg = findGridPath(cursor, stop, mode);
+        const reached =
+          leg.length > 0 &&
+          leg[leg.length - 1].col === stop.col &&
+          leg[leg.length - 1].row === stop.row;
+        if (!reached) break; // no aisle route: stay put, never cross furniture
+        // leg[0] is the cursor tile; append the rest (adjacent steps).
+        for (const step of leg.slice(1)) legs.push({ col: step.col, row: step.row });
+        cursor = stop;
+      }
+      runtime.route = legs;
       runtime.waypointIdx = 0;
     }
 
-    const activeWp = runtime.waypointIdx < wpList.length ? wpList[runtime.waypointIdx] : null;
+    const activeWp =
+      runtime.waypointIdx < runtime.route.length ? runtime.route[runtime.waypointIdx] : null;
     const stepTarget = activeWp
       ? {
           x: activeWp.col * TILE_SIZE,
@@ -304,16 +347,16 @@ export function stepWorkshopActors(
         }
       : finalTarget;
 
-    const stepPx = paused ? 0 : 54 * dt * playbackSpeed;
+    const stepPx = paused ? 0 : 108 * dt * playbackSpeed;
     const dx = stepTarget.x - runtime.x;
     const dy = stepTarget.y - runtime.y;
     let moving = false;
 
-    if (Math.abs(dx) > 1.2) {
+    if (Math.abs(dx) > 2.4) {
       moving = true;
       runtime.facing = dx > 0 ? 'right' : 'left';
       runtime.x += Math.sign(dx) * Math.min(Math.abs(dx), stepPx);
-    } else if (Math.abs(dy) > 1.2) {
+    } else if (Math.abs(dy) > 2.4) {
       moving = true;
       runtime.facing = dy > 0 ? 'down' : 'up';
       runtime.y += Math.sign(dy) * Math.min(Math.abs(dy), stepPx);
@@ -383,8 +426,11 @@ export function renderWorkshopCanvasFrame(args: {
   ctx.fillRect(0, 0, cssW, cssH);
 
   const baseScale = Math.min(cssW / worldW, cssH / worldH);
-  // Snap to integer pixel scale for crisp Stardew-style texels without uneven pixel widths
-  const scale = Math.max(1, Math.round(baseScale * p.zoom));
+  // Exact-fit scale: integer snapping shrank the doubled-texel room back to
+  // its old display size. Nearest-neighbor sampling keeps texels crisp; on
+  // DPR>=2 displays the backing store still lands on whole device pixels at
+  // common fit scales.
+  const scale = Math.max(0.25, baseScale * p.zoom);
 
   const artisanDrawables = stepWorkshopActors(
     p.projection.artisans,
@@ -429,13 +475,15 @@ export function renderWorkshopCanvasFrame(args: {
 
   // 2. Back timber & shikkui plaster wall + shoji windows + wall lanterns
   drawBackWallStrip(ctx, worldW, wallHeightPx, resolvedAmbiance, simTime, layout.windowXs);
-  drawWallLantern(ctx, 10, 12, simTime);
-  drawWallLantern(ctx, worldW - 18, 12, simTime);
+  drawWallLantern(ctx, 16, 28, simTime);
+  drawWallLantern(ctx, worldW - 40, 28, simTime);
+
+  drawFloorProps(ctx, worldW, worldH);
 
   // 3. Tea Hearth (sunken in floor, always below walking feet)
   drawTeaHearth(ctx, layout.teaHearth.x, layout.teaHearth.y, simTime);
 
-  // 4. Y-depth-sorted draw list (stations + bonsai decor + 16×32 Artisans)
+  // 4. Y-depth-sorted draw list (stations + bonsai decor + 32x64 Artisans)
   type YDrawable = { footY: number; draw: () => void };
   const drawables: YDrawable[] = [];
 
@@ -444,7 +492,7 @@ export function renderWorkshopCanvasFrame(args: {
     p.projection.stackedArtifactCount ?? p.projection.stations.completed_shelf.count;
 
   drawables.push({
-    footY: layout.scrollBoard.y + 34,
+    footY: layout.scrollBoard.y + 100,
     draw: () => drawScrollBoard(ctx, layout.scrollBoard.x, layout.scrollBoard.y, pinnedScrolls),
   });
 
@@ -458,13 +506,13 @@ export function renderWorkshopCanvasFrame(args: {
   (['forge', 'scriptorium', 'carpentry', 'alchemy'] as const).forEach((alcove) => {
     const pos = layout.alcoves[alcove];
     drawables.push({
-      footY: pos.y + 28,
+      footY: pos.y + 84,
       draw: () => drawCraftAlcove(ctx, pos.x, pos.y, alcove, activeAlcoves.has(alcove), simTime),
     });
   });
 
   drawables.push({
-    footY: layout.reviewCounter.y + 30,
+    footY: layout.reviewCounter.y + 88,
     draw: () =>
       drawReviewCounter(
         ctx,
@@ -476,17 +524,17 @@ export function renderWorkshopCanvasFrame(args: {
   });
 
   drawables.push({
-    footY: layout.completedShelf.y + 38,
+    footY: layout.completedShelf.y + 108,
     draw: () =>
       drawCompletedShelf(ctx, layout.completedShelf.x, layout.completedShelf.y, stackedArtifacts),
   });
 
   if (p.mode === 'atelier') {
     drawables.push({
-      footY: wallHeightPx + 18,
+      footY: wallHeightPx + 36,
       draw: () => {
-        drawPottedBonsai(ctx, 80, wallHeightPx - 2);
-        drawPottedBonsai(ctx, worldW - 96, wallHeightPx - 2);
+        drawPottedBonsai(ctx, 188, wallHeightPx - 12);
+        drawPottedBonsai(ctx, worldW - 108, wallHeightPx - 12);
       },
     });
   }
@@ -502,36 +550,36 @@ export function renderWorkshopCanvasFrame(args: {
       station: 'scroll_board',
       x: layout.scrollBoard.x,
       y: layout.scrollBoard.y,
-      w: 48,
-      h: 36,
-      z: layout.scrollBoard.y + 34,
+      w: 144,
+      h: 111,
+      z: layout.scrollBoard.y + 100,
     },
     ...(['forge', 'scriptorium', 'carpentry', 'alchemy'] as const).map((a): StageHitTarget => ({
       kind: 'station',
       station: 'workbenches',
       x: layout.alcoves[a].x,
       y: layout.alcoves[a].y,
-      w: 40,
-      h: 32,
-      z: layout.alcoves[a].y + 28,
+      w: 120,
+      h: 96,
+      z: layout.alcoves[a].y + 84,
     })),
     {
       kind: 'station',
       station: 'review_counter',
       x: layout.reviewCounter.x,
       y: layout.reviewCounter.y,
-      w: 48,
-      h: 32,
-      z: layout.reviewCounter.y + 30,
+      w: 144,
+      h: 102,
+      z: layout.reviewCounter.y + 88,
     },
     {
       kind: 'station',
       station: 'completed_shelf',
       x: layout.completedShelf.x,
       y: layout.completedShelf.y,
-      w: 48,
-      h: 40,
-      z: layout.completedShelf.y + 38,
+      w: 144,
+      h: 123,
+      z: layout.completedShelf.y + 108,
     },
   ];
 
@@ -541,11 +589,11 @@ export function renderWorkshopCanvasFrame(args: {
       kind: 'task',
       taskId,
       station: 'scroll_board',
-      x: layout.scrollBoard.x + 7 + (i % 6) * 6,
-      y: layout.scrollBoard.y + 8 + Math.floor(i / 6) * 9,
-      w: 5,
-      h: 7,
-      z: layout.scrollBoard.y + 34.5,
+      x: layout.scrollBoard.x + 21 + (i % 6) * 18,
+      y: layout.scrollBoard.y + 24 + Math.floor(i / 6) * 27,
+      w: 15,
+      h: 21,
+      z: layout.scrollBoard.y + 100.5,
     });
   });
 
@@ -565,11 +613,11 @@ export function renderWorkshopCanvasFrame(args: {
   // Review Counter chochin lantern opens the Review Queue.
   hitTargets.push({
     kind: 'review_counter',
-    x: layout.reviewCounter.x + 31,
-    y: layout.reviewCounter.y + 1,
-    w: 12,
-    h: 14,
-    z: layout.reviewCounter.y + 30.5,
+    x: layout.reviewCounter.x + 93,
+    y: layout.reviewCounter.y + 4,
+    w: 36,
+    h: 42,
+    z: layout.reviewCounter.y + 88.5,
   });
 
   const frameIndex =
@@ -611,7 +659,7 @@ export function renderWorkshopCanvasFrame(args: {
         if (p.selectedArtisanId === item.art.id) {
           ctx.strokeStyle = '#fbbf24';
           ctx.lineWidth = 1;
-          ctx.strokeRect(Math.round(item.x) + 1, Math.round(item.y) + 27, 14, 5);
+          ctx.strokeRect(Math.round(item.x) + 2, Math.round(item.y) + 54, 28, 9);
         }
         ctx.drawImage(
           sheet.canvas,
@@ -626,18 +674,18 @@ export function renderWorkshopCanvasFrame(args: {
         );
         if ((item.art.maxConcurrentTasks ?? 1) > 1 && (item.art.activeTaskCount ?? 0) > 0) {
           const label = `${item.art.activeTaskCount}/${item.art.maxConcurrentTasks}`;
-          ctx.font = 'bold 7px monospace';
-          const w = ctx.measureText(label).width + 4;
+          ctx.font = 'bold 12px monospace';
+          const w = ctx.measureText(label).width + 8;
           const bx = Math.round(item.x + SPRITE_W / 2 - w / 2);
-          const by = Math.round(item.y) - 9;
+          const by = Math.round(item.y) - 17;
           ctx.fillStyle = 'rgba(12,10,9,0.85)';
-          ctx.fillRect(bx, by, w, 8);
+          ctx.fillRect(bx, by, w, 15);
           ctx.fillStyle =
             (item.art.activeTaskCount ?? 0) >= (item.art.maxConcurrentTasks ?? 1)
               ? '#fbbf24'
               : '#6ee7b7';
           ctx.textAlign = 'center';
-          ctx.fillText(label, Math.round(item.x + SPRITE_W / 2), by + 7);
+          ctx.fillText(label, Math.round(item.x + SPRITE_W / 2), by + 12);
         }
         ctx.restore();
       },
@@ -654,8 +702,8 @@ export function renderWorkshopCanvasFrame(args: {
     const pos = layout.alcoves[alcove];
     for (let i = 0; i < 4; i++) {
       const phase = (simTime * 2.2 + i * 0.25) % 1;
-      const pxX = pos.x + 10 + ((i * 7 + Math.floor(simTime * 4)) % 18);
-      const pxY = pos.y + 12 - phase * 14;
+      const pxX = pos.x + 30 + ((i * 17 + Math.floor(simTime * 4)) % 54);
+      const pxY = pos.y + 36 - phase * 33;
       ctx.fillStyle =
         alcove === 'forge'
           ? '#fbbf24'
@@ -664,7 +712,7 @@ export function renderWorkshopCanvasFrame(args: {
             : alcove === 'carpentry'
               ? '#fde68a'
               : '#e7e5e4';
-      ctx.fillRect(Math.round(pxX), Math.round(pxY), 2, 2);
+      ctx.fillRect(Math.round(pxX), Math.round(pxY), 4, 4);
     }
   }
 
@@ -672,28 +720,28 @@ export function renderWorkshopCanvasFrame(args: {
     const phase = (simTime * 0.9 + i * 0.33) % 1;
     ctx.fillStyle = `rgba(245, 245, 244, ${(1 - phase) * 0.45})`;
     ctx.fillRect(
-      Math.round(layout.teaHearth.x + 17 + Math.sin(simTime * 3 + i) * 2),
-      Math.round(layout.teaHearth.y + 5 - phase * 10),
-      2,
-      2,
+      Math.round(layout.teaHearth.x + 72 + Math.sin(simTime * 3 + i) * 5),
+      Math.round(layout.teaHearth.y + 4 - phase * 26),
+      3,
+      3,
     );
   }
 
   // 6. Warm 2D lantern glow & shoji window ambiance light shafts
   if (p.projection.reviewLanternLit) {
-    const pulseR = 26 + Math.sin(simTime * 5) * 4;
+    const pulseR = 76 + Math.sin(simTime * 5) * 10;
     const grad = ctx.createRadialGradient(
-      layout.reviewCounter.x + 37,
-      layout.reviewCounter.y + 8,
-      2,
-      layout.reviewCounter.x + 37,
-      layout.reviewCounter.y + 8,
+      layout.reviewCounter.x + 111,
+      layout.reviewCounter.y + 24,
+      6,
+      layout.reviewCounter.x + 111,
+      layout.reviewCounter.y + 24,
       pulseR,
     );
     grad.addColorStop(0, 'rgba(251, 191, 36, 0.45)');
     grad.addColorStop(1, 'rgba(251, 191, 36, 0)');
     ctx.fillStyle = grad;
-    ctx.fillRect(layout.reviewCounter.x + 10, layout.reviewCounter.y - 20, 56, 56);
+    ctx.fillRect(layout.reviewCounter.x + 30, layout.reviewCounter.y - 56, 164, 164);
   }
 
   if (resolvedAmbiance === 'night') {
@@ -712,10 +760,10 @@ export function renderWorkshopCanvasFrame(args: {
       resolvedAmbiance === 'morning' ? 'rgba(254, 243, 199, 0.12)' : 'rgba(251, 146, 60, 0.14)';
     for (const wx of layout.windowXs) {
       ctx.beginPath();
-      ctx.moveTo(wx + 2, 30);
-      ctx.lineTo(wx + 30, 30);
-      ctx.lineTo(wx + 46, wallHeightPx + 42);
-      ctx.lineTo(wx + 12, wallHeightPx + 42);
+      ctx.moveTo(wx + 4, 60);
+      ctx.lineTo(wx + 60, 60);
+      ctx.lineTo(wx + 92, wallHeightPx + 84);
+      ctx.lineTo(wx + 24, wallHeightPx + 84);
       ctx.closePath();
       ctx.fill();
     }
