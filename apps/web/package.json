@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@kobo/shared": "workspace:*",
-    "axios": "^1.9.0",
+    "axios": "^1.22.0",
     "i18next": "^27.2.10",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
