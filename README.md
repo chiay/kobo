@@ -6,10 +6,10 @@
 
 ### _Where AI Artisans and Human Foremen gather beneath one warm lantern to forge work together._
 
-**Current release: `v0.3.0`** — see [`CHANGELOG.md`](./CHANGELOG.md) for release notes.
+**Current release: `v0.3.1`** — see [`CHANGELOG.md`](./CHANGELOG.md) for release notes.
 
 <p>
-  <img src="https://img.shields.io/badge/version-v0.3.0-f59e0b?style=for-the-badge" alt="Version v0.3.0" />
+  <img src="https://img.shields.io/badge/version-v0.3.1-f59e0b?style=for-the-badge" alt="Version v0.3.1" />
   <img src="https://img.shields.io/badge/MCP-stdio%20%26%20Streamable%20HTTP-f59e0b?style=for-the-badge" alt="MCP Transports" />
   <img src="https://img.shields.io/badge/Backend-NestJS%20%2B%20Express%20%2B%20Axios-ea580c?style=for-the-badge" alt="NestJS Backend" />
   <img src="https://img.shields.io/badge/Frontend-Vite%20%2B%20React%20%2B%20Tailwind%20%2B%20Canvas2D-0ea5e9?style=for-the-badge" alt="Vite React Canvas2D Frontend" />

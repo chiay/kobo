@@ -5,6 +5,21 @@ All notable changes to **Kobo (`工房`)** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-31
+
+### Changed
+
+- **Traditional Kajiya Pixel Art Upgrade** (`ADR 0025`, [#22](https://github.com/chiay/kobo/pull/22)): Upgraded the Canvas2D workshop to 32px texels, 1.5x props, irori hearth details, 96×96 portraits, and aisle-aware artisan routing.
+- **Release Docker Hub Publishing Workflow** ([#27](https://github.com/chiay/kobo/pull/27), [#29](https://github.com/chiay/kobo/pull/29)): Added `.github/workflows/release-docker.yml` to build and publish multi-arch (`linux/amd64`, `linux/arm64`) `unified` images to Docker Hub on published GitHub Releases and manual `workflow_dispatch`.
+
+### Fixed
+
+- **Node 25/26 Web Test Storage Compatibility** ([#28](https://github.com/chiay/kobo/pull/28)): Added a `globalThis.localStorage`/`sessionStorage` bridge in `apps/web/src/test-setup.ts` so Vitest 4.1.12 binds JSDOM storage instances consistently on Node 25/26 (no-op on Node 24).
+
+### Security
+
+- **Dependency Vulnerability Remediation** ([#23](https://github.com/chiay/kobo/pull/23), [#24](https://github.com/chiay/kobo/pull/24), [#28](https://github.com/chiay/kobo/pull/28)): Bumped `axios` to `^1.22.0` (`GHSA-26pv-57r2-4g6r`), `mongoose` to `^9.13.5` (`GHSA-5cx5-32j5-vrmm`), and `jsdom` to `^29.1.1` (removing vulnerable `ws` and upgrading `parse5` to `8.1.1` to clear `GHSA-25qv-j4h4-x525`, `GHSA-w7p6-25gg-jppr`, `GHSA-rx28-c24h-x234`, `GHSA-8862-65x6-997w`, and `GHSA-wp8c-jm64-5g84`), and added a `pnpm-workspace.yaml` override for `hono@<4.13.26` (`>=4.13.26`, `GHSA-fchq-xxfc-3c5m`).
+
 ## [0.3.0] - 2026-12-13
 
 ### Added
@@ -51,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial preview of the Kobo (`工房`) monorepo (`@kobo/shared`, `@kobo/api`, `@kobo/mcp`, `@kobo/web`) with NestJS + Mongoose persistence, MCP stdio/HTTP adapter, and unified 2D pixel-grid Canvas2D Workshop Stage & Atelier.
 
+[0.3.1]: https://github.com/chiay/kobo/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/chiay/kobo/compare/v0.2.0-alpha...v0.3.0
 [0.2.0-alpha]: https://github.com/chiay/kobo/compare/v0.1-alpha...v0.2.0-alpha
 [0.1-alpha]: https://github.com/chiay/kobo/releases/tag/v0.1-alpha
