@@ -18,6 +18,7 @@ import {
   createKoboMcpFetchHandler,
   createKoboMcpHttpApp,
   isAllowedMcpOrigin,
+  KOBO_MCP_INSTRUCTIONS,
   KOBO_MCP_MAX_SUBSCRIPTIONS,
   KoboApiClient,
   resolveMcpHttpBindHost,
@@ -1390,6 +1391,59 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
       const toolMap = new Map(toolsResult.tools.map((t) => [t.name, t]));
 
       expect(toolsResult.tools).toHaveLength(21);
+      expect(mcpClient.getInstructions()).toBe(KOBO_MCP_INSTRUCTIONS);
+
+      const findMissingDescriptions = (
+        schema: Record<string, unknown> | undefined,
+        prefix = '',
+      ): string[] => {
+        if (!schema || typeof schema !== 'object') return [];
+        const missing: string[] = [];
+        const properties = schema.properties as Record<string, Record<string, unknown>> | undefined;
+        if (properties && typeof properties === 'object') {
+          for (const [key, prop] of Object.entries(properties)) {
+            const pathLabel = prefix ? `${prefix}.${key}` : key;
+            if (typeof prop?.description !== 'string' || prop.description.trim().length === 0) {
+              missing.push(pathLabel);
+            }
+            missing.push(...findMissingDescriptions(prop, pathLabel));
+          }
+        }
+        const items = schema.items as Record<string, unknown> | undefined;
+        if (items && typeof items === 'object') {
+          missing.push(...findMissingDescriptions(items, `${prefix}[]`));
+        }
+        const anyOf = schema.anyOf as Array<Record<string, unknown>> | undefined;
+        if (Array.isArray(anyOf)) {
+          for (const branch of anyOf) {
+            if (branch && typeof branch === 'object' && branch.properties) {
+              missing.push(...findMissingDescriptions(branch, prefix));
+            }
+          }
+        }
+        return missing;
+      };
+
+      for (const tool of toolsResult.tools) {
+        expect(tool.title?.trim().length, `tool ${tool.name} title`).toBeGreaterThan(0);
+        expect(tool.description?.trim().length, `tool ${tool.name} description`).toBeGreaterThan(0);
+        expect(tool.inputSchema?.type, `tool ${tool.name} inputSchema.type`).toBe('object');
+        expect(typeof tool.annotations?.readOnlyHint, `tool ${tool.name} readOnlyHint`).toBe(
+          'boolean',
+        );
+        expect(typeof tool.annotations?.destructiveHint, `tool ${tool.name} destructiveHint`).toBe(
+          'boolean',
+        );
+        expect(typeof tool.annotations?.idempotentHint, `tool ${tool.name} idempotentHint`).toBe(
+          'boolean',
+        );
+        expect(tool.annotations?.openWorldHint, `tool ${tool.name} openWorldHint`).toBe(false);
+        expect(
+          findMissingDescriptions(tool.inputSchema as unknown as Record<string, unknown>),
+          `tool ${tool.name} missing property descriptions`,
+        ).toEqual([]);
+      }
+
       expect([...toolMap.keys()].sort()).toEqual([
         'assign_task',
         'cancel_task',
@@ -1523,6 +1577,19 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
         'kobo_execute_task',
         'kobo_prepare_handoff',
       ]);
+      for (const prompt of promptsResult.prompts) {
+        expect(prompt.title?.trim().length, `prompt ${prompt.name} title`).toBeGreaterThan(0);
+        expect(
+          prompt.description?.trim().length,
+          `prompt ${prompt.name} description`,
+        ).toBeGreaterThan(0);
+        for (const arg of prompt.arguments ?? []) {
+          expect(
+            arg.description?.trim().length,
+            `prompt ${prompt.name} arg ${arg.name} description`,
+          ).toBeGreaterThan(0);
+        }
+      }
       const executePrompt = await mcpClient.getPrompt({
         name: 'kobo_execute_task',
         arguments: { taskId: readyTask.id },
@@ -7543,10 +7610,21 @@ describe('Workshop System Seam (MCP Client + Foreman HTTP/SSE -> Live NestJS + I
                 expect(list.ttlMs).toBe(0);
                 expect(list.cacheScope).toBe('private');
               }
-              expect(client.getDiscoverResult()).toBeDefined();
+              const discover = client.getDiscoverResult();
+              expect(discover).toBeDefined();
+              expect(discover?.instructions).toBe(KOBO_MCP_INSTRUCTIONS);
+              const serverInfo = discover?._meta?.['io.modelcontextprotocol/serverInfo'] as
+                { title?: string; description?: string } | undefined;
+              expect(serverInfo?.title).toBe('Kobo Task Workshop');
+              expect(serverInfo?.description?.trim().length).toBeGreaterThan(0);
             } else {
               expect(tools.ttlMs).toBeUndefined();
               expect(tools.cacheScope).toBeUndefined();
+              expect(client.getInstructions()).toBe(KOBO_MCP_INSTRUCTIONS);
+              const serverInfo = client.getServerVersion() as
+                { title?: string; description?: string } | undefined;
+              expect(serverInfo?.title).toBe('Kobo Task Workshop');
+              expect(serverInfo?.description?.trim().length).toBeGreaterThan(0);
             }
             // Tool call, resource read, and prompt get in this era.
             const got = parseToolJson<{ id: string }>(

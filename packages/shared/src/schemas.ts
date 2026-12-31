@@ -67,9 +67,20 @@ export function validatePlaybookVariables(
 }
 
 export const DeliverableArtifactSchema = z.object({
-  id: z.string().min(1).max(64).optional(),
-  kind: DeliverableKindSchema,
-  label: z.string().min(1).max(200),
+  id: z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .describe('Optional client-supplied artifact identifier (auto-generated if omitted).'),
+  kind: DeliverableKindSchema.describe(
+    'Artifact category: pr, diff, file, log, screenshot, markdown, or link.',
+  ),
+  label: z
+    .string()
+    .min(1)
+    .max(200)
+    .describe('Short human-readable label describing the deliverable.'),
   // Only http(s) URIs: deliverable links are rendered as anchors/images in
   // the dashboard, so javascript:/data: schemes must never be stored.
   uri: z
@@ -77,64 +88,164 @@ export const DeliverableArtifactSchema = z.object({
     .min(1)
     .max(2000)
     .regex(/^https?:\/\//i, 'uri must use http:// or https://')
-    .optional(),
-  content: z.string().max(50000).optional(),
-  mimeType: z.string().min(1).max(120).optional(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
+    .optional()
+    .describe('Optional http:// or https:// URL pointing to the deliverable.'),
+  content: z
+    .string()
+    .max(50000)
+    .optional()
+    .describe('Optional inline text, diff, log, or markdown content (up to 50,000 chars).'),
+  mimeType: z
+    .string()
+    .min(1)
+    .max(120)
+    .optional()
+    .describe('Optional MIME type for the artifact content or URI (e.g., "text/plain").'),
+  metadata: z
+    .record(z.string(), z.unknown())
+    .optional()
+    .describe('Optional structured key-value metadata attached to the deliverable.'),
 });
 
 export const ReviewChecklistItemInputSchema = z.object({
-  id: z.string().min(1).max(64).optional(),
-  label: z.string().min(1).max(300),
-  required: z.boolean().default(true),
-  checked: z.boolean().default(false),
-  note: z.string().max(500).optional(),
+  id: z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .describe('Optional checklist item identifier (auto-generated if omitted).'),
+  label: z.string().min(1).max(300).describe('Acceptance criterion or verification item text.'),
+  required: z
+    .boolean()
+    .describe('Whether this item must be checked before completing the Task.')
+    .default(true),
+  checked: z
+    .boolean()
+    .describe('Whether this checklist item is currently marked complete.')
+    .default(false),
+  note: z
+    .string()
+    .max(500)
+    .optional()
+    .describe('Optional note or verification detail for this checklist item.'),
 });
 
 export const ReviewCommentInputSchema = z.object({
-  id: z.string().min(1).max(64).optional(),
-  artifactId: z.string().min(1).max(64).optional(),
-  checklistItemId: z.string().min(1).max(64).optional(),
-  body: z.string().min(1).max(2000),
+  id: z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .describe('Optional comment identifier (auto-generated if omitted).'),
+  artifactId: z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .describe('Optional deliverable artifact ID this comment references.'),
+  checklistItemId: z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .describe('Optional checklist item ID this comment references.'),
+  body: z
+    .string()
+    .min(1)
+    .max(2000)
+    .describe('Review comment text explaining requested feedback or approval notes.'),
 });
 
 export const ProjectReviewPolicySchema = z.object({
-  defaultRequireReview: z.boolean().default(false),
-  autoApproveMaxPriority: TaskPrioritySchema.nullable().default(null),
-  autoApproveTags: z.array(z.string().min(1).max(100)).max(50).default([]),
-  requireReviewTags: z.array(z.string().min(1).max(100)).max(50).default([]),
-  requireAllChecklistItems: z.boolean().default(false),
+  defaultRequireReview: z
+    .boolean()
+    .describe('Whether Tasks in this Project require Foreman review by default.')
+    .default(false),
+  autoApproveMaxPriority: TaskPrioritySchema.nullable()
+    .describe(
+      'Maximum Task priority allowed to auto-approve (0=Low, 1=Medium, 2=High, 3=Urgent); null disables priority-based auto-approval.',
+    )
+    .default(null),
+  autoApproveTags: z
+    .array(z.string().min(1).max(100))
+    .max(50)
+    .describe('Tags that allow a Task to auto-approve unless overridden by requireReviewTags.')
+    .default([]),
+  requireReviewTags: z
+    .array(z.string().min(1).max(100))
+    .max(50)
+    .describe('Tags that always force Foreman review on completion.')
+    .default([]),
+  requireAllChecklistItems: z
+    .boolean()
+    .describe('Whether every checklist item must be checked before approval or completion.')
+    .default(false),
 });
 
 export const UsageMetricsSchema = z.object({
-  provider: z.string().min(1).max(64).optional(),
-  model: z.string().min(1).max(120),
-  inputTokens: z.number().int().min(0),
-  outputTokens: z.number().int().min(0),
-  cacheReadTokens: z.number().int().min(0).default(0),
-  cacheWriteTokens: z.number().int().min(0).default(0),
-  costUsd: z.number().finite().min(0).optional(),
-  durationMs: z.number().int().min(0).optional(),
-  idempotencyKey: z.string().min(1).max(128).optional(),
+  provider: z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .describe('Optional LLM provider name (e.g., "anthropic", "openai", "google").'),
+  model: z.string().min(1).max(120).describe('Model identifier used for the reported step.'),
+  inputTokens: z.number().int().min(0).describe('Non-cached input tokens consumed.'),
+  outputTokens: z.number().int().min(0).describe('Output tokens generated.'),
+  cacheReadTokens: z
+    .number()
+    .int()
+    .min(0)
+    .describe('Prompt cache read tokens consumed.')
+    .default(0),
+  cacheWriteTokens: z
+    .number()
+    .int()
+    .min(0)
+    .describe('Prompt cache write tokens consumed.')
+    .default(0),
+  costUsd: z
+    .number()
+    .finite()
+    .min(0)
+    .optional()
+    .describe('Optional explicit USD cost; computed from server pricing when omitted.'),
+  durationMs: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe('Optional wall-clock duration in milliseconds for the reported step.'),
+  idempotencyKey: z
+    .string()
+    .min(1)
+    .max(128)
+    .optional()
+    .describe('Optional deduplication key so retried usage reports are counted once.'),
 });
 
 export const SpriteConfigSchema = z.object({
-  archetype: SpriteArchetypeSchema.default('blacksmith'),
+  archetype: SpriteArchetypeSchema.describe(
+    'Pixel-art workshop craft archetype: blacksmith, scribe, carpenter, or alchemist.',
+  ).default('blacksmith'),
   primaryColor: z
     .string()
     .regex(/^#[0-9a-fA-F]{6}$/)
+    .describe('Primary outfit color as a 6-digit hex code (#RRGGBB).')
     .default('#c2410c'),
   accentColor: z
     .string()
     .regex(/^#[0-9a-fA-F]{6}$/)
+    .describe('Accent/trim color as a 6-digit hex code (#RRGGBB).')
     .default('#fbbf24'),
-  skinTone: SkinToneSchema.optional(),
-  hairStyle: HairStyleSchema.optional(),
+  skinTone: SkinToneSchema.optional().describe('Optional pixel-art sprite skin tone preset.'),
+  hairStyle: HairStyleSchema.optional().describe('Optional pixel-art sprite hairstyle preset.'),
   hairColor: z
     .string()
     .regex(/^#[0-9a-fA-F]{6}$/)
-    .optional(),
-  accessory: ArtisanAccessorySchema.optional(),
+    .optional()
+    .describe('Optional hair color as a 6-digit hex code (#RRGGBB).'),
+  accessory: ArtisanAccessorySchema.optional().describe('Optional headwear/face accessory preset.'),
 });
 
 export const WebhookSubscriptionInputSchema = z.object({
@@ -171,10 +282,19 @@ export const CreateProjectSchema = z.object({
       {
         message: 'slug is reserved',
       },
+    )
+    .describe(
+      'Unique URL-safe Project slug (lowercase letters, digits, hyphens). "health" and 24-hex ObjectId-like strings are forbidden.',
     ),
-  name: z.string().min(1).max(120),
-  description: z.string().max(1000).default(''),
-  reviewPolicy: ProjectReviewPolicySchema.optional(),
+  name: z.string().min(1).max(120).describe('Human-readable display name for the Project.'),
+  description: z
+    .string()
+    .max(1000)
+    .describe('Optional summary of the Project goals and scope.')
+    .default(''),
+  reviewPolicy: ProjectReviewPolicySchema.optional().describe(
+    'Optional default review and auto-approval policy for Tasks in this Project.',
+  ),
 });
 
 export const UpdateProjectSchema = z.object({
@@ -203,11 +323,24 @@ export const RegisterArtisanSchema = z.object({
         );
       },
       { message: 'handle is reserved' },
+    )
+    .describe(
+      'Unique Artisan handle (alphanumeric, hyphens, underscores; lowercase-normalized). Reserved handles ("foreman", "viewer", "system", "health") and 24-hex strings are forbidden.',
     ),
-  name: z.string().min(1).max(120),
-  capabilities: CapabilityListSchema.default([]),
-  maxConcurrentTasks: z.number().int().min(1).max(20).default(1),
-  spriteConfig: SpriteConfigSchema.optional(),
+  name: z.string().min(1).max(120).describe('Human-readable display name for the Artisan.'),
+  capabilities: CapabilityListSchema.describe(
+    'Capability tags advertised by this Artisan for task routing (e.g., ["typescript", "lang:ts"]).',
+  ).default([]),
+  maxConcurrentTasks: z
+    .number()
+    .int()
+    .min(1)
+    .max(20)
+    .describe('Maximum number of in_progress Tasks this Artisan may hold concurrently (1–20).')
+    .default(1),
+  spriteConfig: SpriteConfigSchema.optional().describe(
+    'Optional pixel-art sprite appearance configuration for the Workshop Stage.',
+  ),
 });
 
 /**
@@ -316,61 +449,218 @@ export const ListPlaybooksQuerySchema = z.object({
 
 export const CreateTaskHandoffSchema = z.object({
   /** Explicit downstream Tasks (same Project); empty = dependents of the source. */
-  toTaskIds: z.array(z.string().min(1).max(128)).max(50).default([]),
-  summary: z.string().min(1).max(4000),
-  decisions: z.array(z.string().min(1).max(1000)).max(50).default([]),
-  caveats: z.array(z.string().min(1).max(1000)).max(50).default([]),
-  nextSteps: z.array(z.string().min(1).max(1000)).max(50).default([]),
-  artifacts: z.array(DeliverableArtifactSchema).max(20).default([]),
-  actorId: z.string().min(1).optional(),
+  toTaskIds: z
+    .array(z.string().min(1).max(128))
+    .max(50)
+    .describe(
+      'Optional same-Project downstream Task IDs to target; when empty, targets all Tasks blocked by the source Task.',
+    )
+    .default([]),
+  summary: z
+    .string()
+    .min(1)
+    .max(4000)
+    .describe('Concise summary of what was completed and where outputs live.'),
+  decisions: z
+    .array(z.string().min(1).max(1000))
+    .max(50)
+    .describe('Key decisions downstream Artisans should honor as context.')
+    .default([]),
+  caveats: z
+    .array(z.string().min(1).max(1000))
+    .max(50)
+    .describe('Risks, edge cases, or unverified assumptions to watch out for.')
+    .default([]),
+  nextSteps: z
+    .array(z.string().min(1).max(1000))
+    .max(50)
+    .describe('Concrete starting actions for the next Artisan.')
+    .default([]),
+  artifacts: z
+    .array(DeliverableArtifactSchema)
+    .max(20)
+    .describe('Typed deliverable artifacts referenced by this Handoff (max 20).')
+    .default([]),
+  actorId: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      'Optional actor handle override (server derives author from authenticated identity).',
+    ),
   /** Dedupe key: retries with the same key return the recorded Handoff. */
-  idempotencyKey: z.string().min(1).max(128).optional(),
+  idempotencyKey: z
+    .string()
+    .min(1)
+    .max(128)
+    .optional()
+    .describe('Optional deduplication key; retries with the same key return the existing Handoff.'),
 });
 
 export const TaskResultSchema = z.object({
-  summary: z.string().min(1).max(4000),
-  artifacts: z.array(z.string()).optional(),
-  deliverables: z.array(DeliverableArtifactSchema).max(20).optional(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
+  summary: z
+    .string()
+    .min(1)
+    .max(4000)
+    .describe('Concise summary of the completed work, changes made, and verification results.'),
+  artifacts: z
+    .array(z.string())
+    .optional()
+    .describe('Optional list of plain-text artifact references, paths, or URLs.'),
+  deliverables: z
+    .array(DeliverableArtifactSchema)
+    .max(20)
+    .optional()
+    .describe('Optional typed deliverable artifacts (max 20).'),
+  metadata: z
+    .record(z.string(), z.unknown())
+    .optional()
+    .describe('Optional structured key-value result metadata.'),
 });
 
 export const CreateTaskSchema = z.object({
-  projectId: z.string().min(1).optional(),
-  parentTaskId: z.string().min(1).nullable().optional(),
-  title: z.string().min(1).max(200),
-  description: z.string().max(10000).default(''),
-  priority: TaskPrioritySchema.default(1),
-  tags: TagListSchema.default([]),
-  requiredCapabilities: CapabilityListSchema.default([]),
-  preferredCapabilities: CapabilityListSchema.default([]),
-  routingMode: RoutingModeSchema.default('strict'),
-  blockedBy: BlockedByListSchema.default([]),
-  scheduledAt: z.iso.datetime({ offset: true }).nullable().optional(),
-  requireReview: z.boolean().default(false),
-  leaseDurationSeconds: z.number().int().min(10).max(86400).default(900),
-  maxRetries: z.number().int().min(0).max(20).default(3),
-  budgetUsd: z.number().positive().nullable().optional(),
-  reviewChecklist: z.array(ReviewChecklistItemInputSchema).max(100).default([]),
-  actorId: z.string().min(1).optional(),
+  projectId: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('Target Project ObjectId or slug (defaults to "default").'),
+  parentTaskId: z
+    .string()
+    .min(1)
+    .nullable()
+    .optional()
+    .describe('Optional parent Task ID when creating a Subtask; null for a top-level Task.'),
+  title: z.string().min(1).max(200).describe('Concise, action-oriented Task title.'),
+  description: z
+    .string()
+    .max(10000)
+    .describe('Detailed Markdown work order, requirements, and acceptance criteria.')
+    .default(''),
+  priority: TaskPrioritySchema.describe(
+    'Task priority: 0=Low, 1=Medium, 2=High, 3=Urgent.',
+  ).default(1),
+  tags: TagListSchema.describe(
+    'Categorization tags used for filtering and review policies.',
+  ).default([]),
+  requiredCapabilities: CapabilityListSchema.describe(
+    'Capabilities an Artisan must match when routingMode is "strict" (wildcards like "lang:*" supported).',
+  ).default([]),
+  preferredCapabilities: CapabilityListSchema.describe(
+    'Capabilities used to boost claim scoring without hard-blocking unmatched Artisans.',
+  ).default([]),
+  routingMode: RoutingModeSchema.describe(
+    'Capability matching mode: "strict" (require all requiredCapabilities) or "prefer_match" (score preference only).',
+  ).default('strict'),
+  blockedBy: BlockedByListSchema.describe(
+    'Task IDs that must complete before this Task transitions from pending to ready.',
+  ).default([]),
+  scheduledAt: z.iso
+    .datetime({ offset: true })
+    .nullable()
+    .optional()
+    .describe(
+      'Optional ISO-8601 timestamp with timezone offset holding the Task pending until due.',
+    ),
+  requireReview: z
+    .boolean()
+    .describe('Whether completing this Task routes it to awaiting_review for Foreman sign-off.')
+    .default(false),
+  leaseDurationSeconds: z
+    .number()
+    .int()
+    .min(10)
+    .max(86400)
+    .describe('Claim Lease duration in seconds before expiry (10–86400; default 900).')
+    .default(900),
+  maxRetries: z
+    .number()
+    .int()
+    .min(0)
+    .max(20)
+    .describe('Maximum automatic retry attempts after failure or lease expiry (0–20).')
+    .default(3),
+  budgetUsd: z
+    .number()
+    .positive()
+    .nullable()
+    .optional()
+    .describe('Optional positive USD spend cap for this Task; null disables budget gating.'),
+  reviewChecklist: z
+    .array(ReviewChecklistItemInputSchema)
+    .max(100)
+    .describe('Structured acceptance checklist items for self-check and Foreman review.')
+    .default([]),
+  actorId: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('Optional creator actor handle (defaults to the active session handle).'),
 });
 
 export const UpdateTaskSchema = z.object({
-  title: z.string().min(1).max(200).optional(),
-  description: z.string().max(10000).optional(),
-  priority: TaskPrioritySchema.optional(),
-  tags: TagListSchema.optional(),
-  requiredCapabilities: CapabilityListSchema.optional(),
-  preferredCapabilities: CapabilityListSchema.optional(),
-  routingMode: RoutingModeSchema.optional(),
-  blockedBy: BlockedByListSchema.optional(),
-  parentTaskId: z.string().min(1).nullable().optional(),
-  scheduledAt: z.iso.datetime({ offset: true }).nullable().optional(),
-  requireReview: z.boolean().optional(),
-  leaseDurationSeconds: z.number().int().min(10).max(86400).optional(),
-  maxRetries: z.number().int().min(0).max(20).optional(),
-  budgetUsd: z.number().positive().nullable().optional(),
-  reviewChecklist: z.array(ReviewChecklistItemInputSchema).max(100).optional(),
-  actorId: z.string().min(1).optional(),
+  title: z.string().min(1).max(200).optional().describe('Updated Task title.'),
+  description: z.string().max(10000).optional().describe('Updated Markdown work order.'),
+  priority: TaskPrioritySchema.optional().describe(
+    'Updated priority: 0=Low, 1=Medium, 2=High, 3=Urgent.',
+  ),
+  tags: TagListSchema.optional().describe('Replacement list of Task tags.'),
+  requiredCapabilities: CapabilityListSchema.optional().describe(
+    'Replacement required capability tags (wildcards like "lang:*" supported).',
+  ),
+  preferredCapabilities: CapabilityListSchema.optional().describe(
+    'Replacement preferred capability tags for claim scoring.',
+  ),
+  routingMode: RoutingModeSchema.optional().describe(
+    'Updated capability routing mode: "strict" or "prefer_match".',
+  ),
+  blockedBy: BlockedByListSchema.optional().describe(
+    'Replacement list of blocker Task IDs (cycles are rejected).',
+  ),
+  parentTaskId: z
+    .string()
+    .min(1)
+    .nullable()
+    .optional()
+    .describe('Updated parent Task ID, or null to detach as a top-level Task.'),
+  scheduledAt: z.iso
+    .datetime({ offset: true })
+    .nullable()
+    .optional()
+    .describe('Updated ISO-8601 hold timestamp with offset, or null to clear the schedule.'),
+  requireReview: z
+    .boolean()
+    .optional()
+    .describe('Whether completion requires Foreman review (may be restricted for Artisans).'),
+  leaseDurationSeconds: z
+    .number()
+    .int()
+    .min(10)
+    .max(86400)
+    .optional()
+    .describe('Updated Claim Lease duration in seconds (10–86400).'),
+  maxRetries: z
+    .number()
+    .int()
+    .min(0)
+    .max(20)
+    .optional()
+    .describe('Updated maximum retry count (0–20).'),
+  budgetUsd: z
+    .number()
+    .positive()
+    .nullable()
+    .optional()
+    .describe('Updated positive USD spend cap, or null to clear (may be restricted for Artisans).'),
+  reviewChecklist: z
+    .array(ReviewChecklistItemInputSchema)
+    .max(100)
+    .optional()
+    .describe('Replacement review checklist (frozen while in_progress or awaiting_review).'),
+  actorId: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('Optional actor handle for audit logging (defaults to the active session handle).'),
 });
 
 /**
@@ -490,10 +780,26 @@ export const ListBlueprintsQuerySchema = z.object({
 
 export const InstantiateBlueprintSchema = z.object({
   /** Target Project id or slug. */
-  projectId: z.string().min(1).max(128),
-  variables: VariableValuesSchema.default({}),
-  parentTaskId: z.string().min(1).max(128).nullable().optional(),
-  titlePrefix: z.string().max(80).optional(),
+  projectId: z
+    .string()
+    .min(1)
+    .max(128)
+    .describe('Target Project ObjectId or slug where the Task tree will be created.'),
+  variables: VariableValuesSchema.describe(
+    'Map of {{variable}} placeholder names to substitution strings defined by the Blueprint.',
+  ).default({}),
+  parentTaskId: z
+    .string()
+    .min(1)
+    .max(128)
+    .nullable()
+    .optional()
+    .describe('Optional parent Task ID under which the instantiated Tasks should be nested.'),
+  titlePrefix: z
+    .string()
+    .max(80)
+    .optional()
+    .describe('Optional prefix prepended to every generated Task title.'),
 });
 
 /**
@@ -593,92 +899,221 @@ export const ListSchedulesQuerySchema = z.object({
 });
 
 export const ListTasksQuerySchema = z.object({
-  projectId: z.string().optional(),
-  status: TaskStatusSchema.optional(),
-  archived: TaskArchiveFilterSchema.optional(),
-  assigneeId: z.string().optional(),
-  parentTaskId: z.string().optional(),
-  tag: z.string().optional(),
-  capability: z.string().optional(),
-  search: z.string().optional(),
-  summaryOnly: z.boolean().optional(),
-  limit: z.number().int().min(1).max(500).optional(),
-  offset: z.number().int().min(0).max(10000).optional(),
+  projectId: z.string().optional().describe('Filter by Project ObjectId or slug.'),
+  status: TaskStatusSchema.optional().describe('Filter by Task lifecycle status.'),
+  archived: TaskArchiveFilterSchema.optional().describe(
+    'Archive filter: "active" (default, unarchived only), "archived", or "all".',
+  ),
+  assigneeId: z.string().optional().describe('Filter by assigned Artisan handle.'),
+  parentTaskId: z.string().optional().describe('Filter by parent Task ID to list Subtasks.'),
+  tag: z.string().optional().describe('Filter to Tasks containing this exact tag.'),
+  capability: z
+    .string()
+    .optional()
+    .describe('Filter to Tasks requiring or preferring this capability.'),
+  search: z
+    .string()
+    .optional()
+    .describe('Case-insensitive substring search across Task title and description.'),
+  summaryOnly: z
+    .boolean()
+    .optional()
+    .describe('When true, omits full descriptions/results to reduce response size.'),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(500)
+    .optional()
+    .describe('Maximum number of Tasks to return (1–500).'),
+  offset: z
+    .number()
+    .int()
+    .min(0)
+    .max(10000)
+    .optional()
+    .describe('Number of matching Tasks to skip for pagination (0–10000).'),
 });
 
 export const GetTaskQuerySchema = z.object({
-  includeSubtaskDescriptions: z.boolean().optional(),
+  includeSubtaskDescriptions: z
+    .boolean()
+    .optional()
+    .describe('When true, includes full descriptions on returned subtask summaries.'),
   /** Most-recent activities returned (chronological within the page). */
-  activityLimit: z.number().int().min(1).max(1000).optional(),
-  subtaskLimit: z.number().int().min(1).max(1000).optional(),
+  activityLimit: z
+    .number()
+    .int()
+    .min(1)
+    .max(1000)
+    .optional()
+    .describe('Maximum number of most-recent activity entries to return (1–1000).'),
+  subtaskLimit: z
+    .number()
+    .int()
+    .min(1)
+    .max(1000)
+    .optional()
+    .describe('Maximum number of subtask summaries to return (1–1000).'),
 });
 
 export const ClaimNextTaskSchema = z.object({
-  projectId: z.string().optional(),
-  artisanId: z.string().optional(),
-  capabilitiesOverride: CapabilityListSchema.optional(),
+  projectId: z
+    .string()
+    .optional()
+    .describe('Optional Project ObjectId or slug to restrict which ready Tasks are considered.'),
+  artisanId: z
+    .string()
+    .optional()
+    .describe('Optional Artisan handle claiming the Task (defaults to the active session handle).'),
+  capabilitiesOverride: CapabilityListSchema.optional().describe(
+    'Optional subset of registered capabilities to narrow routing for this claim only.',
+  ),
 });
 
 export const ClaimTaskSchema = z.object({
-  artisanId: z.string().optional(),
+  artisanId: z
+    .string()
+    .optional()
+    .describe('Optional Artisan handle claiming the Task (defaults to the active session handle).'),
 });
 
 export const AssignTaskSchema = z.object({
-  assigneeId: z.string().min(1),
+  assigneeId: z.string().min(1).describe('Registered Artisan handle to assign the Task to.'),
 });
 
 export const PostTaskStatusSchema = z.object({
-  message: z.string().min(1).max(4000),
-  actorId: z.string().optional(),
-  actorType: z.enum(['artisan', 'foreman', 'system']).optional(),
-  usage: UsageMetricsSchema.optional(),
+  message: z
+    .string()
+    .min(1)
+    .max(4000)
+    .describe('Progress update message to append to the Task activity log.'),
+  actorId: z
+    .string()
+    .optional()
+    .describe('Optional actor handle override (defaults to the active session handle).'),
+  actorType: z
+    .enum(['artisan', 'foreman', 'system'])
+    .optional()
+    .describe('Optional actor role: "artisan", "foreman", or "system".'),
+  usage: UsageMetricsSchema.optional().describe(
+    'Optional token and cost telemetry for this progress update.',
+  ),
 });
 
 export const RequestReviewSchema = z.object({
-  message: z.string().min(1).max(4000),
-  actorId: z.string().optional(),
-  usage: UsageMetricsSchema.optional(),
-  deliverables: z.array(DeliverableArtifactSchema).max(20).default([]),
-  checkedChecklistIds: z.array(z.string().min(1).max(64)).max(100).optional(),
+  message: z
+    .string()
+    .min(1)
+    .max(4000)
+    .describe('Question or review summary explaining what the Foreman should verify.'),
+  actorId: z
+    .string()
+    .optional()
+    .describe('Optional actor handle override (defaults to the active session handle).'),
+  usage: UsageMetricsSchema.optional().describe(
+    'Optional token and cost telemetry accumulated for this work.',
+  ),
+  deliverables: z
+    .array(DeliverableArtifactSchema)
+    .max(20)
+    .describe('Typed deliverable artifacts submitted for review (max 20).')
+    .default([]),
+  checkedChecklistIds: z
+    .array(z.string().min(1).max(64))
+    .max(100)
+    .optional()
+    .describe('Optional IDs of review checklist items self-checked by the Artisan.'),
 });
 
 export const ResolveReviewSchema = z.object({
-  decision: z.enum(['approve', 'request_changes']),
-  message: z.string().max(4000).default(''),
-  foremanId: z.string().default('foreman'),
-  comments: z.array(ReviewCommentInputSchema).max(50).default([]),
+  decision: z
+    .enum(['approve', 'request_changes'])
+    .describe(
+      'Review outcome: "approve" (completes Task) or "request_changes" (returns for revision).',
+    ),
+  message: z
+    .string()
+    .max(4000)
+    .describe('Optional overall decision message for the Artisan.')
+    .default(''),
+  foremanId: z.string().describe('Identifier of the reviewing Foreman.').default('foreman'),
+  comments: z
+    .array(ReviewCommentInputSchema)
+    .max(50)
+    .describe('Optional inline review comments linked to deliverables or checklist items.')
+    .default([]),
   checklistUpdates: z
     .array(
       z.object({
-        id: z.string().min(1).max(64),
-        checked: z.boolean(),
-        note: z.string().max(500).optional(),
+        id: z.string().min(1).max(64).describe('ID of the review checklist item to update.'),
+        checked: z.boolean().describe('Updated checked state for the checklist item.'),
+        note: z.string().max(500).optional().describe('Optional reviewer note for the item.'),
       }),
     )
     .max(100)
-    .optional(),
-  reassignToSameArtisan: z.boolean().default(true),
+    .optional()
+    .describe('Optional Foreman updates to checklist item states and notes.'),
+  reassignToSameArtisan: z
+    .boolean()
+    .describe(
+      'When requesting changes, re-reserve or prioritize the previous Artisan for the revision.',
+    )
+    .default(true),
 });
 
 export const CompleteTaskSchema = z.object({
-  result: TaskResultSchema,
-  actorId: z.string().optional(),
-  usage: UsageMetricsSchema.optional(),
-  deliverables: z.array(DeliverableArtifactSchema).max(20).default([]),
-  checkedChecklistIds: z.array(z.string().min(1).max(64)).max(100).optional(),
+  result: TaskResultSchema.describe('Structured completion result summary and artifacts.'),
+  actorId: z
+    .string()
+    .optional()
+    .describe('Optional actor handle override (defaults to the active session handle).'),
+  usage: UsageMetricsSchema.optional().describe(
+    'Optional token and cost telemetry for completing the Task.',
+  ),
+  deliverables: z
+    .array(DeliverableArtifactSchema)
+    .max(20)
+    .describe('Typed deliverable artifacts attached to completion or review (max 20).')
+    .default([]),
+  checkedChecklistIds: z
+    .array(z.string().min(1).max(64))
+    .max(100)
+    .optional()
+    .describe('Optional IDs of review checklist items verified complete before submission.'),
   /** Optional Handoff recorded before downstream dependents unblock. */
-  handoff: CreateTaskHandoffSchema.omit({ actorId: true }).optional(),
+  handoff: CreateTaskHandoffSchema.omit({ actorId: true })
+    .optional()
+    .describe(
+      'Optional structured Task Handoff persisted for downstream Tasks before they unblock.',
+    ),
 });
 
 export const FailTaskSchema = z.object({
-  reason: z.string().min(1).max(4000),
-  actorId: z.string().optional(),
-  usage: UsageMetricsSchema.optional(),
+  reason: z
+    .string()
+    .min(1)
+    .max(4000)
+    .describe('Detailed explanation of why the Task failed or could not be completed.'),
+  actorId: z
+    .string()
+    .optional()
+    .describe('Optional actor handle override (defaults to the active session handle).'),
+  usage: UsageMetricsSchema.optional().describe(
+    'Optional token and cost telemetry incurred before failure.',
+  ),
 });
 
 export const ReleaseTaskSchema = z.object({
-  note: z.string().max(2000).default(''),
-  actorId: z.string().optional(),
+  note: z
+    .string()
+    .max(2000)
+    .describe('Optional handoff note describing partial progress or why the Task was released.')
+    .default(''),
+  actorId: z
+    .string()
+    .optional()
+    .describe('Optional actor handle override (defaults to the active session handle).'),
 });
 
 export const ArchiveCompletedTasksSchema = z.object({

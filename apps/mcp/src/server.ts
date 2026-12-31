@@ -115,6 +115,45 @@ function isArtisanMismatchError(err: unknown): boolean {
   return JSON.stringify(response.data ?? '').includes('ARTISAN_MISMATCH');
 }
 
+export const KOBO_MCP_INSTRUCTIONS = [
+  'Kobo is a pull-based task coordination workshop where human Foremen and AI Artisans collaborate on Projects, Tasks/Subtasks, dependency DAGs, Blueprints, Playbooks, Review Rounds, and Task Handoffs.',
+  'Recommended Artisan workflow: optionally register with upsert_artisan_profile; discover work via kobo://projects, kobo://tasks/ready, kobo://projects/{projectId}/tasks/ready, or list_tasks; claim work atomically with claim_next_task or claim_task; load the work order, Foreman Playbooks, review checklist, and upstream Handoffs via the kobo_execute_task prompt (or get_task / kobo://tasks/{taskId}).',
+  'While working, post progress with post_task_status to extend the active Claim Lease (on stateless HTTP, use heartbeat_artisan to renew leases). Finish with complete_task (passing summary, typed deliverables, checkedChecklistIds, and optional inline handoff) or request_review when Foreman input is needed; use fail_task or release_task if blocked.',
+  'When changes are requested in review, call get_review_feedback or load the kobo_address_review_feedback prompt before revising. Use kobo_prepare_handoff to frame downstream Handoffs.',
+  'For planning and DAG workflows, inspect kobo://projects/{projectId}/graph and kobo://blueprints, and instantiate multi-task templates with instantiate_blueprint.',
+  'Foreman-scoped tools (assign_task, resolve_review, cancel_task, requeue_task) require Foreman authorization.',
+].join('\n');
+
+const taskIdSchema = z.string().min(1).describe('Kobo Task ObjectId.');
+
+const READ_ONLY_ANNOTATIONS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
+const IDEMPOTENT_WRITE_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
+const DESTRUCTIVE_WRITE_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: false,
+} as const;
+
+const WRITE_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false,
+} as const;
+
 export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   const api =
     options.apiClient ??
@@ -131,9 +170,13 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   const server = new McpServer(
     {
       name: 'kobo-mcp',
+      title: 'Kobo Task Workshop',
+      description:
+        'Pull-based human and AI Artisan task coordination workshop with Projects, dependency DAGs, Blueprints, Playbooks, Review Rounds, and Task Handoffs.',
       version,
     },
     {
+      instructions: KOBO_MCP_INSTRUCTIONS,
       // Conservative cache policy for the 2026-07-28 era, stated
       // explicitly rather than inherited: every cacheable result is
       // credential-scoped (Project isolation / RBAC), so nothing may
@@ -154,9 +197,11 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'create_project',
     {
-      description: 'Create a new Project in Kobo.',
+      title: 'Create Project',
+      description:
+        'Create a new Project in Kobo. Its slug can be passed as projectId in other Kobo tools and resources.',
       inputSchema: z.object(CreateProjectSchema.shape),
-      annotations: { openWorldHint: false },
+      annotations: WRITE_ANNOTATIONS,
     },
     async (args) => runTool(() => api.createProject(args)),
   );
@@ -164,10 +209,11 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'create_task',
     {
+      title: 'Create Task',
       description:
         'Create a new Task or Subtask in the Kobo Task Pool (defaults to the "default" Project). projectId accepts a Project ObjectId or slug (e.g., "kobo-dev").',
       inputSchema: z.object(CreateTaskSchema.shape),
-      annotations: { openWorldHint: false },
+      annotations: WRITE_ANNOTATIONS,
     },
     async (args) =>
       runTool(() =>
@@ -181,13 +227,14 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'get_task',
     {
+      title: 'Get Task Details',
       description:
         'Fetch details of a Task including blockedBy statuses, compact subtask summaries, subtask rollup, and chronological activity log.',
       inputSchema: z.object({
-        taskId: z.string().min(1),
+        taskId: taskIdSchema,
         ...GetTaskQuerySchema.shape,
       }),
-      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+      annotations: READ_ONLY_ANNOTATIONS,
     },
     async ({ taskId, includeSubtaskDescriptions, activityLimit, subtaskLimit }) =>
       runTool(() => {
@@ -203,10 +250,11 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'list_tasks',
     {
+      title: 'List Tasks',
       description:
         'List Tasks in the Kobo Task Pool with optional project, status, assignee, tag, or capability filters. projectId accepts a Project ObjectId or slug (e.g., "kobo-dev").',
       inputSchema: z.object(ListTasksQuerySchema.shape),
-      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+      annotations: READ_ONLY_ANNOTATIONS,
     },
     async (args) => runTool(() => api.listTasks(args)),
   );
@@ -214,13 +262,14 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'update_task',
     {
+      title: 'Update Task',
       description:
         'Modify non-terminal Task fields, priority, tags, capabilities, dependencies, or scheduling rules.',
       inputSchema: z.object({
-        taskId: z.string().min(1),
+        taskId: taskIdSchema,
         ...UpdateTaskSchema.shape,
       }),
-      annotations: { openWorldHint: false },
+      annotations: WRITE_ANNOTATIONS,
     },
     async ({ taskId, ...rest }) =>
       runTool(() =>
@@ -234,10 +283,11 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'claim_next_task',
     {
+      title: 'Claim Next Ready Task',
       description:
         'Atomically claim the best-scoring ready Task for this Artisan (strict capability routing unless routingMode=prefer_match; wildcards like lang:* supported; concurrency cap enforced; Artisan must be registered, capabilitiesOverride may only narrow registered capabilities, over-budget Tasks are skipped). Returns {task, activeCount, maxConcurrentTasks, reason?}. projectId accepts a Project ObjectId or slug.',
       inputSchema: z.object(ClaimNextTaskSchema.shape),
-      annotations: { openWorldHint: false },
+      annotations: WRITE_ANNOTATIONS,
     },
     async (args) =>
       runTool(() =>
@@ -252,13 +302,14 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'claim_task',
     {
+      title: 'Claim Specific Task',
       description:
         'Atomically claim a specific ready Task by ID. Strict tasks reject with MISSING_CAPABILITIES; a full Artisan rejects with CONCURRENCY_CAP_REACHED; unregistered Artisans reject with UNREGISTERED_ARTISAN and over-budget Tasks with BUDGET_EXCEEDED.',
       inputSchema: z.object({
-        taskId: z.string().min(1),
+        taskId: taskIdSchema,
         ...ClaimTaskSchema.shape,
       }),
-      annotations: { openWorldHint: false },
+      annotations: WRITE_ANNOTATIONS,
     },
     async ({ taskId, artisanId }) =>
       runTool(() => api.claimTask(taskId, artisanId || activeHandle)),
@@ -267,12 +318,13 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'assign_task',
     {
+      title: 'Assign Task',
       description: 'Assign a ready Task directly to a specific Artisan (Foreman-scoped).',
       inputSchema: z.object({
-        taskId: z.string().min(1),
+        taskId: taskIdSchema,
         ...AssignTaskSchema.shape,
       }),
-      annotations: { openWorldHint: false },
+      annotations: WRITE_ANNOTATIONS,
     },
     async ({ taskId, assigneeId }) => runTool(() => api.assignTask(taskId, assigneeId)),
   );
@@ -280,12 +332,13 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'post_task_status',
     {
+      title: 'Post Task Status',
       description: 'Append a progress status update to a Task and extend its active Claim Lease.',
       inputSchema: z.object({
-        taskId: z.string().min(1),
+        taskId: taskIdSchema,
         ...PostTaskStatusSchema.shape,
       }),
-      annotations: { openWorldHint: false },
+      annotations: WRITE_ANNOTATIONS,
     },
     async ({ taskId, message, actorId, actorType, usage }) =>
       runTool(() => api.postTaskStatus(taskId, message, actorId || activeHandle, actorType, usage)),
@@ -294,13 +347,14 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'request_review',
     {
+      title: 'Request Task Review',
       description:
         'Pause an in_progress Task into awaiting_review with a question or summary for a human Foreman (pauses Claim Lease expiration). Accepts typed deliverables and checkedChecklistIds self-checks; always awaits review regardless of project auto-approve policy.',
       inputSchema: z.object({
-        taskId: z.string().min(1),
+        taskId: taskIdSchema,
         ...RequestReviewSchema.shape,
       }),
-      annotations: { openWorldHint: false },
+      annotations: WRITE_ANNOTATIONS,
     },
     async ({ taskId, message, actorId, usage, deliverables, checkedChecklistIds }) =>
       runTool(() =>
@@ -314,13 +368,14 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'resolve_review',
     {
+      title: 'Resolve Task Review',
       description:
         'Resolve an awaiting_review Task by approving it to completed or requesting changes back to in_progress/ready (Foreman-scoped). Supports inline comments (artifactId/checklistItemId), checklistUpdates, and reassignToSameArtisan affinity.',
       inputSchema: z.object({
-        taskId: z.string().min(1),
+        taskId: taskIdSchema,
         ...ResolveReviewSchema.shape,
       }),
-      annotations: { openWorldHint: false },
+      annotations: WRITE_ANNOTATIONS,
     },
     async ({
       taskId,
@@ -346,12 +401,13 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'get_review_feedback',
     {
+      title: 'Get Review Feedback',
       description:
         'Fetch structured review feedback for a Task: latest review round (decision message, inline comments, deliverables), revisionCount, status, and unchecked checklist items. Call this after task.changes_requested before revising.',
       inputSchema: z.object({
-        taskId: z.string().min(1),
+        taskId: taskIdSchema,
       }),
-      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+      annotations: READ_ONLY_ANNOTATIONS,
     },
     async ({ taskId }) => runTool(() => api.getReviewFeedback(taskId)),
   );
@@ -359,10 +415,11 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'complete_task',
     {
+      title: 'Complete Task',
       description:
         'Mark an in_progress Task completed with a structured result summary (routes to awaiting_review when the Task or project review policy requires review; auto-approve rules may bypass). Accepts typed deliverables, checkedChecklistIds self-checks, and an optional handoff (summary/decisions/caveats/nextSteps/artifacts) recorded for downstream Tasks before they unblock.',
       inputSchema: z.object({
-        taskId: z.string().min(1),
+        taskId: taskIdSchema,
         summary: TaskResultSchema.shape.summary,
         artifacts: TaskResultSchema.shape.artifacts,
         metadata: TaskResultSchema.shape.metadata,
@@ -372,7 +429,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
         checkedChecklistIds: CompleteTaskSchema.shape.checkedChecklistIds,
         handoff: CompleteTaskSchema.shape.handoff,
       }),
-      annotations: { openWorldHint: false },
+      annotations: WRITE_ANNOTATIONS,
     },
     async ({
       taskId,
@@ -397,13 +454,14 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'create_task_handoff',
     {
+      title: 'Create Task Handoff',
       description:
         'Record a structured Task Handoff from a Task you are assigned to (or as Foreman) for downstream Tasks: summary, decisions, caveats, nextSteps, and typed artifacts. toTaskIds empty means whoever is blocked by this Task. Requires the handoffs:write scope for authenticated Artisan keys. Prefer complete_task with an inline handoff when finishing the Task.',
       inputSchema: z.object({
-        taskId: z.string().min(1),
+        taskId: taskIdSchema,
         ...CreateTaskHandoffSchema.shape,
       }),
-      annotations: { openWorldHint: false },
+      annotations: WRITE_ANNOTATIONS,
     },
     async ({ taskId, actorId, ...rest }) =>
       runTool(() =>
@@ -417,13 +475,18 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'instantiate_blueprint',
     {
+      title: 'Instantiate Task Blueprint',
       description:
         'Instantiate a Task Blueprint (by id or slug; discover via kobo://blueprints) into a dependency-linked Task tree in one call. Creates Tasks in topological order with {{variable}} interpolation and blockedBy wired between them, plus an optional parent wrapper Task when the Blueprint sets createParentWrapper. Requires the tasks:read and tasks:create scopes for authenticated Artisan keys; not idempotent — each call creates a fresh tree. Returns {parentTask, tasks} with tasks in dependency-first order.',
       inputSchema: z.object({
-        blueprintIdOrSlug: z.string().min(1).max(128),
+        blueprintIdOrSlug: z
+          .string()
+          .min(1)
+          .max(128)
+          .describe('Task Blueprint ObjectId or slug (discover via kobo://blueprints).'),
         ...InstantiateBlueprintSchema.shape,
       }),
-      annotations: { openWorldHint: false },
+      annotations: WRITE_ANNOTATIONS,
     },
     async ({ blueprintIdOrSlug, ...rest }) =>
       runTool(() => api.instantiateBlueprint(blueprintIdOrSlug, rest)),
@@ -432,12 +495,13 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'fail_task',
     {
+      title: 'Fail Task',
       description: 'Mark an in_progress Task as failed with an error reason.',
       inputSchema: z.object({
-        taskId: z.string().min(1),
+        taskId: taskIdSchema,
         ...FailTaskSchema.shape,
       }),
-      annotations: { destructiveHint: true, openWorldHint: false },
+      annotations: DESTRUCTIVE_WRITE_ANNOTATIONS,
     },
     async ({ taskId, reason, actorId, usage }) =>
       runTool(() => api.failTask(taskId, reason, actorId || activeHandle, usage)),
@@ -446,13 +510,14 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'release_task',
     {
+      title: 'Release Task',
       description:
         'Voluntarily release an in_progress Task back to ready with an optional handoff note.',
       inputSchema: z.object({
-        taskId: z.string().min(1),
+        taskId: taskIdSchema,
         ...ReleaseTaskSchema.shape,
       }),
-      annotations: { openWorldHint: false },
+      annotations: WRITE_ANNOTATIONS,
     },
     async ({ taskId, note, actorId }) =>
       runTool(() => api.releaseTask(taskId, note ?? '', actorId || activeHandle)),
@@ -461,11 +526,12 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'cancel_task',
     {
+      title: 'Cancel Task',
       description: 'Cancel a non-terminal Task and clear any active Claim Lease (Foreman-scoped).',
       inputSchema: z.object({
-        taskId: z.string().min(1),
+        taskId: taskIdSchema,
       }),
-      annotations: { destructiveHint: true, openWorldHint: false },
+      annotations: DESTRUCTIVE_WRITE_ANNOTATIONS,
     },
     async ({ taskId }) => runTool(() => api.cancelTask(taskId)),
   );
@@ -473,12 +539,13 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'requeue_task',
     {
+      title: 'Requeue Task',
       description:
         'Requeue a failed or cancelled Task back to pending/ready based on blocker completion (Foreman-scoped).',
       inputSchema: z.object({
-        taskId: z.string().min(1),
+        taskId: taskIdSchema,
       }),
-      annotations: { openWorldHint: false },
+      annotations: WRITE_ANNOTATIONS,
     },
     async ({ taskId }) => runTool(() => api.requeueTask(taskId)),
   );
@@ -486,6 +553,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'upsert_artisan_profile',
     {
+      title: 'Upsert Artisan Profile',
       description:
         'Register or update this Artisan profile (handle, display name, capability tags, and pixel-art sprite config) in Kobo.',
       inputSchema: z.object({
@@ -495,7 +563,7 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
         maxConcurrentTasks: RegisterArtisanSchema.shape.maxConcurrentTasks.unwrap().optional(),
         spriteConfig: RegisterArtisanSchema.shape.spriteConfig,
       }),
-      annotations: { idempotentHint: true, openWorldHint: false },
+      annotations: IDEMPOTENT_WRITE_ANNOTATIONS,
     },
     async (args) =>
       runTool(async () => {
@@ -538,12 +606,19 @@ export function createKoboMcpServer(options: KoboMcpServerOptions): McpServer {
   server.registerTool(
     'heartbeat_artisan',
     {
+      title: 'Heartbeat Artisan',
       description:
         'Send a presence heartbeat for an Artisan (defaults to the active session handle); renews leases for all active tasks and returns renewedTaskIds.',
       inputSchema: z.object({
-        artisanId: z.string().min(1).optional(),
+        artisanId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            'Optional Artisan handle to heartbeat (defaults to the active session handle).',
+          ),
       }),
-      annotations: { idempotentHint: true, openWorldHint: false },
+      annotations: IDEMPOTENT_WRITE_ANNOTATIONS,
     },
     async ({ artisanId }) =>
       runTool(() => api.heartbeatArtisan(artisanId || activeHandle || 'kobo-artisan')),
