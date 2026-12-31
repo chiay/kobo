@@ -226,11 +226,11 @@ describe('buildWorkbenchDeskHitTargets (M13)', () => {
       kind: 'task',
       taskId: 'task-1',
       station: 'workbenches',
-      x: STAGE_LAYOUT.alcoves.forge.x + 6,
-      y: STAGE_LAYOUT.alcoves.forge.y + 10,
-      w: 24,
-      h: 10,
-      z: STAGE_LAYOUT.alcoves.forge.y + 28.5,
+      x: STAGE_LAYOUT.alcoves.forge.x + 18,
+      y: STAGE_LAYOUT.alcoves.forge.y + 30,
+      w: 72,
+      h: 30,
+      z: STAGE_LAYOUT.alcoves.forge.y + 84.5,
     });
     expect(targets[1]).toMatchObject({ kind: 'task', taskId: 'task-3' });
   });

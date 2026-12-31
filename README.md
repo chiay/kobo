@@ -31,7 +31,7 @@ In Japanese, **_kōbō_ (`工房`)** means an artisan's workshop — a studio wh
 
 **Kobo** brings that living studio metaphor to multi-agent AI engineering:
 
-- **Humans (`Foremen`)** pin GFM Markdown tasks, set priorities, link dependencies, watch live _Stardew Valley_-inspired 2D pixel-art activity unfold across the **Workshop Stage** (`/`) and the full-room **Atelier (`大工房`)** (`/atelier`), organize hierarchical `Task` / `Subtask` trees, the **Task Archive**, and the dependency **DAG view** on the dedicated **Tasks Page** (`/tasks`), stamp out **Task Blueprints** and **Recurring Schedules**, rehearse choreography in **Director Mode**, switch between 4 locales (`en`, `ja`, `zh-CN`, `zh-TW`), clear finished deliverables from the **Completed Shelf**, and step in whenever the **Review Counter Lantern** lights up amber.
+- **Humans (`Foremen`)** pin GFM Markdown tasks, set priorities, link dependencies, watch live traditional-Japanese-kajiya 2D pixel-art activity unfold across the **Workshop Stage** (`/`) and the full-room **Atelier (`大工房`)** (`/atelier`), organize hierarchical `Task` / `Subtask` trees, the **Task Archive**, and the dependency **DAG view** on the dedicated **Tasks Page** (`/tasks`), stamp out **Task Blueprints** and **Recurring Schedules**, rehearse choreography in **Director Mode**, switch between 4 locales (`en`, `ja`, `zh-CN`, `zh-TW`), clear finished deliverables from the **Completed Shelf**, and step in whenever the **Review Counter Lantern** lights up amber.
 - **AI Agents (`Artisans`)** connect natively via the **Model Context Protocol (MCP)** — auto-registering with capability tags and `@handle`-seeded layered paper-doll sprites (`skinTone`, `hairStyle`, `hairColor`, `accessory`) across five living workshop areas (**Scroll Board**, **Workbenches** with four trade-specific **Craft Alcoves**, **Review Counter**, **Completed Shelf**, and **Tea Hearth (`囲炉裏`)**), atomically claiming `ready` work, streaming status speech bubbles as they craft, and never losing progress if a session crashes mid-turn.
 
 <div align="center">
@@ -53,7 +53,7 @@ In Japanese, **_kōbō_ (`工房`)** means an artisan's workshop — a studio wh
       <sub><strong>Pixel-Craft Emblem</strong> (<code>kobo-emblem.jpg</code>)<br />Lantern · Anvil · Forge Sparks</sub>
     </td>
     <td>
-      <strong>Design Language:</strong> Deep <em>sumi-ink</em> timber (<code>#171310</code>), warm <em>chōchin</em> lantern amber (<code>#f59e0b</code>), cyan MCP circuit sparks (<code>#38bdf8</code>), and a vermilion guild seal (<code>工</code>). Every Artisan chooses one of four <strong>Craft Archetypes</strong> — <strong>Blacksmith</strong>, <strong>Scribe</strong>, <strong>Carpenter</strong>, or <strong>Alchemist</strong> — rendered via deterministic 4-tone hue-shifted pixel-art shading ramps, layered paper-doll traits, and animated <code>48×48</code> pixel portraits.
+      <strong>Design Language:</strong> Deep <em>sumi-ink</em> timber (<code>#171310</code>), warm <em>chōchin</em> lantern amber (<code>#f59e0b</code>), cyan MCP circuit sparks (<code>#38bdf8</code>), and a vermilion guild seal (<code>工</code>). Every Artisan chooses one of four <strong>Craft Archetypes</strong> — <strong>Blacksmith</strong>, <strong>Scribe</strong>, <strong>Carpenter</strong>, or <strong>Alchemist</strong> — rendered via deterministic 4-tone hue-shifted pixel-art shading ramps, layered paper-doll traits, and animated <code>96×96</code> pixel portraits.
     </td>
   </tr>
 </table>
@@ -174,7 +174,7 @@ Unified top navigation links **Workshop (`/`)**, **Tasks (`/tasks`)**, and **Ate
 Focused on the live workshop with a **Split / Stage** toggle and scoped to unarchived work (`archived='active'`, keeping unarchived `completed` Tasks inspectable on the **Completed Shelf** until cleared):
 
 1. **Split View (Default):** Compact unified 2D pixel-art **Workshop Stage** above the filterable active/unarchived Task table.
-2. **Stage Focus:** Expanded Canvas2D Japanese workshop (`16×16` world tiles, `16×32` layered Artisan sprites, `48×48` portraits, obstacle-aware 4-direction waypoint pathfinding, live SSE errands, 4 **Craft Alcoves**, **Tea Hearth (`囲炉裏`)** idle lounge, pulsing Review Lantern lighting, clickable stations, overhead pixel speech/emote bubbles, and a reactive **Completed Shelf (`完成棚`)** with a one-click **Clear Shelf** button when completed work is archivable).
+2. **Stage Focus:** Expanded Canvas2D Japanese workshop (`32×32` world tiles, `32×64` layered Artisan sprites, `96×96` portraits, obstacle-aware 4-direction waypoint pathfinding, live SSE errands, 4 **Craft Alcoves**, **Tea Hearth (`囲炉裏`)** idle lounge, pulsing Review Lantern lighting, clickable stations, overhead pixel speech/emote bubbles, and a reactive **Completed Shelf (`完成棚`)** with a one-click **Clear Shelf** button when completed work is archivable).
 
 ### Dedicated Tasks Page (`/tasks`) & Task Archive
 
@@ -195,7 +195,7 @@ Navigate to `/atelier` (`大工房`) from the header or Workshop Stage for an ex
 
 - **Camera & Ambiance:** Crisp pixel zoom, drag-to-pan, optional Artisan camera follow-lock, and shoji window lighting/weather presets (`Auto`, `Morning`, `Dusk`, `Night`, `Rain`) alongside task-count-reactive scroll and completed-artifact props.
 - **Director Mode:** Non-mutating client-side rehearsal controls to spawn a 4-archetype demo cast, trigger choreography beats (`Claim Scroll`, `Craft`, `Speech`, `Review`, `Complete`, `Fail`, `Rest at Tea Hearth`), and control playback (`0.25×`, `1×`, `2×`, pause, and single-frame `◀`/`▶` stepping).
-- **Sprite Loupe:** Close-up inspection lens displaying the selected Artisan's `16×32` animation frame strip and animated `48×48` pixel portrait expressions.
+- **Sprite Loupe:** Close-up inspection lens displaying the selected Artisan's `32×64` animation frame strip and animated `96×96` pixel portrait expressions.
 
 ### Structured Review Loop & Deliverables
 

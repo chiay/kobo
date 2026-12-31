@@ -215,7 +215,7 @@ export function useCanvasPointerControls({
       if (!canvas) return;
       const transform = hitBoxesRef.current.transform;
       const point = toLogicalPoint(canvas, e.clientX, e.clientY, transform);
-      // Touch fingertips dwarf the smallest targets (5x7 scrolls): expand
+      // Touch fingertips dwarf the smallest targets (10x14 scrolls): expand
       // each target toward a 24 CSS px minimum. The effective scale folds
       // in the <260px squeeze (cssW wider than the canvas CSS box).
       const rect = canvas.getBoundingClientRect();

@@ -37,7 +37,19 @@ import {
 import { App } from '../App';
 import { AxiosSseWorkshopTransport, type WorkshopTransport } from '../api/transport';
 import { projectWorkshopScene } from '../workshop/sceneProjection';
-import { buildLifecycleErrandWaypoints, isObstacleTile } from '../workshop/choreography';
+import {
+  ATELIER_FURNITURE_RECTS,
+  buildLifecycleErrandWaypoints,
+  isObstacleTile,
+  STAGE_FURNITURE_RECTS,
+} from '../workshop/choreography';
+import {
+  ATELIER_LAYOUT,
+  STAGE_LAYOUT,
+  stepWorkshopActors,
+  type ActorRuntime,
+} from '../workshop/workshopCanvasRenderer';
+import type { ProjectedArtisan } from '../workshop/sceneProjection';
 
 class FakeWorkshopTransport implements WorkshopTransport {
   projects: Project[];
@@ -1013,7 +1025,7 @@ describe('Dashboard & Workshop Stage Seam', () => {
     expect(await screen.findByRole('button', { name: /New Task/i })).toBeInTheDocument();
   });
 
-  it('deterministically seeds omitted Artisan appearance traits from @handle and supports layered customization with live 48×48 portrait preview', async () => {
+  it('deterministically seeds omitted Artisan appearance traits from @handle and supports layered customization with live 96×96 portrait preview', async () => {
     const baseScribe = {
       archetype: 'scribe' as const,
       primaryColor: '#1d4ed8',
@@ -1243,7 +1255,7 @@ describe('Dashboard & Workshop Stage Seam', () => {
     await user.selectOptions(ambianceSelect, 'rain');
     expect(ambianceSelect).toHaveValue('rain');
 
-    // Select Artisan in Atelier roster to view 48×48 HUD card & toggle Follow Camera
+    // Select Artisan in Atelier roster to view 96×96 HUD card & toggle Follow Camera
     await user.click(screen.getByRole('button', { name: /Scribe Atelier/i }));
     expect(screen.getByRole('img', { name: /Scribe Atelier portrait/i })).toBeInTheDocument();
     const followBtn = screen.getByRole('button', { name: /Follow Camera/i });
@@ -1476,6 +1488,99 @@ describe('Dashboard & Workshop Stage Seam', () => {
         const curr = path[i];
         expect(Math.abs(curr.col - prev.col) + Math.abs(curr.row - prev.row)).toBe(1);
         expect(isObstacleTile(curr.col, curr.row, 'atelier')).toBe(false);
+      }
+    }
+  });
+
+  it('routes artisans through aisles around furniture, never over desks or benches', () => {
+    // Furniture footprints must match the rendered layout positions/sizes.
+    const layoutRects = (layout: typeof STAGE_LAYOUT) => [
+      { label: 'scroll_board', ...layout.scrollBoard, w: 144, h: 111 },
+      ...(['forge', 'scriptorium', 'carpentry', 'alchemy'] as const).map((a) => ({
+        label: a,
+        ...layout.alcoves[a],
+        w: 120,
+        h: 96,
+      })),
+      { label: 'review_counter', ...layout.reviewCounter, w: 144, h: 102 },
+      { label: 'completed_shelf', ...layout.completedShelf, w: 144, h: 123 },
+    ];
+    for (const [rects, layout] of [
+      [STAGE_FURNITURE_RECTS, STAGE_LAYOUT],
+      [ATELIER_FURNITURE_RECTS, ATELIER_LAYOUT],
+    ] as const) {
+      for (const expected of layoutRects(layout)) {
+        expect(rects.find((r) => r.label === expected.label)).toMatchObject(expected);
+      }
+    }
+
+    const makeArtisan = (over: Partial<ProjectedArtisan>): ProjectedArtisan => ({
+      id: 'a1',
+      handle: 'smith-1',
+      name: 'Smith',
+      station: 'workbenches',
+      zone: 'workbenches',
+      craftAlcove: 'forge',
+      errandPhase: 'crafting',
+      animationState: 'crafting',
+      spriteConfig: { archetype: 'blacksmith' } as ProjectedArtisan['spriteConfig'],
+      activeTaskId: 't1',
+      activeTaskTitle: 'Forge',
+      speechBubble: null,
+      waypoints: buildLifecycleErrandWaypoints('workbenches', 'forge'),
+      ...over,
+    });
+    const artisan = makeArtisan;
+
+    const actors = new Map<string, ActorRuntime>();
+    const phases: Array<Partial<ProjectedArtisan>> = [
+      {},
+      {
+        station: 'review_counter',
+        zone: 'review_counter',
+        errandPhase: 'carry_to_review',
+        animationState: 'walking',
+        waypoints: buildLifecycleErrandWaypoints('review_counter', 'forge'),
+      },
+      {
+        station: 'completed_shelf',
+        zone: 'completed_shelf',
+        errandPhase: 'carry_to_shelf',
+        animationState: 'walking',
+        waypoints: buildLifecycleErrandWaypoints('completed_shelf', 'forge'),
+      },
+      {
+        station: 'scroll_board',
+        zone: 'tea_hearth',
+        craftAlcove: null,
+        errandPhase: 'resting',
+        animationState: 'idle',
+        waypoints: buildLifecycleErrandWaypoints('tea_hearth', null),
+      },
+      {
+        station: 'workbenches',
+        zone: 'workbenches',
+        errandPhase: 'carry_to_alcove',
+        animationState: 'walking',
+        waypoints: buildLifecycleErrandWaypoints('workbenches', 'forge'),
+      },
+    ];
+
+    for (const phase of phases) {
+      const art = artisan(phase);
+      for (let frame = 0; frame < 900; frame++) {
+        const [drawn] = stepWorkshopActors([art], actors, STAGE_LAYOUT, 'stage', 1 / 30, 1, false);
+        const footX = drawn.x + 16;
+        const footY = drawn.y + 60;
+        for (const rect of STAGE_FURNITURE_RECTS) {
+          const inside =
+            footX >= rect.x &&
+            footX < rect.x + rect.w &&
+            footY >= rect.y &&
+            footY < rect.y + rect.h;
+          expect(inside, `feet (${footX},${footY}) inside ${rect.label}`).toBe(false);
+        }
+        if (!drawn.moving && frame > 10) break;
       }
     }
   });

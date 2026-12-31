@@ -46,3 +46,4 @@ Living architecture, specification, and domain documentation index for **Kobo**,
 22. [ADR 0022: Visual DAG View, Task Blueprints & Recurring Schedules](./adr/0022-visual-dag-task-blueprints-recurring-schedules.md) — plan: [dag-blueprints-cron](./plans/dag-blueprints-cron.md)
 23. [ADR 0023: MCP v2 Packages with Dual-Era (2026-07-28 + 2025) Serving](./adr/0023-mcp-v2-dual-era-serving.md)
 24. [ADR 0024: Workshop Tour Interactive Onboarding](./adr/0024-workshop-tour-onboarding.md) — plan: [workshop-tour](./plans/workshop-tour.md)
+25. [ADR 0025: Kajiya Art Scale-Up on Canvas2D](./adr/0025-kajiya-art-scale-and-canvas2d.md) — doubled texel geometry (32px tiles, 32×64 Artisans, 120×96 alcoves), exact-fit scaling, no Three.js return

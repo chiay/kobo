@@ -9,83 +9,118 @@ export interface GridCoord {
   row: number;
 }
 
-export const GRID_COLS = 20;
-export const GRID_ROWS = 12;
+export const GRID_COLS = 21;
+export const GRID_ROWS = 14;
 
-export const ATELIER_GRID_COLS = 28;
+export const ATELIER_GRID_COLS = 27;
 export const ATELIER_GRID_ROWS = 16;
 
+/** Aisle stance tiles (sprite top-left) in front of each station. */
 export const ZONE_TILES: Record<ArtisanZone, GridCoord> = {
   scroll_board: { col: 2, row: 5 },
-  workbenches: { col: 8, row: 6 },
-  review_counter: { col: 16, row: 5 },
-  completed_shelf: { col: 15, row: 9 },
+  workbenches: { col: 9, row: 5 },
+  review_counter: { col: 17, row: 5 },
+  completed_shelf: { col: 14, row: 9 },
   tea_hearth: { col: 3, row: 10 },
 };
 
 export const ALCOVE_TILES: Record<CraftAlcoveId, GridCoord> = {
-  forge: { col: 6, row: 5 },
-  scriptorium: { col: 9, row: 5 },
-  carpentry: { col: 6, row: 8 },
-  alchemy: { col: 9, row: 8 },
+  forge: { col: 7, row: 5 },
+  scriptorium: { col: 11, row: 5 },
+  carpentry: { col: 7, row: 9 },
+  alchemy: { col: 11, row: 9 },
 };
 
 export const ATELIER_ZONE_TILES: Record<ArtisanZone, GridCoord> = {
-  scroll_board: { col: 2, row: 6 },
-  workbenches: { col: 11, row: 7 },
-  review_counter: { col: 24, row: 6 },
-  completed_shelf: { col: 22, row: 12 },
-  tea_hearth: { col: 4, row: 13 },
+  scroll_board: { col: 3, row: 6 },
+  workbenches: { col: 11, row: 6 },
+  review_counter: { col: 20, row: 6 },
+  completed_shelf: { col: 16, row: 11 },
+  tea_hearth: { col: 4, row: 12 },
 };
 
 export const ATELIER_ALCOVE_TILES: Record<CraftAlcoveId, GridCoord> = {
   forge: { col: 8, row: 6 },
-  scriptorium: { col: 12, row: 6 },
+  scriptorium: { col: 13, row: 6 },
   carpentry: { col: 8, row: 11 },
-  alchemy: { col: 12, row: 11 },
+  alchemy: { col: 13, row: 11 },
 };
 
-// Blocked furniture tile footprints (back wall + station bodies)
-const STAGE_BLOCKED_RECTS: Array<{ c0: number; r0: number; c1: number; r1: number }> = [
-  { c0: 0, r0: 0, c1: 19, r1: 1 }, // back wall
-  { c0: 1, r0: 2, c1: 3, r1: 3 }, // scroll board body
-  { c0: 5, r0: 3, c1: 7, r1: 4 }, // forge alcove
-  { c0: 8, r0: 3, c1: 10, r1: 4 }, // scriptorium alcove
-  { c0: 5, r0: 6, c1: 7, r1: 7 }, // carpentry alcove
-  { c0: 8, r0: 6, c1: 10, r1: 7 }, // alchemy alcove
-  { c0: 16, r0: 2, c1: 18, r1: 4 }, // review counter body
-  { c0: 16, r0: 8, c1: 18, r1: 10 }, // completed shelf body
-  { c0: 1, r0: 8, c1: 3, r1: 9 }, // tea hearth firepit
+export interface FurnitureRect {
+  label: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * Furniture footprints in world px; must match STAGE_LAYOUT / ATELIER_LAYOUT
+ * in workshopCanvasRenderer.ts (asserted in tests). A tile is blocked when
+ * the artisan's feet (sprite center x, top + 60) would land inside one, so
+ * artisans walk the aisles in front of / between desks and benches instead
+ * of running over them. Stance tiles sit in the aisle rows (stage row 5
+ * between alcove rows, row 9 below them).
+ */
+export const STAGE_FURNITURE_RECTS: FurnitureRect[] = [
+  { label: 'scroll_board', x: 16, y: 100, w: 144, h: 111 },
+  { label: 'forge', x: 192, y: 104, w: 120, h: 96 },
+  { label: 'scriptorium', x: 336, y: 104, w: 120, h: 96 },
+  { label: 'review_counter', x: 496, y: 100, w: 144, h: 102 },
+  { label: 'carpentry', x: 192, y: 248, w: 120, h: 96 },
+  { label: 'alchemy', x: 336, y: 248, w: 120, h: 96 },
+  { label: 'completed_shelf', x: 496, y: 256, w: 144, h: 123 },
+  // Irori frame/pit only: zabuton cushions around it are sittable/walkable.
+  { label: 'tea_hearth', x: 58, y: 290, w: 68, h: 50 },
 ];
 
-const ATELIER_BLOCKED_RECTS: Array<{ c0: number; r0: number; c1: number; r1: number }> = [
-  { c0: 0, r0: 0, c1: 27, r1: 2 }, // back wall (3 rows)
-  { c0: 1, r0: 3, c1: 4, r1: 5 }, // scroll board body
-  { c0: 7, r0: 4, c1: 9, r1: 5 }, // forge alcove
-  { c0: 11, r0: 4, c1: 14, r1: 5 }, // scriptorium alcove
-  { c0: 7, r0: 8, c1: 9, r1: 10 }, // carpentry alcove
-  { c0: 11, r0: 8, c1: 14, r1: 10 }, // alchemy alcove
-  { c0: 23, r0: 3, c1: 26, r1: 5 }, // review counter body
-  { c0: 23, r0: 11, c1: 26, r1: 13 }, // completed shelf body
-  { c0: 1, r0: 11, c1: 4, r1: 12 }, // tea hearth firepit
+export const ATELIER_FURNITURE_RECTS: FurnitureRect[] = [
+  { label: 'scroll_board', x: 48, y: 136, w: 144, h: 111 },
+  { label: 'forge', x: 240, y: 140, w: 120, h: 96 },
+  { label: 'scriptorium', x: 400, y: 140, w: 120, h: 96 },
+  { label: 'review_counter', x: 592, y: 136, w: 144, h: 102 },
+  { label: 'carpentry', x: 240, y: 288, w: 120, h: 96 },
+  { label: 'alchemy', x: 400, y: 288, w: 120, h: 96 },
+  { label: 'completed_shelf', x: 592, y: 288, w: 144, h: 123 },
+  { label: 'tea_hearth', x: 102, y: 374, w: 68, h: 50 },
 ];
 
-function buildBlockedSet(
-  rects: Array<{ c0: number; r0: number; c1: number; r1: number }>,
+const TILE_PX = 32;
+const WALL_HEIGHT_PX: Record<WorkshopRoomMode, number> = { stage: 96, atelier: 128 };
+
+function rectsToBlockedTiles(
+  rects: FurnitureRect[],
+  cols: number,
+  rows: number,
+  wallHeightPx: number,
 ): Set<string> {
   const set = new Set<string>();
-  for (const rect of rects) {
-    for (let r = rect.r0; r <= rect.r1; r++) {
-      for (let c = rect.c0; c <= rect.c1; c++) {
-        set.add(`${c},${r}`);
-      }
+  for (let row = 0; row < rows; row++) {
+    const footY = row * TILE_PX + 60;
+    for (let col = 0; col < cols; col++) {
+      const centerX = col * TILE_PX + 16;
+      const inWall = footY < wallHeightPx;
+      const inFurniture = rects.some(
+        (r) => centerX >= r.x && centerX < r.x + r.w && footY >= r.y && footY < r.y + r.h,
+      );
+      if (inWall || inFurniture) set.add(`${col},${row}`);
     }
   }
   return set;
 }
 
-const STAGE_BLOCKED_SET = buildBlockedSet(STAGE_BLOCKED_RECTS);
-const ATELIER_BLOCKED_SET = buildBlockedSet(ATELIER_BLOCKED_RECTS);
+const STAGE_BLOCKED_SET = rectsToBlockedTiles(
+  STAGE_FURNITURE_RECTS,
+  GRID_COLS,
+  GRID_ROWS,
+  WALL_HEIGHT_PX.stage,
+);
+const ATELIER_BLOCKED_SET = rectsToBlockedTiles(
+  ATELIER_FURNITURE_RECTS,
+  ATELIER_GRID_COLS,
+  ATELIER_GRID_ROWS,
+  WALL_HEIGHT_PX.atelier,
+);
 
 export function isObstacleTile(
   col: number,
@@ -158,7 +193,8 @@ export function findGridPath(
   }
 
   if (!parent.has(goalKey)) {
-    return [{ col: goal.col, row: goal.row, facing: 'down' }];
+    // No aisle route: stay put rather than walking straight over furniture.
+    return [{ col: start.col, row: start.row, facing: 'down' }];
   }
 
   const reversed: GridWaypoint[] = [];

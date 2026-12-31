@@ -94,9 +94,9 @@ export const zhCN: TranslationSchema = {
   },
   archetype: {
     blacksmith: '铁匠',
-    scribe: '书吏',
-    carpenter: '木匠',
-    alchemist: '炼金术士',
+    scribe: '账房',
+    carpenter: '风箱木匠',
+    alchemist: '泥料匠',
   },
   skinTone: {
     porcelain: '白瓷',
@@ -445,10 +445,10 @@ export const zhCN: TranslationSchema = {
     loupe: {
       toggle: '像素放大镜',
       ariaLabel: '像素放大镜检视器',
-      heading: '像素放大镜 (16×32 帧带与 48×48 表情)',
+      heading: '像素放大镜 (32×64 帧带与 96×96 表情)',
       frameCounter: '第 {{current}} / {{total}} 帧',
       stripLabel: '当前动画序列: {{row}}',
-      expressionsHeading: '48×48 肖像表情',
+      expressionsHeading: '96×96 肖像表情',
       expressions: {
         neutral: '平静',
         focused: '专注',

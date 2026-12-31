@@ -263,7 +263,7 @@ export function AtelierPage({ onBackToDashboard, onNavigate }: AtelierPageProps)
             onSelectStation={handleSelectStation}
             onSelectArtisan={(id) => handleSelectArtisan(id)}
             onHitTarget={handleHitTarget}
-            className="h-[380px] sm:h-[500px]"
+            className="h-[440px] sm:h-[660px]"
           />
           {state.replay.error && !state.replay.active && (
             <p

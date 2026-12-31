@@ -193,7 +193,7 @@ export function WorkshopStage({
           onSelectStation={onSelectStation}
           onSelectArtisan={onSelectArtisan}
           onHitTarget={handleHitTarget}
-          className={expanded ? 'h-[340px] sm:h-[440px]' : 'h-[220px] sm:h-[260px]'}
+          className={expanded ? 'h-[420px] sm:h-[600px]' : 'h-[340px] sm:h-[480px]'}
         />
 
         {/* Camera Zoom / Reset Controls */}

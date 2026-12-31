@@ -91,10 +91,10 @@ export const en = {
     offline: 'offline',
   },
   archetype: {
-    blacksmith: 'blacksmith',
-    scribe: 'scribe',
-    carpenter: 'carpenter',
-    alchemist: 'alchemist',
+    blacksmith: 'smith',
+    scribe: 'ledger keeper',
+    carpenter: 'fuigo carpenter',
+    alchemist: 'clay & ash mixer',
   },
   skinTone: {
     porcelain: 'Porcelain',
@@ -445,10 +445,10 @@ export const en = {
     loupe: {
       toggle: 'Sprite Loupe',
       ariaLabel: 'Sprite Loupe Inspector',
-      heading: 'Sprite Loupe (16×32 Strip & 48×48 Portraits)',
+      heading: 'Sprite Loupe (32×64 Strip & 96×96 Portraits)',
       frameCounter: 'Frame {{current}} / {{total}}',
       stripLabel: 'Active animation row: {{row}}',
-      expressionsHeading: '48×48 Portrait Expressions',
+      expressionsHeading: '96×96 Portrait Expressions',
       expressions: {
         neutral: 'neutral',
         focused: 'focused',

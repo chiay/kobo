@@ -53,12 +53,12 @@ export function SpriteLoupePanel({ artisan, activeFrame }: SpriteLoupePanelProps
     ctx.clearRect(0, 0, target.width, target.height);
 
     for (let f = 0; f < FRAMES_PER_ROW; f++) {
-      const dx = f * (SPRITE_W * 3 + 8) + 4;
+      const dx = f * (SPRITE_W * 2 + 8) + 4;
       ctx.fillStyle = f === normalizedFrame ? '#451a03' : '#1c1917';
-      ctx.fillRect(dx - 2, 2, SPRITE_W * 3 + 4, SPRITE_H * 3 + 4);
+      ctx.fillRect(dx - 2, 2, SPRITE_W * 2 + 4, SPRITE_H * 2 + 4);
       ctx.strokeStyle = f === normalizedFrame ? '#fbbf24' : '#44403c';
       ctx.lineWidth = 2;
-      ctx.strokeRect(dx - 2, 2, SPRITE_W * 3 + 4, SPRITE_H * 3 + 4);
+      ctx.strokeRect(dx - 2, 2, SPRITE_W * 2 + 4, SPRITE_H * 2 + 4);
       ctx.drawImage(
         sheet.canvas,
         f * SPRITE_W,
@@ -67,8 +67,8 @@ export function SpriteLoupePanel({ artisan, activeFrame }: SpriteLoupePanelProps
         SPRITE_H,
         dx,
         4,
-        SPRITE_W * 3,
-        SPRITE_H * 3,
+        SPRITE_W * 2,
+        SPRITE_H * 2,
       );
     }
   }, [resolved, rowName, normalizedFrame]);
@@ -94,15 +94,15 @@ export function SpriteLoupePanel({ artisan, activeFrame }: SpriteLoupePanelProps
         <p className="text-xs text-stone-400">{t('atelier.selectPrompt')}</p>
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {/* Magnified 16x32 Sprite Frame Strip */}
+          {/* Magnified 32x64 Sprite Frame Strip */}
           <div className="space-y-2">
             <p className="text-xs text-stone-300">
               {t('atelier.loupe.stripLabel', { row: rowName })}
             </p>
             <canvas
               ref={stripCanvasRef}
-              width={(SPRITE_W * 3 + 8) * FRAMES_PER_ROW + 4}
-              height={SPRITE_H * 3 + 8}
+              width={(SPRITE_W * 2 + 8) * FRAMES_PER_ROW + 4}
+              height={SPRITE_H * 2 + 8}
               className="max-w-full rounded-lg border border-stone-800 bg-stone-950 [image-rendering:pixelated]"
             />
             {/* 4-Tone Hue-Shifted Shading Ramp Swatches */}
@@ -133,7 +133,7 @@ export function SpriteLoupePanel({ artisan, activeFrame }: SpriteLoupePanelProps
             </div>
           </div>
 
-          {/* 48x48 Portrait Expressions */}
+          {/* 96x96 Portrait Expressions */}
           <div className="space-y-2">
             <p className="text-xs text-stone-300">{t('atelier.loupe.expressionsHeading')}</p>
             <div className="flex flex-wrap gap-3">
